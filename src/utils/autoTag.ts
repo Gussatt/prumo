@@ -9,7 +9,9 @@ export function findMatchingTagId(
 ): string | null {
   const lower = description.toLowerCase();
   for (const entry of keywords) {
-    if (lower.includes(entry.keyword.toLowerCase())) {
+    const kw = entry.keyword.trim().toLowerCase();
+    if (!kw) continue;
+    if (lower.includes(kw)) {
       return entry.tagId;
     }
   }

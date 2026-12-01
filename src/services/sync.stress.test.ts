@@ -1,0 +1,353 @@
+import { describe, it, expect } from 'vitest';
+import {
+  resolveSyncConflict,
+  syncWithCloud,
+  SYNC_TABLES_ORDER,
+  type LocalSyncStore,
+  type RemoteSyncStore,
+  type SyncTableName,
+  type SyncableRecord,
+} from './sync';
+
+function rowKey(table: SyncTableName, row: SyncableRecord): string {
+  if (table === 'daily_status') return String(row.date);
+  if (table === 'user_config') return String(row.key);
+  return String(row.id);
+}
+
+class InMemoryLocalStore implements LocalSyncStore {
+  tables = new Map<SyncTableName, Map<string, SyncableRecord>>();
+
+  constructor() {
+    for (const t of SYNC_TABLES_ORDER) {
+      this.tables.set(t, new Map());
+    }
+  }
+
+  async getConfig(key: string): Promise<string | null> {
+    const row = this.tables.get('user_config')!.get(key);
+    return row && !row.deleted_at ? String(row.value) : null;
+  }
+
+  async setConfig(key: string, value: string): Promise<void> {
+    this.tables.get('user_config')!.set(key, {
+      key,
+      value,
+      updated_at: new Date().toISOString(),
+      deleted_at: null,
+    });
+  }
+
+  async clearAllData(): Promise<void> {
+    for (const map of this.tables.values()) {
+      map.clear();
+    }
+  }
+
+  async stampUnownedRows(userId: string): Promise<number> {
+    let count = 0;
+    for (const map of this.tables.values()) {
+      for (const row of map.values()) {
+        if (!row.user_id) {
+          row.user_id = userId;
+          count += 1;
+        }
+      }
+    }
+    return count;
+  }
+
+  async getRowsModifiedAfter(
+    table: SyncTableName,
+    sinceIso: string | null
+  ): Promise<SyncableRecord[]> {
+    const rows = Array.from(this.tables.get(table)!.values());
+    if (!sinceIso) return rows.map((r) => ({ ...r }));
+    return rows.filter((r) => r.updated_at > sinceIso).map((r) => ({ ...r }));
+  }
+
+  async getRowByKey(
+    table: SyncTableName,
+    row: SyncableRecord
+  ): Promise<SyncableRecord | undefined> {
+    const found = this.tables.get(table)!.get(rowKey(table, row));
+    return found ? { ...found } : undefined;
+  }
+
+  async upsertRows(table: SyncTableName, rows: SyncableRecord[]): Promise<void> {
+    const map = this.tables.get(table)!;
+    for (const row of rows) {
+      map.set(rowKey(table, row), { ...row });
+    }
+  }
+}
+
+class InMemoryCloudStore implements RemoteSyncStore {
+  tables = new Map<SyncTableName, Map<string, SyncableRecord>>();
+  upsertCalls = 0;
+  failOnCallNumber: number | null = null;
+
+  constructor() {
+    for (const t of SYNC_TABLES_ORDER) {
+      this.tables.set(t, new Map());
+    }
+  }
+
+  async upsertBatch(
+    table: SyncTableName,
+    rows: SyncableRecord[],
+    serverNowIso?: string
+  ): Promise<void> {
+    this.upsertCalls += 1;
+    if (this.failOnCallNumber !== null && this.upsertCalls === this.failOnCallNumber) {
+      throw new Error('Simulated network timeout mid-sync');
+    }
+    const map = this.tables.get(table)!;
+    for (const row of rows) {
+      const compositeKey = `${row.user_id}::${rowKey(table, row)}`;
+      const existing = map.get(compositeKey);
+      if (resolveSyncConflict(existing, row) === 'remote') {
+        // Mirror Postgres BEFORE INSERT OR UPDATE trigger:
+        // preserve client logical updated_at for LWW, stamp server synced_at for pull cursors
+        map.set(compositeKey, {
+          ...row,
+          synced_at: serverNowIso || new Date().toISOString(),
+        });
+      }
+    }
+  }
+
+  async fetchModifiedAfter(
+    table: SyncTableName,
+    userId: string,
+    sinceIso: string | null
+  ): Promise<SyncableRecord[]> {
+    const rows = Array.from(this.tables.get(table)!.values()).filter(
+      (r) => r.user_id === userId
+    );
+    if (!sinceIso) return rows.map((r) => ({ ...r }));
+    return rows.filter((r) => (r.synced_at || r.updated_at) > sinceIso).map((r) => ({ ...r }));
+  }
+}
+
+describe('Cloud Sync & Migration Stress Tests', () => {
+  it('resolves conflicts deterministically with LWW and tombstone preference on tie', () => {
+    const older: SyncableRecord = { id: '1', amount: 50, updated_at: '2026-06-01T10:00:00.000Z', deleted_at: null };
+    const newer: SyncableRecord = { id: '1', amount: 75, updated_at: '2026-06-01T10:05:00.000Z', deleted_at: null };
+    expect(resolveSyncConflict(older, newer)).toBe('remote');
+    expect(resolveSyncConflict(newer, older)).toBe('local');
+
+    // Identical timestamp: soft-deleted tombstone MUST win over non-deleted row
+    const alive: SyncableRecord = { id: '1', amount: 75, updated_at: '2026-06-01T10:05:00.000Z', deleted_at: null };
+    const tomb: SyncableRecord = { id: '1', amount: 75, updated_at: '2026-06-01T10:05:00.000Z', deleted_at: '2026-06-01T10:05:00.000Z' };
+    expect(resolveSyncConflict(alive, tomb)).toBe('remote');
+    expect(resolveSyncConflict(tomb, alive)).toBe('local');
+  });
+
+  it('migrates 1,500 existing offline rows in batches and stays idempotent after mid-flight network crash', async () => {
+    const local = new InMemoryLocalStore();
+    const cloud = new InMemoryCloudStore();
+
+    // Seed 1,500 unowned local transactions (user_id = null)
+    const txMap = local.tables.get('transactions')!;
+    for (let i = 0; i < 1500; i++) {
+      txMap.set(`tx-${i}`, {
+        id: `tx-${i}`,
+        user_id: null,
+        amount: i + 1,
+        type: i % 5 === 0 ? 'income' : 'expense',
+        date: '2026-06-15T12:00:00.000Z',
+        updated_at: '2026-06-15T12:00:00.000Z',
+        deleted_at: null,
+      });
+    }
+
+    // Fail on the 3rd batch upload (after 400 rows) to simulate network drop mid-migration
+    cloud.failOnCallNumber = 3;
+    await expect(
+      syncWithCloud('user-A', local, cloud, () => '2026-06-16T00:00:00.000Z')
+    ).rejects.toThrow('Simulated network timeout');
+
+    // Checkpoint must NOT have been saved on failure
+    expect(await local.getConfig('cloud_migrated_user_id')).toBeNull();
+
+    // Retry when network returns -> must complete cleanly with zero duplicates
+    cloud.failOnCallNumber = null;
+    const res = await syncWithCloud('user-A', local, cloud, () => '2026-06-16T00:01:00.000Z');
+    expect(res.pushedCount).toBe(1500);
+    expect(cloud.tables.get('transactions')!.size).toBe(1500);
+    expect(await local.getConfig('cloud_migrated_user_id')).toBe('user-A');
+
+    // Ensure local-only keys were never leaked to remote user_config
+    expect(cloud.tables.get('user_config')!.size).toBe(0);
+  });
+
+  it('syncs mobile + desktop edits and propagates soft-deletes without resurrection', async () => {
+    const mobile = new InMemoryLocalStore();
+    const desktop = new InMemoryLocalStore();
+    const cloud = new InMemoryCloudStore();
+
+    // Mobile creates tx-1 and syncs
+    await mobile.upsertRows('transactions', [
+      { id: 'tx-1', user_id: null, amount: 100, type: 'expense', updated_at: '2026-06-01T10:00:00.000Z', deleted_at: null },
+    ]);
+    await syncWithCloud('user-A', mobile, cloud, () => '2026-06-01T10:01:00.000Z');
+
+    // Desktop pulls tx-1
+    await syncWithCloud('user-A', desktop, cloud, () => '2026-06-01T10:02:00.000Z');
+    expect((await desktop.getRowByKey('transactions', { id: 'tx-1', updated_at: '' }))?.amount).toBe(100);
+
+    // Offline concurrent edits: Mobile updates amount at 10:05, Desktop soft-deletes at 10:06
+    await mobile.upsertRows('transactions', [
+      { id: 'tx-1', user_id: 'user-A', amount: 250, type: 'expense', updated_at: '2026-06-01T10:05:00.000Z', deleted_at: null },
+    ]);
+    await desktop.upsertRows('transactions', [
+      { id: 'tx-1', user_id: 'user-A', amount: 100, type: 'expense', updated_at: '2026-06-01T10:06:00.000Z', deleted_at: '2026-06-01T10:06:00.000Z' },
+    ]);
+
+    // Both sync -> Desktop's newer tombstone wins everywhere!
+    await syncWithCloud('user-A', mobile, cloud, () => '2026-06-01T10:07:00.000Z');
+    await syncWithCloud('user-A', desktop, cloud, () => '2026-06-01T10:08:00.000Z');
+    await syncWithCloud('user-A', mobile, cloud, () => '2026-06-01T10:09:00.000Z');
+
+    const mobileRow = await mobile.getRowByKey('transactions', { id: 'tx-1', updated_at: '' });
+    const desktopRow = await desktop.getRowByKey('transactions', { id: 'tx-1', updated_at: '' });
+    expect(mobileRow?.deleted_at).toBe('2026-06-01T10:06:00.000Z');
+    expect(desktopRow?.deleted_at).toBe('2026-06-01T10:06:00.000Z');
+  });
+
+  it('enforces strict multi-user isolation when switching accounts on the same device', async () => {
+    const device = new InMemoryLocalStore();
+    const cloud = new InMemoryCloudStore();
+
+    // User A creates private data and syncs
+    await device.upsertRows('transactions', [
+      { id: 'secret-A', user_id: null, amount: 9999, type: 'income', updated_at: '2026-06-01T10:00:00.000Z', deleted_at: null },
+    ]);
+    await syncWithCloud('user-A', device, cloud, () => '2026-06-01T10:01:00.000Z');
+
+    // User B already has their own row in cloud
+    await cloud.upsertBatch('transactions', [
+      { id: 'tx-B', user_id: 'user-B', amount: 42, type: 'daily', updated_at: '2026-06-01T09:00:00.000Z', deleted_at: null },
+    ]);
+
+    // User B signs in on the same device -> User A's local data must be wiped and NEVER pushed to User B
+    await syncWithCloud('user-B', device, cloud, () => '2026-06-01T10:05:00.000Z');
+
+    expect(device.tables.get('transactions')!.has('secret-A')).toBe(false);
+    expect(device.tables.get('transactions')!.has('tx-B')).toBe(true);
+    expect(cloud.tables.get('transactions')!.has('user-B::secret-A')).toBe(false);
+  });
+
+  it('converges 3 devices across 300+ concurrent edits, installments, and tombstones after network failure', async () => {
+    const mobile = new InMemoryLocalStore();
+    const desktop = new InMemoryLocalStore();
+    const tablet = new InMemoryLocalStore();
+    const cloud = new InMemoryCloudStore();
+
+    // Seed 100 shared rows on mobile and sync to all 3 devices
+    const initialRows: SyncableRecord[] = Array.from({ length: 100 }, (_, i) => ({
+      id: `shared-${i}`,
+      user_id: null,
+      amount: 100 + i,
+      type: i % 3 === 0 ? 'credit' : 'expense',
+      updated_at: `2026-07-01T10:00:${String(i % 60).padStart(2, '0')}.000Z`,
+      deleted_at: null,
+    }));
+    await mobile.upsertRows('transactions', initialRows);
+    await syncWithCloud('user-X', mobile, cloud, () => '2026-07-01T10:05:00.000Z');
+    await syncWithCloud('user-X', desktop, cloud, () => '2026-07-01T10:06:00.000Z');
+    await syncWithCloud('user-X', tablet, cloud, () => '2026-07-01T10:07:00.000Z');
+
+    // Concurrent offline churn across 3 devices:
+    // - Mobile edits 0..49 at 10:10 and creates 30 new rows
+    // - Desktop soft-deletes 25..74 at 10:12 (newer -> must win over Mobile on 25..49)
+    // - Tablet edits 50..99 at 10:15 (newer than Desktop on 50..74) and creates 30 new rows
+    await mobile.upsertRows('transactions', [
+      ...Array.from({ length: 50 }, (_, i) => ({
+        id: `shared-${i}`,
+        user_id: 'user-X',
+        amount: 500 + i,
+        type: 'expense',
+        updated_at: '2026-07-01T10:10:00.000Z',
+        deleted_at: null,
+      })),
+      ...Array.from({ length: 30 }, (_, i) => ({
+        id: `mob-new-${i}`,
+        user_id: 'user-X',
+        amount: 50 + i,
+        type: 'daily',
+        updated_at: '2026-07-01T10:11:00.000Z',
+        deleted_at: null,
+      })),
+    ]);
+
+    await desktop.upsertRows(
+      'transactions',
+      Array.from({ length: 50 }, (_, idx) => {
+        const i = idx + 25;
+        return {
+          id: `shared-${i}`,
+          user_id: 'user-X',
+          amount: 100 + i,
+          type: 'expense',
+          updated_at: '2026-07-01T10:12:00.000Z',
+          deleted_at: '2026-07-01T10:12:00.000Z',
+        };
+      })
+    );
+
+    await tablet.upsertRows('transactions', [
+      ...Array.from({ length: 50 }, (_, idx) => {
+        const i = idx + 50;
+        return {
+          id: `shared-${i}`,
+          user_id: 'user-X',
+          amount: 900 + i,
+          type: 'credit',
+          updated_at: '2026-07-01T10:15:00.000Z',
+          deleted_at: null,
+        };
+      }),
+      ...Array.from({ length: 30 }, (_, i) => ({
+        id: `tab-new-${i}`,
+        user_id: 'user-X',
+        amount: 75 + i,
+        type: 'income',
+        updated_at: '2026-07-01T10:16:00.000Z',
+        deleted_at: null,
+      })),
+    ]);
+
+    // Simulate network drop during Mobile push, then recover and converge all 3 devices
+    cloud.failOnCallNumber = cloud.upsertCalls + 1;
+    await expect(
+      syncWithCloud('user-X', mobile, cloud, () => '2026-07-01T10:20:00.000Z')
+    ).rejects.toThrow('Simulated network timeout');
+    cloud.failOnCallNumber = null;
+
+    await syncWithCloud('user-X', mobile, cloud, () => '2026-07-01T10:21:00.000Z');
+    await syncWithCloud('user-X', desktop, cloud, () => '2026-07-01T10:22:00.000Z');
+    await syncWithCloud('user-X', tablet, cloud, () => '2026-07-01T10:23:00.000Z');
+    // Second convergence pass so every device pulls the other devices' pushes
+    await syncWithCloud('user-X', mobile, cloud, () => '2026-07-01T10:24:00.000Z');
+    await syncWithCloud('user-X', desktop, cloud, () => '2026-07-01T10:25:00.000Z');
+
+    const snapshot = (store: InMemoryLocalStore) =>
+      Array.from(store.tables.get('transactions')!.values())
+        .map((r) => ({ id: r.id, amount: r.amount, deleted_at: r.deleted_at ?? null }))
+        .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+
+    const mobSnap = snapshot(mobile);
+    const deskSnap = snapshot(desktop);
+    const tabSnap = snapshot(tablet);
+
+    expect(mobSnap).toHaveLength(160);
+    expect(deskSnap).toEqual(mobSnap);
+    expect(tabSnap).toEqual(mobSnap);
+    // Spot-check LWW outcomes: shared-30 deleted by desktop (10:12 > 10:10), shared-60 updated by tablet (10:15 > 10:12)
+    expect(mobSnap.find((r) => r.id === 'shared-30')?.deleted_at).toBe('2026-07-01T10:12:00.000Z');
+    expect(mobSnap.find((r) => r.id === 'shared-60')?.deleted_at).toBeNull();
+    expect(mobSnap.find((r) => r.id === 'shared-60')?.amount).toBe(960);
+  });
+});

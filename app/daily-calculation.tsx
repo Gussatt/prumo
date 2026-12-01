@@ -1,99 +1,196 @@
 import React, { useState } from 'react';
 import { View, Text, StyleSheet, Pressable, ScrollView } from 'react-native';
+import { appAlert } from '../src/components/ui/AppAlertHost';
 import { useRouter } from 'expo-router';
-import { db, useSQL } from '../src/db/db';
+import { db, useSQL, useConfigValue, setConfigValue, nowIso } from '../src/db/db';
 import type { BudgetCategory } from '../src/db/db';
 import { calculateDailyBudget } from '../src/utils/budgetCalc';
-import { Plus, ArrowLeft, ChevronDown } from 'lucide-react-native';
+import { Plus, ArrowLeft, ChevronDown, Trash2, Check } from 'lucide-react-native';
 import { useAppTheme } from '../src/styles/theme';
+import { useLanguage } from '../src/context/LanguageContext';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { formatCurrency } from '../src/utils/format';
+import { ResponsiveModal } from '../src/components/ui/ResponsiveModal';
+
+const DIVISOR_OPTIONS = [28, 30, 31] as const;
 
 export default function DailyCalculationScreen() {
   const router = useRouter();
   const { colors } = useAppTheme();
+  const { language, t } = useLanguage();
   const insets = useSafeAreaInsets();
-  const [days, setDays] = useState(30);
-  const categories = useSQL<BudgetCategory>('SELECT * FROM budget_categories');
-  
+  const [isDivisorOpen, setIsDivisorOpen] = useState(false);
+
+  const divisorStr = useConfigValue('daily_divisor', '30');
+  const days = Math.max(1, Number(divisorStr) || 30);
+  const categories = useSQL<BudgetCategory>(
+    'SELECT * FROM budget_categories WHERE deleted_at IS NULL ORDER BY name ASC'
+  );
+
   const { total, daily } = calculateDailyBudget(categories, days);
 
-  const handleDelete = async (id: string) => {
-    await db.exec('DELETE FROM budget_categories WHERE id = ?', [id]);
+  const handleDelete = (cat: BudgetCategory) => {
+    appAlert(t('common.confirm'), `${t('daily_calc.delete_confirm')}\n\n"${cat.name}"`, [
+      { text: t('common.cancel'), style: 'cancel' },
+      {
+        text: t('common.delete'),
+        style: 'destructive',
+        onPress: async () => {
+          const now = nowIso();
+          await db.exec(
+            'UPDATE budget_categories SET deleted_at = ?, updated_at = ? WHERE id = ?',
+            [now, now, cat.id]
+          );
+        },
+      },
+    ]);
   };
 
-  const handleAdd = () => {
-    router.push('/add-budget-category');
+  const handleSelectDivisor = async (val: number) => {
+    await setConfigValue('daily_divisor', String(val));
+    setIsDivisorOpen(false);
   };
 
   return (
     <View style={[styles.container, { backgroundColor: colors.bg, paddingTop: insets.top }]}>
       <View style={[styles.header, { borderBottomColor: colors.border }]}>
         <View style={styles.headerLeft}>
-          <Pressable onPress={() => router.back()} style={styles.iconBtn}>
+          <Pressable onPress={() => router.back()} style={styles.iconBtn} hitSlop={10}>
             <ArrowLeft size={28} color={colors.textPrimary} />
           </Pressable>
-          <Text style={[styles.title, { color: colors.textPrimary }]}>Previsão de diário</Text>
+          <Text style={[styles.title, { color: colors.textPrimary }]}>
+            {t('daily_calc.title')}
+          </Text>
         </View>
-        <Pressable onPress={handleAdd} style={styles.iconBtn}>
-          <Plus size={32} color={colors.textPrimary} />
+        <Pressable
+          onPress={() => router.push('/add-budget-category')}
+          style={styles.iconBtn}
+          hitSlop={10}
+        >
+          <Plus size={30} color={colors.textPrimary} />
         </Pressable>
       </View>
 
-      <ScrollView style={styles.content} contentContainerStyle={{ paddingBottom: 120 }}>
+      <ScrollView style={styles.content} contentContainerStyle={{ paddingBottom: 200 }}>
         {categories.length === 0 ? (
           <View style={styles.emptyState}>
-            <Pressable 
-              onPress={handleAdd}
-              style={[styles.emptyAddBtn, { borderColor: colors.border }]}
+            <View
+              style={[
+                styles.emptyCard,
+                { backgroundColor: colors.surface, borderColor: colors.border },
+              ]}
             >
-              <Plus size={48} color={colors.border} />
-            </Pressable>
-            <Text style={[styles.emptyText, { color: colors.textSecondary }]}>
-              Adicione seus gastos mensais aproximados para calcular a previsão de diário.
-            </Text>
+              <Pressable
+                onPress={() => router.push('/add-budget-category')}
+                style={[styles.emptyAddBtn, { borderColor: colors.brand, backgroundColor: colors.bg }]}
+              >
+                <Plus size={36} color={colors.brand} />
+              </Pressable>
+              <Text style={[styles.emptyText, { color: colors.textSecondary }]}>
+                {t('daily_calc.empty')}
+              </Text>
+              <Pressable
+                onPress={() => router.push('/add-budget-category')}
+                style={({ pressed }) => [
+                  styles.emptyCtaBtn,
+                  { backgroundColor: colors.brand, opacity: pressed ? 0.85 : 1 },
+                ]}
+              >
+                <Plus size={16} color="#FFFFFF" />
+                <Text style={styles.emptyCtaText}>{t('daily_calc.add_cta')}</Text>
+              </Pressable>
+            </View>
           </View>
         ) : (
-          categories.map(cat => (
+          categories.map((cat) => (
             <View key={cat.id} style={[styles.categoryItem, { borderBottomColor: colors.border }]}>
-              <Pressable 
-                onPress={() => {
-                  // In a real app we'd use Alert.alert here
-                  handleDelete(cat.id);
-                }}
+              <Pressable
+                onPress={() => router.push(`/add-budget-category?id=${cat.id}`)}
                 style={styles.categoryItemContent}
               >
                 <Text style={[styles.categoryName, { color: colors.textPrimary }]}>{cat.name}</Text>
                 <Text style={[styles.categoryAmount, { color: colors.textPrimary }]}>
-                  R$ {Number(cat.monthlyAmount || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                  {formatCurrency(Number(cat.monthlyAmount || 0), language)}
                 </Text>
+              </Pressable>
+              <Pressable onPress={() => handleDelete(cat)} style={styles.deleteIconBtn} hitSlop={8}>
+                <Trash2 size={20} color={colors.red} />
               </Pressable>
             </View>
           ))
         )}
       </ScrollView>
 
-      <View style={[styles.footer, { backgroundColor: colors.bg, borderTopColor: colors.border }]}>
+      <View
+        style={[
+          styles.footer,
+          {
+            backgroundColor: colors.bg,
+            borderTopColor: colors.border,
+            paddingBottom: Math.max(insets.bottom + 16, 32),
+          },
+        ]}
+      >
         <View style={styles.footerRow}>
-          <Text style={[styles.footerLabel, { color: colors.textPrimary }]}>Total mensal</Text>
           <Text style={[styles.footerLabel, { color: colors.textPrimary }]}>
-            R$ {Number(total || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+            {t('daily_calc.monthly_total')}
+          </Text>
+          <Text style={[styles.footerLabel, { color: colors.textPrimary }]}>
+            {formatCurrency(total, language)}
           </Text>
         </View>
-        
-        <View style={[styles.footerRow, { marginBottom: 24 }]}>
-          <Text style={[styles.footerLabel, { color: colors.textPrimary }]}>Dividido por</Text>
-          <View style={styles.daysSelector}>
-            <Text style={[styles.daysText, { color: colors.textPrimary }]}>{days} dias</Text>
+
+        <View style={[styles.footerRow, { marginBottom: 16 }]}>
+          <Text style={[styles.footerLabel, { color: colors.textPrimary }]}>
+            {t('daily_calc.divided_by')}
+          </Text>
+          <Pressable
+            onPress={() => setIsDivisorOpen(true)}
+            style={[styles.daysSelector, { borderColor: colors.border }]}
+          >
+            <Text style={[styles.daysText, { color: colors.textPrimary }]}>
+              {days} {t('daily_calc.days')}
+            </Text>
             <ChevronDown size={18} color={colors.textPrimary} />
-          </View>
+          </Pressable>
         </View>
 
         <View style={styles.footerResult}>
           <Text style={[styles.dailyText, { color: colors.textPrimary }]}>
-            R$ {Number(daily || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+            {formatCurrency(daily, language)}
           </Text>
         </View>
       </View>
+
+      <ResponsiveModal
+        visible={isDivisorOpen}
+        onClose={() => setIsDivisorOpen(false)}
+        maxWidth={400}
+      >
+        <View style={styles.sheetBody}>
+          <Text style={[styles.sheetTitle, { color: colors.textPrimary }]}>
+            {t('daily_calc.divisor_title')}
+          </Text>
+          {DIVISOR_OPTIONS.map((opt, idx) => (
+            <Pressable
+              key={opt}
+              onPress={() => handleSelectDivisor(opt)}
+              style={[
+                styles.sheetOption,
+                {
+                  borderBottomColor: colors.border,
+                  borderBottomWidth: idx < DIVISOR_OPTIONS.length - 1 ? 1 : 0,
+                },
+              ]}
+            >
+              <Text style={[styles.sheetOptionText, { color: colors.textPrimary }]}>
+                {opt} {t('daily_calc.days')}
+              </Text>
+              {days === opt && <Check size={20} color={colors.brand} />}
+            </Pressable>
+          ))}
+        </View>
+      </ResponsiveModal>
     </View>
   );
 }
@@ -106,92 +203,92 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     padding: 16,
     borderBottomWidth: 1,
+    maxWidth: 760,
+    width: '100%',
+    alignSelf: 'center',
   },
-  headerLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 16,
-  },
+  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 16 },
   iconBtn: { padding: 4 },
-  title: {
-    fontSize: 22,
-    fontWeight: 'bold',
-  },
-  content: {
-    flex: 1,
-    paddingHorizontal: 24,
-  },
-  emptyState: {
+  title: { fontSize: 22, fontWeight: 'bold' },
+  content: { flex: 1, paddingHorizontal: 20, maxWidth: 760, width: '100%', alignSelf: 'center' },
+  emptyState: { alignItems: 'center', justifyContent: 'center', paddingTop: 48 },
+  emptyCard: {
+    width: '100%',
+    borderRadius: 18,
+    borderWidth: 1,
+    padding: 32,
     alignItems: 'center',
-    justifyContent: 'center',
-    paddingTop: 80,
-    gap: 32,
+    gap: 18,
   },
   emptyAddBtn: {
-    width: 100,
-    height: 100,
-    borderRadius: 50,
-    borderWidth: 4,
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    borderWidth: 2,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  emptyText: {
-    fontSize: 16,
-    textAlign: 'center',
-    maxWidth: 300,
-    lineHeight: 24,
+  emptyText: { fontSize: 15, textAlign: 'center', maxWidth: 320, lineHeight: 22 },
+  emptyCtaBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 18,
+    paddingVertical: 11,
+    borderRadius: 24,
   },
+  emptyCtaText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
   categoryItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
     borderBottomWidth: 1,
   },
   categoryItemContent: {
+    flex: 1,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 24,
+    paddingVertical: 22,
+    paddingRight: 12,
   },
-  categoryName: {
-    fontSize: 18,
-    fontWeight: '600',
-  },
-  categoryAmount: {
-    fontSize: 18,
-    fontWeight: '500',
-  },
+  categoryName: { fontSize: 17, fontWeight: '600', flex: 1, marginRight: 12 },
+  categoryAmount: { fontSize: 17, fontWeight: '500' },
+  deleteIconBtn: { padding: 8 },
   footer: {
     position: 'absolute',
     bottom: 0,
     left: 0,
     right: 0,
-    padding: 24,
-    paddingBottom: 40,
+    padding: 20,
     borderTopWidth: 1,
   },
   footerRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 16,
+    marginBottom: 14,
   },
-  footerLabel: {
-    fontSize: 18,
-    fontWeight: '600',
-  },
+  footerLabel: { fontSize: 17, fontWeight: '600' },
   daysSelector: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 20,
+    borderWidth: 1,
   },
-  daysText: {
-    fontSize: 18,
-    fontWeight: '600',
+  daysText: { fontSize: 16, fontWeight: '600' },
+  footerResult: { alignItems: 'flex-end', marginTop: 4 },
+  dailyText: { fontSize: 34, fontWeight: 'bold' },
+  sheetBody: { padding: 24, paddingBottom: 32 },
+  sheetTitle: { fontSize: 19, fontWeight: 'bold', marginBottom: 16 },
+  sheetOption: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 16,
+    borderBottomWidth: 1,
   },
-  footerResult: {
-    alignItems: 'flex-end',
-    marginTop: 8,
-  },
-  dailyText: {
-    fontSize: 36,
-    fontWeight: 'bold',
-  }
+  sheetOptionText: { fontSize: 17, fontWeight: '500' },
 });

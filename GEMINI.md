@@ -1,36 +1,16 @@
-# Sheeting - Financial Predictability
+# Sheeting — Engineering Guide
 
-**Sheeting** is a high-fidelity, local-first financial tracking app (App do Breno clone) designed for predictability through projections.
+**Sheeting** is a local-first personal finance app built with **Expo React Native + Expo Router + `expo-sqlite` + TypeScript**.
 
 ## Tech Stack
-- **Frontend:** React 19 + Vite + TypeScript
-- **Database:** PGLite (Local PostgreSQL)
-- **Styling:** Mobile-first Standard CSS + CSS Variables
-- **PWA:** vite-plugin-pwa (standalone mode)
-
-## Workspaces
-- **/src** — Core implementation: Components, Hooks, Database, and Logic.
-- **/docs** — Planning & Strategy: Specs, architecture decisions, and implementation plans.
-- **/assets** — Visual Identity: Screenshots, icons, and design references.
-
-## Routing
-| Task | Go to | Read | Skills |
-|------|-------|------|--------|
-| Plan or spec a feature | /docs | CONTEXT.md | writing-plans |
-| Implement or fix code | /src | CONTEXT.md | test-driven-development, systematic-debugging |
-| Update visual assets | /assets | CONTEXT.md | — |
-| Research architecture | / | ARCHITECTURE.md | codebase_investigator |
-
-## Naming Conventions
-- **Components:** PascalCase (e.g., `TransactionForm.tsx`)
-- **Hooks:** camelCase starting with `use` (e.g., `useTransaction.ts`)
-- **Utilities:** camelCase (e.g., `projection.ts`)
-- **Plans/Specs:** `YYYY-MM-DD-feature-name.md`
-- **Tests:** `filename.test.ts(x)`
+- **Framework:** Expo SDK 56, React Native 0.85, Expo Router (file-based routing in `app/`)
+- **Database:** `expo-sqlite` (`src/db/expo-sqlite-db.ts`, re-exported via `src/db/db.ts`)
+- **Preferences:** `@react-native-async-storage/async-storage` (theme, language)
+- **Icons:** `lucide-react-native` + `react-native-svg` (`src/components/AppIcon.tsx`)
+- **Testing:** Vitest (`npm test`), TypeScript (`npm run typecheck`)
 
 ## Engineering Mandates
-1. **Local-First:** All financial data MUST stay on the user's device (Dexie/IndexedDB).
-2. **High-Fidelity UI:** Strict adherence to CSS variables and mobile-first bottom-nav patterns.
-3. **Verified Changes:** Every logic change requires matching tests (Vitest).
-4. **PWA Compliance:** Maintain offline functionality and standalone app integrity.
-
+1. **Local-First:** Keep all user financial data on-device in SQLite.
+2. **Pure Domain Logic:** Keep recurrence, projection, balance status, auto-tagging, and export logic in pure functions under `src/utils/` with Vitest unit tests.
+3. **Timezone-Safe Dates:** Always use `src/utils/dateKey.ts` (`toDateKey`, `parseDateKey`, `toLocalNoonDate`) instead of raw `.toISOString().split('T')[0]`.
+4. **Verified Changes:** Run `npm test` and `npm run typecheck` before committing.

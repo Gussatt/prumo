@@ -15,6 +15,6 @@ export const filterTransactionsByMetric = (transactions: Transaction[], tags: Ta
 };
 
 export const useFilteredTransactions = (transactions: Transaction[], metric: MetricType) => {
-  const tags = useSQL<Tag>('SELECT * FROM tags');
+  const tags = useSQL<Tag>('SELECT * FROM tags WHERE deleted_at IS NULL');
   return useMemo(() => filterTransactionsByMetric(transactions, tags, metric), [transactions, tags, metric]);
 };

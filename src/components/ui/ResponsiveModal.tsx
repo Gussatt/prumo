@@ -1,0 +1,349 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Animated,
+  Easing,
+  Modal,
+  Pressable,
+  View,
+  StyleSheet,
+  useWindowDimensions,
+  KeyboardAvoidingView,
+  Platform,
+  type ViewStyle,
+  type StyleProp,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useAppTheme } from '../../styles/theme';
+import { MOTION, SPRING } from '../../utils/motionConfig';
+
+const DESKTOP_BREAKPOINT = 900;
+const IS_WEB = Platform.OS === 'web';
+
+interface ResponsiveModalProps {
+  visible: boolean;
+  onClose: () => void;
+  children: React.ReactNode;
+  maxWidth?: number;
+  maxHeight?: ViewStyle['maxHeight'];
+  sheetStyle?: StyleProp<ViewStyle>;
+}
+
+/**
+ * Adaptive modal container:
+ * - Desktop (>= 900px): Centered floating dialog with rounded corners, hairline border & elevation.
+ * - Mobile (< 900px): Native bottom sheet with top grabber handle and safe bottom padding.
+ */
+export const ResponsiveModal: React.FC<ResponsiveModalProps> = ({
+  visible,
+  onClose,
+  children,
+  maxWidth = 480,
+  maxHeight = '88%',
+  sheetStyle,
+}) => {
+  const { width } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const { colors, isDark } = useAppTheme();
+  const isDesktop = width >= DESKTOP_BREAKPOINT;
+
+  const [rendered, setRendered] = useState(visible);
+  const [entered, setEntered] = useState(visible);
+
+  const backdropOpacity = useRef(new Animated.Value(visible ? 1 : 0)).current;
+  const cardProgress = useRef(new Animated.Value(visible ? 1 : 0)).current;
+  const exitTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const raf1Ref = useRef<number | undefined>(undefined);
+  const raf2Ref = useRef<number | undefined>(undefined);
+  const animRef = useRef<Animated.CompositeAnimation | null>(null);
+
+  useEffect(() => {
+    if (exitTimerRef.current) clearTimeout(exitTimerRef.current);
+    if (raf1Ref.current !== undefined && typeof cancelAnimationFrame !== 'undefined') {
+      cancelAnimationFrame(raf1Ref.current);
+    }
+    if (raf2Ref.current !== undefined && typeof cancelAnimationFrame !== 'undefined') {
+      cancelAnimationFrame(raf2Ref.current);
+    }
+    animRef.current?.stop();
+
+    if (IS_WEB) {
+      if (visible) {
+        setRendered(true);
+        setEntered(false);
+        raf1Ref.current = requestAnimationFrame(() => {
+          raf2Ref.current = requestAnimationFrame(() => {
+            setEntered(true);
+          });
+        });
+      } else {
+        setEntered(false);
+        exitTimerRef.current = setTimeout(() => {
+          setRendered(false);
+        }, MOTION.modalExit);
+      }
+    } else {
+      if (visible) {
+        backdropOpacity.setValue(0);
+        cardProgress.setValue(0);
+        setRendered(true);
+        animRef.current = Animated.parallel([
+          Animated.timing(backdropOpacity, {
+            toValue: 1,
+            duration: MOTION.fast,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }),
+          Animated.spring(cardProgress, {
+            toValue: 1,
+            ...SPRING.snappy,
+            useNativeDriver: true,
+          }),
+        ]);
+        animRef.current.start();
+      } else {
+        exitTimerRef.current = setTimeout(() => {
+          setRendered(false);
+        }, MOTION.modalExit + 45);
+
+        animRef.current = Animated.parallel([
+          Animated.timing(backdropOpacity, {
+            toValue: 0,
+            duration: MOTION.modalExit,
+            easing: Easing.in(Easing.cubic),
+            useNativeDriver: true,
+          }),
+          Animated.timing(cardProgress, {
+            toValue: 0,
+            duration: MOTION.modalExit,
+            easing: Easing.in(Easing.cubic),
+            useNativeDriver: true,
+          }),
+        ]);
+        animRef.current.start(({ finished }) => {
+          if (finished) {
+            if (exitTimerRef.current) clearTimeout(exitTimerRef.current);
+            setRendered(false);
+          }
+        });
+      }
+    }
+
+    return () => {
+      if (exitTimerRef.current) clearTimeout(exitTimerRef.current);
+      if (raf1Ref.current !== undefined && typeof cancelAnimationFrame !== 'undefined') {
+        cancelAnimationFrame(raf1Ref.current);
+      }
+      if (raf2Ref.current !== undefined && typeof cancelAnimationFrame !== 'undefined') {
+        cancelAnimationFrame(raf2Ref.current);
+      }
+      animRef.current?.stop();
+    };
+  }, [visible, backdropOpacity, cardProgress]);
+
+  useEffect(() => {
+    if (!IS_WEB || !visible || typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [visible, onClose]);
+
+  const resolvedMaxHeight = isDesktop
+    ? IS_WEB
+      ? ('85vh' as any)
+      : maxHeight
+    : IS_WEB
+      ? ('82vh' as any)
+      : maxHeight;
+
+  const cardInner = (
+    <Pressable
+      onPress={() => {}}
+      style={[
+        styles.baseCard,
+        {
+          backgroundColor: colors.bg,
+          borderColor: colors.border,
+          maxHeight: '100%',
+          flexShrink: 1,
+        },
+        isDesktop
+          ? [
+              styles.desktopDialog,
+              {
+                maxWidth,
+                shadowOpacity: isDark ? 0.55 : 0.18,
+              },
+            ]
+          : [
+              styles.mobileSheet,
+              { paddingBottom: Math.max(insets.bottom, 20) },
+            ],
+        sheetStyle,
+      ]}
+    >
+      {!isDesktop && (
+        <View style={styles.grabberRow}>
+          <View style={[styles.grabber, { backgroundColor: colors.border }]} />
+        </View>
+      )}
+      {children}
+    </Pressable>
+  );
+
+  if (IS_WEB) {
+    return (
+      <Modal
+        visible={rendered}
+        transparent
+        animationType="none"
+        onRequestClose={onClose}
+      >
+        <View
+          style={[
+            styles.overlay,
+            isDesktop ? styles.overlayDesktop : styles.overlayMobile,
+            {
+              opacity: entered ? 1 : 0,
+              transition: 'opacity 160ms ease-out',
+            } as any,
+          ]}
+        >
+          <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+          <View
+            style={[
+              {
+                width: '100%',
+                maxHeight: resolvedMaxHeight,
+                flexShrink: 1,
+                alignItems: isDesktop ? 'center' : 'stretch',
+                transform: isDesktop
+                  ? [
+                      { scale: entered ? 1 : 0.96 },
+                      { translateY: entered ? 0 : 8 },
+                    ]
+                  : [{ translateY: entered ? 0 : 28 }],
+                transition: 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+              } as any,
+            ]}
+          >
+            {cardInner}
+          </View>
+        </View>
+      </Modal>
+    );
+  }
+
+  const cardAnimatedStyle = isDesktop
+    ? {
+        opacity: cardProgress,
+        transform: [
+          {
+            scale: cardProgress.interpolate({
+              inputRange: [0, 1],
+              outputRange: [0.95, 1],
+            }),
+          },
+          {
+            translateY: cardProgress.interpolate({
+              inputRange: [0, 1],
+              outputRange: [10, 0],
+            }),
+          },
+        ],
+      }
+    : {
+        opacity: cardProgress,
+        transform: [
+          {
+            translateY: cardProgress.interpolate({
+              inputRange: [0, 1],
+              outputRange: [36, 0],
+            }),
+          },
+        ],
+      };
+
+  return (
+    <Modal
+      visible={rendered}
+      transparent
+      animationType="none"
+      onRequestClose={onClose}
+    >
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <Animated.View
+          style={[
+            styles.overlay,
+            isDesktop ? styles.overlayDesktop : styles.overlayMobile,
+            { opacity: backdropOpacity },
+          ]}
+        >
+          <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+          <Animated.View
+            style={[
+              {
+                width: '100%',
+                alignItems: isDesktop ? 'center' : 'stretch',
+              },
+              cardAnimatedStyle,
+            ]}
+          >
+            {cardInner}
+          </Animated.View>
+        </Animated.View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+};
+
+const styles = StyleSheet.create({
+  overlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.58)',
+  },
+  overlayDesktop: {
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  overlayMobile: {
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+  },
+  baseCard: {
+    width: '100%',
+    overflow: 'hidden',
+  },
+  desktopDialog: {
+    borderRadius: 20,
+    borderWidth: 1,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 16 },
+    shadowRadius: 32,
+    elevation: 16,
+  },
+  mobileSheet: {
+    maxWidth: 540,
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    borderTopWidth: 1,
+  },
+  grabberRow: {
+    alignItems: 'center',
+    paddingTop: 10,
+    paddingBottom: 2,
+  },
+  grabber: {
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+  },
+});

@@ -1,35 +1,66 @@
-import React, { useState } from 'react';
-import { View, Text, StyleSheet, Pressable, TextInput } from 'react-native';
-import { useRouter } from 'expo-router';
-import { db } from '../src/db/db';
+import React, { useState, useEffect } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  Pressable,
+  TextInput,
+  KeyboardAvoidingView,
+  Platform,
+} from 'react-native';
+import { useRouter, useLocalSearchParams } from 'expo-router';
+import { db, nowIso, type BudgetCategory } from '../src/db/db';
 import { X, Pencil } from 'lucide-react-native';
 import { useAppTheme } from '../src/styles/theme';
+import { useLanguage } from '../src/context/LanguageContext';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { formatAmountDigits } from '../src/utils/format';
 import * as Crypto from 'expo-crypto';
 
 export default function AddBudgetCategoryScreen() {
   const router = useRouter();
+  const { id } = useLocalSearchParams<{ id?: string }>();
   const { colors } = useAppTheme();
+  const { language, t } = useLanguage();
   const insets = useSafeAreaInsets();
   const [amount, setAmount] = useState(0);
   const [description, setDescription] = useState('');
 
-  const handleSave = async () => {
-    if (amount <= 0 || !description) return;
-    
-    const id = Crypto.randomUUID();
-    await db.exec(
-      'INSERT INTO budget_categories (id, name, monthly_amount) VALUES (?, ?, ?)',
-      [id, description, amount]
-    );
-    router.back();
-  };
+  useEffect(() => {
+    let cancelled = false;
+    if (id) {
+      db.query<BudgetCategory>('SELECT * FROM budget_categories WHERE id = ?', [id]).then(
+        (rows) => {
+          if (!cancelled && rows.length > 0) {
+            setAmount(Number(rows[0].monthlyAmount) || 0);
+            setDescription(rows[0].name || '');
+          }
+        }
+      );
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
 
-  const formatAmount = (val: number) => {
-    return val.toLocaleString('pt-BR', {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    });
+  const handleSave = async () => {
+    const cleanDesc = description.trim();
+    if (amount <= 0 || !cleanDesc) return;
+
+    const now = nowIso();
+    if (id) {
+      await db.exec(
+        'UPDATE budget_categories SET name = ?, monthly_amount = ?, updated_at = ?, deleted_at = NULL WHERE id = ?',
+        [cleanDesc, amount, now, id]
+      );
+    } else {
+      const newId = Crypto.randomUUID();
+      await db.exec(
+        'INSERT INTO budget_categories (id, name, monthly_amount, updated_at, deleted_at) VALUES (?, ?, ?, ?, NULL)',
+        [newId, cleanDesc, amount, now]
+      );
+    }
+    router.back();
   };
 
   const handleAmountChange = (text: string) => {
@@ -38,36 +69,37 @@ export default function AddBudgetCategoryScreen() {
     setAmount(numericValue);
   };
 
-  const isComplete = amount > 0 && description.length > 0;
+  const isComplete = amount > 0 && description.trim().length > 0;
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.bg, paddingTop: insets.top }]}>
-      {/* Header */}
+    <KeyboardAvoidingView
+      style={[styles.container, { backgroundColor: colors.bg, paddingTop: insets.top }]}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
       <View style={styles.header}>
         <View style={styles.amountRow}>
           <Text style={[styles.currency, { color: colors.textPrimary }]}>R$</Text>
           <TextInput
-            autoFocus
+            autoFocus={!id}
             keyboardType="numeric"
-            value={formatAmount(amount)}
+            value={formatAmountDigits(amount, language)}
             onChangeText={handleAmountChange}
             style={[
-              styles.amountInput, 
-              { color: amount === 0 ? colors.textSecondary : colors.textPrimary }
+              styles.amountInput,
+              { color: amount === 0 ? colors.textSecondary : colors.textPrimary },
             ]}
           />
         </View>
-        <Pressable onPress={() => router.back()} style={styles.closeBtn}>
+        <Pressable onPress={() => router.back()} style={styles.closeBtn} hitSlop={10}>
           <X size={32} color={colors.textPrimary} />
         </Pressable>
       </View>
 
-      {/* Description Field */}
       <View style={styles.descContainer}>
         <View style={[styles.descRow, { borderBottomColor: colors.border }]}>
           <Pencil size={24} color={colors.textSecondary} />
-          <TextInput 
-            placeholder="Descrição"
+          <TextInput
+            placeholder={t('form.description')}
             placeholderTextColor={colors.textSecondary}
             value={description}
             onChangeText={setDescription}
@@ -78,25 +110,26 @@ export default function AddBudgetCategoryScreen() {
 
       <View style={{ flex: 1 }} />
 
-      {/* CTA Button */}
-      <View style={styles.footer}>
-        <Pressable 
+      <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom + 16, 36) }]}>
+        <Pressable
           onPress={handleSave}
           disabled={!isComplete}
           style={[
-            styles.submitBtn, 
-            { backgroundColor: isComplete ? colors.textPrimary : colors.surface }
+            styles.submitBtn,
+            { backgroundColor: isComplete ? colors.textPrimary : colors.surface },
           ]}
         >
-          <Text style={[
-            styles.submitText, 
-            { color: isComplete ? colors.bg : colors.textSecondary }
-          ]}>
-            Adicionar gasto mensal
+          <Text
+            style={[
+              styles.submitText,
+              { color: isComplete ? colors.bg : colors.textSecondary },
+            ]}
+          >
+            {id ? t('daily_calc.edit_cta') : t('daily_calc.add_cta')}
           </Text>
         </Pressable>
       </View>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -106,54 +139,36 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    padding: 32,
+    padding: 28,
+    maxWidth: 680,
+    width: '100%',
+    alignSelf: 'center',
   },
-  amountRow: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    gap: 8,
-    flex: 1,
-  },
-  currency: {
-    fontSize: 32,
-    fontWeight: 'bold',
-  },
-  amountInput: {
-    fontSize: 48,
-    fontWeight: 'bold',
-    padding: 0,
-    flex: 1,
-  },
+  amountRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8, flex: 1 },
+  currency: { fontSize: 30, fontWeight: 'bold' },
+  amountInput: { fontSize: 44, fontWeight: 'bold', padding: 0, flex: 1 },
   closeBtn: { padding: 4 },
   descContainer: {
     paddingHorizontal: 24,
     paddingBottom: 32,
+    maxWidth: 680,
+    width: '100%',
+    alignSelf: 'center',
   },
   descRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 16,
-    paddingVertical: 20,
+    paddingVertical: 18,
     borderBottomWidth: 1,
   },
-  descInput: {
-    fontSize: 22,
-    fontWeight: '500',
-    flex: 1,
-    padding: 0,
-  },
+  descInput: { fontSize: 20, fontWeight: '500', flex: 1, padding: 0 },
   footer: {
     padding: 24,
-    paddingBottom: 40,
-  },
-  submitBtn: {
+    maxWidth: 680,
     width: '100%',
-    padding: 20,
-    borderRadius: 40,
-    alignItems: 'center',
+    alignSelf: 'center',
   },
-  submitText: {
-    fontSize: 18,
-    fontWeight: 'bold',
-  }
+  submitBtn: { width: '100%', padding: 18, borderRadius: 40, alignItems: 'center' },
+  submitText: { fontSize: 18, fontWeight: 'bold' },
 });

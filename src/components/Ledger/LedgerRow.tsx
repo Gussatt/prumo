@@ -1,147 +1,208 @@
-import React, { useLayoutEffect } from 'react';
-import { View, Text, Pressable, StyleSheet, LayoutAnimation, LayoutChangeEvent } from 'react-native';
+import React, { useRef } from 'react';
+import { View, Text, Pressable, StyleSheet } from 'react-native';
+import Svg, { Path, Polyline } from 'react-native-svg';
 import type { Transaction } from '../../db/db';
 import { isWeekend, isToday } from 'date-fns';
 import { useAppTheme } from '../../styles/theme';
+import { useLanguage } from '../../context/LanguageContext';
 import { TypeIcon, type TransactionType } from './TypeIcon';
+import { getBalanceColor } from '../../utils/balanceStatus';
+import { formatCurrency } from '../../utils/format';
+import { AnimatedPop } from '../ui/Motion';
+
+export { type TransactionType } from './TypeIcon';
+
+const ALL_TYPES: TransactionType[] = ['income', 'expense', 'daily', 'savings', 'credit'];
 
 interface CellProps {
   type: TransactionType;
   total: number;
-  transactions: Transaction[];
-  onClick: (type: TransactionType, txs: Transaction[]) => void;
-  onLongPress: (type: TransactionType) => void;
+  isVirtual: boolean;
+  date: Date;
+  onClick: (type: TransactionType, date: Date) => void;
+  onLongPress: (type: TransactionType, date: Date) => void;
 }
 
-const LedgerCell: React.FC<CellProps> = ({ type, total, transactions, onClick, onLongPress }) => {
+const LedgerCell = React.memo<CellProps>(({ type, total, isVirtual, date, onClick, onLongPress }) => {
   const { colors } = useAppTheme();
-  const isVirtual = transactions.some(t => t.id.startsWith('virtual-'));
+  const { language } = useLanguage();
 
   return (
-    <Pressable 
-      onPress={() => onClick(type, transactions)}
-      onLongPress={() => onLongPress(type)}
-      style={[
-        styles.cellContainer, 
-        { opacity: (total === 0) ? 0.3 : 1 }
+    <Pressable
+      onPress={() => onClick(type, date)}
+      onLongPress={() => onLongPress(type, date)}
+      style={({ pressed }) => [
+        styles.cellContainer,
+        { opacity: pressed ? 0.5 : total === 0 ? 0.44 : isVirtual ? 0.78 : 1 },
       ]}
     >
       <View style={styles.cellLeft}>
         <TypeIcon type={type} />
       </View>
-      <Text style={{ 
-        color: (type === 'income' && total > 0) ? colors.green : colors.textPrimary,
-        fontSize: 16
-      }}>
-        R$ {total.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+      <Text
+        style={{
+          color:
+            type === 'income' && total > 0
+              ? colors.green
+              : isVirtual
+                ? colors.pink
+                : colors.textPrimary,
+          fontSize: 16,
+          fontStyle: isVirtual ? 'italic' : 'normal',
+        }}
+      >
+        {formatCurrency(total, language)}
       </Text>
     </Pressable>
   );
-};
-export { type TransactionType } from './TypeIcon';
+});
 
 interface LedgerRowProps {
   date: Date;
+  dateKey: string;
   transactions: Transaction[];
   balance: number;
   isCheckedIn: boolean;
   filter: string;
-  onCellClick: (type: TransactionType, txs: Transaction[]) => void;
-  onCellLongPress: (type: TransactionType) => void;
-  onLayout?: (event: LayoutChangeEvent) => void;
+  onCellClick: (type: TransactionType, date: Date) => void;
+  onCellLongPress: (type: TransactionType, date: Date) => void;
+  onToggleCheckIn?: (dateKey: string) => void;
 }
 
-export const LedgerRow: React.FC<LedgerRowProps> = ({
-  date,
-  transactions,
-  balance,
-  isCheckedIn,
-  filter,
-  onCellClick,
-  onCellLongPress,
-  onLayout
-}) => {
-  const { colors, isDark } = useAppTheme();
+export const LedgerRow = React.memo<LedgerRowProps>(
+  ({
+    date,
+    dateKey,
+    transactions,
+    balance,
+    isCheckedIn,
+    filter,
+    onCellClick,
+    onCellLongPress,
+    onToggleCheckIn,
+  }) => {
+    const { colors } = useAppTheme();
+    const { language } = useLanguage();
+    const initialCheckedRef = useRef(isCheckedIn);
+    const shouldPopCheckIn = Boolean(isCheckedIn) && !initialCheckedRef.current;
 
-  useLayoutEffect(() => {
-    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-  }, [filter]);
+    const activeTypes = filter === 'all' ? ALL_TYPES : [filter as TransactionType];
+    const isWeekendRow = isWeekend(date);
+    const isTodayRow = isToday(date);
+    const isSingleFilter = filter !== 'all';
 
-  const getBalanceBgColor = (bal: number) => {
-    if (bal < 100) return colors.red;
-    if (bal < 500) return colors.yellow;
-    return colors.green;
-  };
-
-  const types: TransactionType[] = ['income', 'expense', 'daily', 'savings', 'credit'];
-  const activeTypes = filter === 'all' ? types : [filter as TransactionType];
-  const isWeekendRow = isWeekend(date);
-  const isTodayRow = isToday(date);
-  const isSingleFilter = filter !== 'all';
-
-  return (
-    <View 
-      onLayout={onLayout}
-      style={[styles.rowContainer, { 
-      backgroundColor: isWeekendRow ? colors.surface : 'transparent',
-      borderBottomColor: colors.border
-    }]}>
-      {/* Date Column */}
-      <View style={[styles.dateCol, {
-        backgroundColor: isTodayRow ? colors.primary : 'transparent',
-        borderRightColor: colors.border,
-        alignItems: 'center',
-        justifyContent: isSingleFilter ? 'center' : 'flex-start',
-        paddingTop: isSingleFilter ? 0 : 10,
-      }]}>
-        <Text style={[styles.dateText, {
-          color: isTodayRow ? colors.bg : colors.textPrimary,
-        }]}>
-          {date.getDate()}
-        </Text>
-        {isCheckedIn && (
-          <View style={[styles.checkDot, { backgroundColor: isTodayRow ? colors.bg : colors.textPrimary }]} />
-        )}
-      </View>
-
-      {/* Data Column */}
-      <View style={styles.dataCol}>
-        {activeTypes.map((type, idx) => {
-          const typeTransactions = transactions.filter(t => t.type === type);
-          const total = typeTransactions.reduce((sum, t) => sum + Number(t.amount), 0);
-          return (
-            <View
-              key={type}
-              style={[styles.dataCellWrapper, {
-                borderBottomWidth: idx < activeTypes.length - 1 ? 1 : 0,
-                borderBottomColor: colors.border
-              }]}
+    return (
+      <View
+        style={[
+          styles.rowContainer,
+          {
+            backgroundColor: isWeekendRow ? colors.surface : 'transparent',
+            borderBottomColor: colors.border,
+          },
+        ]}
+      >
+        {/* Date Column (tap to toggle check-in) */}
+        <Pressable
+          onPress={() => onToggleCheckIn?.(dateKey)}
+          style={[
+            styles.dateCol,
+            {
+              backgroundColor: isTodayRow ? colors.primary : 'transparent',
+              borderRightColor: colors.border,
+              justifyContent: isSingleFilter ? 'center' : 'flex-start',
+              paddingTop: isSingleFilter ? 0 : 10,
+            },
+          ]}
+        >
+          <Text
+            style={[
+              styles.dateText,
+              {
+                color: isTodayRow ? colors.bg : colors.textPrimary,
+              },
+            ]}
+          >
+            {date.getDate()}
+          </Text>
+          {isCheckedIn && (
+            <AnimatedPop
+              style={styles.checkRibbon}
+              triggerKey={isCheckedIn}
+              animateOnMount={shouldPopCheckIn}
             >
-              <LedgerCell
-                type={type}
-                total={total}
-                transactions={typeTransactions}
-                onClick={onCellClick}
-                onLongPress={onCellLongPress}
-              />
-            </View>
-          );
-        })}
-      </View>
+              <Svg width={20} height={20} viewBox="0 0 20 20">
+                <Path d="M0,0 L20,0 L20,20 Z" fill={colors.balanceHealthy} />
+                <Polyline
+                  points="9,6 12,9.5 17,3.5"
+                  fill="none"
+                  stroke="#FFFFFF"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </Svg>
+            </AnimatedPop>
+          )}
+        </Pressable>
 
-      {/* Balance Column */}
-      <View style={[styles.balanceCol, {
-        backgroundColor: getBalanceBgColor(balance),
-        alignItems: isSingleFilter ? 'center' : 'flex-end',
-        paddingTop: isSingleFilter ? 0 : 10,
-      }]}>
-        <Text style={styles.balanceText}>
-          R$ {balance.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-        </Text>
+        {/* Data Column */}
+        <View style={styles.dataCol}>
+          {activeTypes.map((type, idx) => {
+            let total = 0;
+            let isVirtual = false;
+            for (const tx of transactions) {
+              if (tx.type === type) {
+                total += Number(tx.amount);
+                if (tx.id.startsWith('virtual-')) isVirtual = true;
+              }
+            }
+            return (
+              <View
+                key={type}
+                style={[
+                  styles.dataCellWrapper,
+                  {
+                    borderBottomWidth: idx < activeTypes.length - 1 ? 1 : 0,
+                    borderBottomColor: colors.border,
+                  },
+                ]}
+              >
+                <LedgerCell
+                  type={type}
+                  total={total}
+                  isVirtual={isVirtual}
+                  date={date}
+                  onClick={onCellClick}
+                  onLongPress={onCellLongPress}
+                />
+              </View>
+            );
+          })}
+        </View>
+
+        {/* Balance Column */}
+        <View
+          style={[
+            styles.balanceCol,
+            {
+              backgroundColor: getBalanceColor(balance, colors),
+              justifyContent: isSingleFilter ? 'center' : 'flex-start',
+              paddingTop: isSingleFilter ? 0 : 10,
+            },
+          ]}
+        >
+          <Text
+            style={[styles.balanceText, { color: colors.balanceText }]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+          >
+            {formatCurrency(balance, language)}
+          </Text>
+        </View>
       </View>
-    </View>
-  );
-};
+    );
+  }
+);
 
 const styles = StyleSheet.create({
   cellContainer: {
@@ -149,7 +210,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingVertical: 10,
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     flex: 1,
   },
   cellLeft: {
@@ -166,6 +227,7 @@ const styles = StyleSheet.create({
     width: '12%',
     position: 'relative',
     borderRightWidth: 1,
+    alignItems: 'center',
   },
   dateText: {
     fontSize: 19,
@@ -173,13 +235,10 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     width: '100%',
   },
-  checkDot: {
+  checkRibbon: {
     position: 'absolute',
-    top: 4,
-    right: 4,
-    width: 6,
-    height: 6,
-    borderRadius: 3,
+    top: 0,
+    right: 0,
   },
   dataCol: {
     flex: 1,
@@ -189,16 +248,15 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   balanceCol: {
-    width: '44%',
-    justifyContent: 'center',
+    width: '40%',
     alignItems: 'flex-end',
-    paddingRight: 16,
+    paddingHorizontal: 14,
   },
   balanceText: {
-    color: 'white',
-    fontWeight: 'bold',
-    fontSize: 17,
+    color: '#1A1A1A',
+    fontWeight: '600',
+    fontSize: 16,
     textAlign: 'right',
     width: '100%',
-  }
+  },
 });

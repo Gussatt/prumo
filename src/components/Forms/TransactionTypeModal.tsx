@@ -1,121 +1,127 @@
 import React from 'react';
-import { View, Text, StyleSheet, Pressable, Modal, ScrollView } from 'react-native';
-import { X } from 'lucide-react-native';
+import { View, Text, StyleSheet, Pressable, ScrollView } from 'react-native';
+import { X, ChevronRight } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { useAppTheme } from '../../styles/theme';
+import { useLanguage } from '../../context/LanguageContext';
 import { AppIcon, AppIconName } from '../AppIcon';
+import { ResponsiveModal } from '../ui/ResponsiveModal';
 
 interface Props {
   isOpen: boolean;
   onClose: () => void;
 }
 
-const ADD_OPTIONS: { type: string; label: string; description: string; iconName: AppIconName; color: string }[] = [
-  { type: 'income', label: 'Entrada', description: 'Salário, comissão, vales', iconName: 'entradas', color: '#27AE60' },
-  { type: 'expense', label: 'Saída', description: 'Gastos fixos, boletos, aluguel', iconName: 'saidas', color: '#E74C3C' },
-  { type: 'daily', label: 'Diário', description: 'Gastos variáveis, compras', iconName: 'diario', color: '#FFFFFF' },
-  { type: 'savings', label: 'Economia', description: 'Reserva, investimento', iconName: 'economia', color: '#F1C40F' },
-  { type: 'credit', label: 'Gasto com cartão', description: 'Gastos ou total da fatura', iconName: 'cartao', color: '#9B59B6' },
+const ADD_OPTIONS: {
+  type: string;
+  labelKey: string;
+  descKey: string;
+  iconName: AppIconName;
+}[] = [
+  { type: 'income', labelKey: 'type.income', descKey: 'type.income.desc', iconName: 'entradas' },
+  { type: 'expense', labelKey: 'type.expense', descKey: 'type.expense.desc', iconName: 'saidas' },
+  { type: 'daily', labelKey: 'type.daily', descKey: 'type.daily.desc', iconName: 'diario' },
+  { type: 'savings', labelKey: 'type.savings', descKey: 'type.savings.desc', iconName: 'economia' },
+  { type: 'credit', labelKey: 'type.credit', descKey: 'type.credit.desc', iconName: 'cartao' },
 ];
 
 export const TransactionTypeModal: React.FC<Props> = ({ isOpen, onClose }) => {
   const router = useRouter();
   const { colors } = useAppTheme();
+  const { t } = useLanguage();
 
   return (
-    <Modal
-      visible={isOpen}
-      transparent
-      animationType="slide"
-      onRequestClose={onClose}
-    >
-      <Pressable style={styles.overlay} onPress={onClose}>
-        <View style={[styles.sheet, { backgroundColor: colors.bg }]}>
-          <View style={[styles.header, { borderBottomColor: colors.border }]}>
-            <Text style={[styles.title, { color: colors.textPrimary }]}>Adicionar</Text>
-            <Pressable onPress={onClose} style={styles.closeBtn}>
-              <X size={24} color={colors.textPrimary} />
-            </Pressable>
-          </View>
+    <ResponsiveModal visible={isOpen} onClose={onClose} maxWidth={460}>
+      <View style={[styles.header, { borderBottomColor: colors.border }]}>
+        <Text style={[styles.title, { color: colors.textPrimary }]}>{t('form.add_title')}</Text>
+        <Pressable
+          onPress={onClose}
+          style={({ pressed }) => [styles.closeBtn, { opacity: pressed ? 0.6 : 1 }]}
+          hitSlop={8}
+        >
+          <X size={22} color={colors.textPrimary} />
+        </Pressable>
+      </View>
 
-          <ScrollView>
-            {ADD_OPTIONS.map((opt) => (
-              <Pressable
-                key={opt.type}
-                onPress={() => {
-                  router.push(`/add?type=${opt.type}`);
-                  onClose();
-                }}
-                style={[styles.option, { borderBottomColor: colors.border }]}
-              >
-                <View style={[styles.iconCircle, { backgroundColor: colors.surface }]}>
-                  <AppIcon name={opt.iconName} size={24} />
-                </View>
-                <View style={styles.textCol}>
-                  <Text style={[styles.label, { color: colors.textPrimary }]}>{opt.label}</Text>
-                  <Text style={[styles.description, { color: colors.textSecondary }]}>{opt.description}</Text>
-                </View>
-              </Pressable>
-            ))}
-          </ScrollView>
-        </View>
-      </Pressable>
-    </Modal>
+      <ScrollView contentContainerStyle={styles.listContent}>
+        {ADD_OPTIONS.map((opt, idx) => (
+          <Pressable
+            key={opt.type}
+            onPress={() => {
+              onClose();
+              router.push(`/add?type=${opt.type}`);
+            }}
+            style={({ pressed, hovered }: any) => [
+              styles.option,
+              {
+                borderBottomColor: colors.border,
+                borderBottomWidth: idx < ADD_OPTIONS.length - 1 ? 1 : 0,
+                backgroundColor: hovered || pressed ? colors.surface : 'transparent',
+              },
+            ]}
+          >
+            <View style={[styles.iconCircle, { backgroundColor: colors.surface }]}>
+              <AppIcon name={opt.iconName} size={24} />
+            </View>
+            <View style={styles.textCol}>
+              <Text style={[styles.label, { color: colors.textPrimary }]}>
+                {t(opt.labelKey)}
+              </Text>
+              <Text style={[styles.description, { color: colors.textSecondary }]}>
+                {t(opt.descKey)}
+              </Text>
+            </View>
+            <ChevronRight size={18} color={colors.textSecondary} />
+          </Pressable>
+        ))}
+      </ScrollView>
+    </ResponsiveModal>
   );
 };
 
 const styles = StyleSheet.create({
-  overlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.7)',
-    justifyContent: 'flex-end',
-    alignItems: 'center',
-  },
-  sheet: {
-    width: '100%',
-    maxWidth: 500,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    maxHeight: '80%',
-    paddingBottom: 40,
-  },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    padding: 20,
+    paddingHorizontal: 22,
+    paddingVertical: 18,
     borderBottomWidth: 1,
   },
   title: {
-    fontSize: 22,
-    fontWeight: 'bold',
+    fontSize: 20,
+    fontWeight: '700',
   },
   closeBtn: {
     padding: 4,
   },
+  listContent: {
+    paddingBottom: 16,
+  },
   option: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 20,
-    padding: 20,
-    borderBottomWidth: 1,
+    gap: 16,
+    paddingHorizontal: 22,
+    paddingVertical: 16,
   },
   iconCircle: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
   },
   textCol: {
     flexDirection: 'column',
     gap: 2,
+    flex: 1,
   },
   label: {
-    fontSize: 18,
-    fontWeight: 'bold',
+    fontSize: 16,
+    fontWeight: '700',
   },
   description: {
-    fontSize: 14,
-  }
+    fontSize: 13,
+  },
 });

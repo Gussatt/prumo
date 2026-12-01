@@ -1,18 +1,13 @@
 import React from 'react';
 import { View, StyleSheet } from 'react-native';
 import { useAppTheme } from '../../styles/theme';
+import { getBalanceColor } from '../../utils/balanceStatus';
 
 interface Props {
   balances: number[];
 }
 
-const getColor = (bal: number, colors: any) => {
-  if (bal < 100) return colors.red;
-  if (bal < 500) return colors.yellow;
-  return colors.green;
-};
-
-export const HorizonteGridButton = ({ balances }: Props) => {
+export const HorizonteGridButton = React.memo(({ balances }: Props) => {
   const { colors } = useAppTheme();
   const cells = balances.slice(0, 9);
 
@@ -23,13 +18,16 @@ export const HorizonteGridButton = ({ balances }: Props) => {
           key={i}
           style={[
             styles.cell,
-            { backgroundColor: cells[i] !== undefined ? getColor(cells[i], colors) : colors.surface }
+            {
+              backgroundColor:
+                cells[i] !== undefined ? getBalanceColor(cells[i], colors) : colors.surface,
+            },
           ]}
         />
       ))}
     </View>
   );
-};
+});
 
 const styles = StyleSheet.create({
   grid: {

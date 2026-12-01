@@ -1,15 +1,40 @@
-import React, { useState, useMemo } from 'react';
-import { View, Text, StyleSheet, Pressable, ScrollView } from 'react-native';
-import { useSQL } from '../../src/db/db';
+import React, { useState, useMemo, useCallback } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  Pressable,
+  ScrollView,
+  useWindowDimensions,
+} from 'react-native';
+import { useSQL, useConfigValue } from '../../src/db/db';
 import type { BudgetCategory, Transaction } from '../../src/db/db';
 import { calculateDailyBudget } from '../../src/utils/budgetCalc';
-import { startOfMonth, endOfMonth, isWithinInterval, format, getDaysInMonth } from 'date-fns';
-import { ChevronLeft, ChevronRight, MoreHorizontal, Calendar } from 'lucide-react-native';
+import {
+  startOfMonth,
+  endOfMonth,
+  eachDayOfInterval,
+  getDaysInMonth,
+  isAfter,
+  isSameMonth,
+  startOfDay,
+} from 'date-fns';
+import { ChevronLeft, ChevronRight, MoreHorizontal } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAppTheme } from '../../src/styles/theme';
+import { useLanguage } from '../../src/context/LanguageContext';
+import { useFilteredTransactions } from '../../src/hooks/useFilteredTransactions';
 import { AppIcon } from '../../src/components/AppIcon';
 import { HorizonteGridButton } from '../../src/components/Ledger/HorizonteGridButton';
+import { TodayCalendarIcon } from '../../src/components/Ledger/TodayCalendarIcon';
+import { AnimatedProgressBar, FadeSlideIn } from '../../src/components/ui/Motion';
+import { getDirectionOffset } from '../../src/utils/motionConfig';
+import { formatCurrency, formatMonthShort } from '../../src/utils/format';
+import { expandRecurringTransactions } from '../../src/utils/recurrence';
+import { getDateKey, toDateKey } from '../../src/utils/dateKey';
+
+const DESKTOP_BREAKPOINT = 900;
 
 interface MetricItemProps {
   label: string;
@@ -18,222 +43,517 @@ interface MetricItemProps {
   color?: string;
   math?: React.ReactNode;
   secondaryValue?: string;
+  isLast?: boolean;
 }
 
-const MetricItem = ({ label, value, subvalue, color, math, secondaryValue }: MetricItemProps) => {
+const MetricItem = ({
+  label,
+  value,
+  subvalue,
+  color,
+  math,
+  secondaryValue,
+  isLast,
+}: MetricItemProps) => {
   const { colors } = useAppTheme();
+  const { language } = useLanguage();
   return (
-    <View style={[styles.metricContainer, { borderBottomColor: colors.border }]}>
+    <View
+      style={[
+        styles.metricContainer,
+        {
+          borderBottomColor: colors.border,
+          borderBottomWidth: isLast ? 0 : 1,
+        },
+      ]}
+    >
       <View style={styles.metricLeft}>
         <Text style={[styles.metricLabel, { color: colors.textPrimary }]}>{label}</Text>
-        <View style={styles.metricMath}>
-          {math}
-        </View>
+        <View style={styles.metricMath}>{math}</View>
       </View>
       <View style={styles.metricRight}>
         <View style={styles.metricValueRow}>
-          {secondaryValue ? <Text style={[styles.metricSecondary, { color: colors.pink }]}>{secondaryValue}</Text> : null}
-          <Text style={[
-            styles.metricValue,
-            { color: typeof value === 'number' && value < 0 ? colors.red : color || colors.textPrimary }
-          ]}>
-            {typeof value === 'number' ? `R$ ${value.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : value}
+          {secondaryValue ? (
+            <Text style={[styles.metricSecondary, { color: colors.pink }]}>{secondaryValue}</Text>
+          ) : null}
+          <Text
+            style={[
+              styles.metricValue,
+              {
+                color:
+                  typeof value === 'number' && value < 0
+                    ? colors.red
+                    : color || colors.textPrimary,
+              },
+            ]}
+          >
+            {typeof value === 'number' ? formatCurrency(value, language) : value}
           </Text>
         </View>
-        <Text style={[styles.metricSubvalue, { color: colors.textSecondary }]}>{subvalue}</Text>
+        {typeof subvalue === 'string' ? (
+          <Text style={[styles.metricSubvalue, { color: colors.textSecondary }]}>{subvalue}</Text>
+        ) : (
+          <View style={styles.metricSubvalue}>{subvalue}</View>
+        )}
       </View>
     </View>
   );
 };
 
-const MovementItem = ({ label, value, iconName }: { label: string; value: number; iconName: string }) => {
+const MovementItem = ({
+  label,
+  value,
+  iconName,
+  onPress,
+}: {
+  label: string;
+  value: number;
+  iconName: string;
+  onPress: () => void;
+}) => {
   const { colors } = useAppTheme();
+  const { language } = useLanguage();
   return (
-    <View style={[styles.movementContainer, { borderBottomColor: colors.border }]}>
+    <Pressable
+      onPress={onPress}
+      style={({ pressed, hovered }: any) => [
+        styles.movementContainer,
+        {
+          borderBottomColor: colors.border,
+          opacity: pressed ? 0.7 : 1,
+          backgroundColor: hovered ? colors.bg : 'transparent',
+        },
+      ]}
+    >
       <View style={styles.movementLeft}>
-        <AppIcon name={iconName as any} size={20} />
+        <AppIcon name={iconName as any} size={22} />
         <Text style={[styles.movementLabel, { color: colors.textPrimary }]}>{label}</Text>
       </View>
       <Text style={[styles.movementValue, { color: colors.textPrimary }]}>
-        R$ {value.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+        {formatCurrency(value, language)}
       </Text>
-    </View>
+    </Pressable>
   );
 };
 
+function sumByType(txs: Transaction[], type: Transaction['type']): number {
+  return txs.reduce((sum, tx) => (tx.type === type ? sum + Number(tx.amount) : sum), 0);
+}
+
 export default function PerformanceScreen() {
-  const [currentDate, setCurrentDate] = useState(new Date());
+  const [currentDate, setCurrentDate] = useState(() => new Date());
   const { colors } = useAppTheme();
+  const { language, t } = useLanguage();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const isDesktop = width >= DESKTOP_BREAKPOINT;
 
-  const start = startOfMonth(currentDate);
-  const end = endOfMonth(currentDate);
+  const start = useMemo(() => startOfMonth(currentDate), [currentDate]);
+  const end = useMemo(() => endOfMonth(currentDate), [currentDate]);
 
-  const transactions = useSQL<Transaction>('SELECT * FROM transactions');
-  const budgets = useSQL<BudgetCategory>('SELECT * FROM budget_categories');
+  const allTransactions = useSQL<Transaction>(
+    'SELECT * FROM transactions WHERE deleted_at IS NULL'
+  );
+  const budgets = useSQL<BudgetCategory>(
+    'SELECT * FROM budget_categories WHERE deleted_at IS NULL'
+  );
+  const divisorStr = useConfigValue('daily_divisor', '30');
+  const dailyDivisor = Math.max(1, Number(divisorStr) || 30);
 
-  const monthTransactions = transactions.filter(t =>
-    isWithinInterval(new Date(t.date), { start, end })
+  const expandedMonth = useMemo(
+    () => expandRecurringTransactions(allTransactions, start, end),
+    [allTransactions, start, end]
   );
 
-  const income = monthTransactions.filter(t => t.type === 'income').reduce((sum, t) => sum + Number(t.amount), 0);
-  const expense = monthTransactions.filter(t => t.type === 'expense').reduce((sum, t) => sum + Number(t.amount), 0);
-  const daily = monthTransactions.filter(t => t.type === 'daily').reduce((sum, t) => sum + Number(t.amount), 0);
-  const savings = monthTransactions.filter(t => t.type === 'savings').reduce((sum, t) => sum + Number(t.amount), 0);
-  const credit = monthTransactions.filter(t => t.type === 'credit').reduce((sum, t) => sum + Number(t.amount), 0);
+  const perfTxs = useFilteredTransactions(expandedMonth, 'calcPerformance');
+  const savedTxs = useFilteredTransactions(expandedMonth, 'calcEconomizado');
+  const costTxs = useFilteredTransactions(expandedMonth, 'calcCustoVida');
+  const dailyTxs = useFilteredTransactions(expandedMonth, 'calcDiarioMedio');
+
+  const income = useMemo(() => sumByType(perfTxs, 'income'), [perfTxs]);
+  const expense = useMemo(() => sumByType(perfTxs, 'expense'), [perfTxs]);
+  const daily = useMemo(() => sumByType(perfTxs, 'daily'), [perfTxs]);
+  const savings = useMemo(() => sumByType(perfTxs, 'savings'), [perfTxs]);
+  const credit = useMemo(() => sumByType(perfTxs, 'credit'), [perfTxs]);
+
+  const savedIncome = useMemo(() => sumByType(savedTxs, 'income'), [savedTxs]);
+  const savedTotal = useMemo(() => sumByType(savedTxs, 'savings'), [savedTxs]);
+  const dailyForAvg = useMemo(() => sumByType(dailyTxs, 'daily'), [dailyTxs]);
+
   const daysInMonth = getDaysInMonth(currentDate);
-  const { daily: dailyPlanned } = calculateDailyBudget(budgets, daysInMonth);
+  const { daily: dailyPlanned } = useMemo(
+    () => calculateDailyBudget(budgets, dailyDivisor),
+    [budgets, dailyDivisor]
+  );
 
-  const performance = income - expense - daily - savings - credit;
-  const costOfLiving = expense + daily + credit;
-  const savedPercent = income > 0 ? Math.round((savings / income) * 100) : 0;
+  const remainingVirtualDaily = useMemo(() => {
+    if (dailyPlanned <= 0) return 0;
+    const today = startOfDay(new Date());
+    const daysWithRealDaily = new Set(
+      expandedMonth.filter((tx) => tx.type === 'daily').map((tx) => getDateKey(tx.date))
+    );
+    const days = eachDayOfInterval({ start, end });
+    let virtualSum = 0;
+    for (const d of days) {
+      if (isAfter(startOfDay(d), today) && !daysWithRealDaily.has(toDateKey(d))) {
+        virtualSum += dailyPlanned;
+      }
+    }
+    return virtualSum;
+  }, [dailyPlanned, expandedMonth, start, end]);
 
-  const avgDaily = daysInMonth > 0 ? daily / daysInMonth : 0;
-  const monthsWithDaily = 1;
+  const performance = income - expense - daily - savings - credit - remainingVirtualDaily;
+  const costOfLiving =
+    sumByType(costTxs, 'expense') +
+    sumByType(costTxs, 'daily') +
+    sumByType(costTxs, 'credit') +
+    remainingVirtualDaily;
+
+  const hasAnyActivity =
+    income !== 0 ||
+    expense !== 0 ||
+    daily !== 0 ||
+    savings !== 0 ||
+    credit !== 0 ||
+    remainingVirtualDaily !== 0;
+
+  const savedPercent = savedIncome > 0 ? Math.round((savedTotal / savedIncome) * 100) : 0;
+  const clampedSavedPercent = Math.min(100, Math.max(0, savedPercent));
+
+  const today = new Date();
+  const elapsedDays = isSameMonth(currentDate, today) ? Math.max(1, today.getDate()) : daysInMonth;
+  const avgDaily = elapsedDays > 0 ? dailyForAvg / elapsedDays : 0;
+
+  const perfSubtitle = !hasAnyActivity
+    ? t('perf.no_activity')
+    : performance < 0
+      ? t('perf.shortfall')
+      : t('perf.on_target');
+
+  const costSubtitle = !hasAnyActivity
+    ? t('perf.no_activity')
+    : costOfLiving > income
+      ? t('perf.above_income')
+      : t('perf.within_income');
+
+  const savedSubtitle = !hasAnyActivity
+    ? t('perf.no_activity')
+    : savedPercent >= 20
+      ? t('perf.saved_great')
+      : savedPercent >= 10
+        ? t('perf.saved_ok')
+        : t('perf.saved_low');
 
   const futureBalances = useMemo(() => {
-    const netBalance = income - expense - daily - savings - credit;
-    const result: number[] = [netBalance];
-    let balance = netBalance;
+    const result: number[] = [performance];
+    let balance = performance;
     for (let i = 1; i < 9; i++) {
       balance -= dailyPlanned;
       result.push(balance);
     }
     return result;
-  }, [income, expense, daily, savings, credit, dailyPlanned]);
+  }, [performance, dailyPlanned]);
 
-  const changeMonth = (delta: number) => {
-    const next = new Date(currentDate);
-    next.setMonth(next.getMonth() + delta);
-    setCurrentDate(next);
+  const [monthDir, setMonthDir] = useState<-1 | 0 | 1>(0);
+  const monthKey = `${currentDate.getFullYear()}-${currentDate.getMonth()}`;
+
+  const changeMonth = useCallback((delta: number) => {
+    setMonthDir(delta > 0 ? 1 : -1);
+    setCurrentDate((prev) => new Date(prev.getFullYear(), prev.getMonth() + delta, 1));
+  }, []);
+
+  const openMovement = (type: Transaction['type']) => {
+    router.push(`/transactions?type=${type}&date=${toDateKey(start)}`);
   };
 
-  return (
-    <ScrollView style={[styles.container, { backgroundColor: colors.bg, paddingTop: insets.top }]} contentContainerStyle={{ paddingBottom: 100 }}>
-      <View style={[styles.header, { backgroundColor: colors.bg, borderBottomColor: colors.border }]}>
-        <View style={styles.todayContainer}>
-          <Calendar size={28} color={colors.textPrimary} strokeWidth={2} />
-          <Text style={[styles.todayText, { color: colors.textPrimary, position: 'absolute', top: 12, fontSize: 10 }]}>
-            {new Date().getDate()}
-          </Text>
-        </View>
+  const metricsSection = (
+    <View
+      style={
+        isDesktop
+          ? [
+              styles.bentoCard,
+              { backgroundColor: colors.surface, borderColor: colors.border, flex: 1.35 },
+            ]
+          : styles.metricsList
+      }
+    >
+      <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>
+        {t('perf.calculations_title')}
+      </Text>
 
-        <View style={styles.monthSelector}>
-          <Pressable onPress={() => changeMonth(-1)}>
-            <ChevronLeft size={24} color={colors.textPrimary} />
-          </Pressable>
-          <Text style={[styles.monthText, { color: colors.textPrimary }]}>{format(currentDate, 'MMM/yy')}</Text>
-          <Pressable onPress={() => changeMonth(1)}>
-            <ChevronRight size={24} color={colors.textPrimary} />
-          </Pressable>
-        </View>
+      <MetricItem
+        label={t('perf.performance')}
+        value={performance}
+        subvalue={perfSubtitle}
+        math={
+          <View style={styles.mathRow}>
+            <AppIcon name="entradas" size={16} />
+            <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>-</Text>
+            <AppIcon name="saidas" size={16} />
+            <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>-</Text>
+            <AppIcon name="diario" size={16} />
+            <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>-</Text>
+            <AppIcon name="economia" size={16} />
+            <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>-</Text>
+            <AppIcon name="cartao" size={16} />
+            <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>-</Text>
+            <AppIcon name="previsao_diario" size={16} color={colors.pink} />
+          </View>
+        }
+      />
 
-        <Pressable onPress={() => router.push('/horizonte')} style={styles.moreBtn}>
-          <HorizonteGridButton balances={futureBalances} />
-        </Pressable>
-      </View>
+      <MetricItem
+        label={t('perf.saved')}
+        value={`${savedPercent}%`}
+        subvalue={savedSubtitle}
+        color={colors.textPrimary}
+        math={
+          <View style={styles.mathRow}>
+            <AppIcon name="economia" size={16} />
+            <View style={[styles.progressTrack, { borderColor: colors.green }]}>
+              <AnimatedProgressBar
+                percent={clampedSavedPercent}
+                color={colors.lightGreen}
+                style={styles.progressFill}
+              />
+            </View>
+            <AppIcon name="entradas" size={16} />
+          </View>
+        }
+      />
 
-      <View style={styles.metricsList}>
+      <MetricItem
+        label={t('perf.cost_of_living')}
+        value={costOfLiving}
+        subvalue={costSubtitle}
+        math={
+          <View style={styles.mathRow}>
+            <AppIcon name="saidas" size={16} />
+            <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>+</Text>
+            <AppIcon name="diario" size={16} />
+            <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>+</Text>
+            <AppIcon name="cartao" size={16} />
+            <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>+</Text>
+            <AppIcon name="previsao_diario" size={16} color={colors.pink} />
+          </View>
+        }
+      />
+
+      <Pressable onPress={() => router.push('/diario-medio')}>
         <MetricItem
-          label="Performance"
-          value={performance}
-          subvalue={performance < 0 ? "Faltou dinheiro" : "Dentro da meta"}
+          label={t('perf.avg_daily')}
+          value={avgDaily}
+          isLast={isDesktop}
           math={
-            <View style={styles.mathRow}>
-              <AppIcon name="entradas" size={16} />
-              <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>-</Text>
-              <AppIcon name="saidas" size={16} />
-              <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>-</Text>
+            <View style={[styles.mathRow, { gap: 4 }]}>
+              <AppIcon name="diario" size={18} />
+              <Text style={[styles.mathMarker, { color: colors.textSecondary }]}>
+                / {elapsedDays}
+              </Text>
+            </View>
+          }
+          subvalue={
+            <View style={[styles.mathRow, { gap: 5 }]}>
               <AppIcon name="previsao_diario" size={16} color={colors.pink} />
-              <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>-</Text>
-              <AppIcon name="economia" size={16} />
-              <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>-</Text>
-              <AppIcon name="cartao" size={16} />
+              <Text style={{ color: colors.textSecondary, fontSize: 14, fontWeight: '500' }}>
+                {formatCurrency(dailyPlanned, language)}
+              </Text>
             </View>
           }
         />
+      </Pressable>
+    </View>
+  );
 
-        <MetricItem
-          label="Economizado"
-          value={`${savedPercent}%`}
-          subvalue="Acima do ideal"
-          color={colors.textPrimary}
-          math={
-            <View style={styles.mathRow}>
-              <AppIcon name="economia" size={16} />
-              <View style={[styles.progressTrack, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-                <View style={[styles.progressFill, { width: `${savedPercent}%`, backgroundColor: colors.lightGreen }]} />
-              </View>
-              <AppIcon name="entradas" size={16} />
-            </View>
-          }
-        />
+  const movementsSection = (
+    <View
+      style={
+        isDesktop
+          ? [
+              styles.bentoCard,
+              { backgroundColor: colors.surface, borderColor: colors.border, flex: 1 },
+            ]
+          : styles.movementsSection
+      }
+    >
+      <Text
+        style={[
+          styles.sectionHeader,
+          { color: colors.textSecondary, marginBottom: 6 },
+        ]}
+      >
+        {t('perf.movements')}
+      </Text>
+      <MovementItem
+        label={t('filter.income')}
+        value={income}
+        iconName="entradas"
+        onPress={() => openMovement('income')}
+      />
+      <MovementItem
+        label={t('filter.expense')}
+        value={expense}
+        iconName="saidas"
+        onPress={() => openMovement('expense')}
+      />
+      <MovementItem
+        label={t('filter.daily')}
+        value={daily}
+        iconName="diario"
+        onPress={() => openMovement('daily')}
+      />
+      <MovementItem
+        label={t('filter.savings')}
+        value={savings}
+        iconName="economia"
+        onPress={() => openMovement('savings')}
+      />
+      <MovementItem
+        label={t('type.credit')}
+        value={credit}
+        iconName="cartao"
+        onPress={() => openMovement('credit')}
+      />
 
-        <MetricItem
-          label="Custo de vida"
-          value={costOfLiving}
-          subvalue={costOfLiving > income ? "Acima da renda" : "Dentro da renda"}
-          math={
-            <View style={styles.mathRow}>
-              <AppIcon name="saidas" size={16} />
-              <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>+</Text>
-              <AppIcon name="diario" size={16} color={colors.pink} />
-              <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>+</Text>
-              <AppIcon name="cartao" size={16} />
-            </View>
-          }
-        />
+      <Pressable onPress={() => router.push('/')} style={styles.viewAllButton}>
+        <MoreHorizontal size={22} color={colors.textPrimary} />
+        <Text style={[styles.viewAllText, { color: colors.textPrimary }]}>
+          {t('perf.view_all')}
+        </Text>
+      </Pressable>
+    </View>
+  );
 
-        <Pressable onPress={() => router.push('/diario-medio')}>
-          <MetricItem
-            label="Diário médio"
-            value={avgDaily}
-            math={
-              <View style={[styles.mathRow, { gap: 4 }]}>
-                <AppIcon name="diario" size={18} />
-                <Text style={[styles.mathMarker, { color: colors.pink }]}>/ {monthsWithDaily}</Text>
-              </View>
-            }
-            subvalue={
-              <View style={[styles.mathRow, { gap: 4 }]}>
-                <AppIcon name="previsao_diario" size={16} color={colors.pink} />
-                <Text style={{ color: colors.pink, fontSize: 14, fontWeight: '500' }}>
-                  R$ {dailyPlanned.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+  return (
+    <View style={[styles.container, { backgroundColor: colors.bg, paddingTop: insets.top }]}>
+      {isDesktop ? (
+        <View style={[styles.desktopTopBar, { borderBottomColor: colors.border }]}>
+          <Text style={[styles.desktopPageTitle, { color: colors.textPrimary }]}>
+            {t('tabs.totals').toLowerCase()}
+          </Text>
+
+          <View style={styles.monthSelector}>
+            <Pressable onPress={() => changeMonth(-1)} hitSlop={10}>
+              <ChevronLeft size={20} color={colors.textPrimary} />
+            </Pressable>
+            <View
+              style={[
+                styles.monthPill,
+                { borderColor: colors.border, backgroundColor: colors.surface, overflow: 'hidden' },
+              ]}
+            >
+              <FadeSlideIn
+                triggerKey={monthKey}
+                offsetX={getDirectionOffset(monthDir)}
+                offsetY={0}
+                variant="scroll"
+                duration={220}
+              >
+                <Text style={[styles.monthPillText, { color: colors.textPrimary }]}>
+                  {formatMonthShort(currentDate, language)}
                 </Text>
-              </View>
-            }
-          />
-        </Pressable>
-      </View>
+              </FadeSlideIn>
+            </View>
+            <Pressable onPress={() => changeMonth(1)} hitSlop={10}>
+              <ChevronRight size={20} color={colors.textPrimary} />
+            </Pressable>
+          </View>
 
-      <View style={styles.movementsSection}>
-        <Text style={[styles.movementsTitle, { color: colors.textSecondary }]}>Movimentações do mês</Text>
-        <MovementItem label="Entradas" value={income} iconName="entradas" />
-        <MovementItem label="Saídas" value={expense} iconName="saidas" />
-        <MovementItem label="Diários" value={daily} iconName="diario" />
-        <MovementItem label="Economias" value={savings} iconName="economia" />
-        <MovementItem label="Gastos com cartão" value={credit} iconName="cartao" />
+          <View style={{ width: 90 }} />
+        </View>
+      ) : (
+        <View
+          style={[
+            styles.header,
+            { backgroundColor: colors.bg, borderBottomColor: colors.border },
+          ]}
+        >
+          <Pressable onPress={() => setCurrentDate(new Date())} style={styles.todayContainer}>
+            <TodayCalendarIcon />
+          </Pressable>
 
-        <Pressable onPress={() => router.push('/')} style={styles.viewAllButton}>
-          <MoreHorizontal size={24} color={colors.textPrimary} />
-          <Text style={[styles.viewAllText, { color: colors.textPrimary }]}>Ver todas</Text>
-        </Pressable>
-      </View>
-    </ScrollView>
+          <View style={styles.monthSelector}>
+            <Pressable onPress={() => changeMonth(-1)} hitSlop={10}>
+              <ChevronLeft size={24} color={colors.textPrimary} />
+            </Pressable>
+            <View style={{ overflow: 'hidden' }}>
+              <FadeSlideIn
+                triggerKey={monthKey}
+                offsetX={getDirectionOffset(monthDir)}
+                offsetY={0}
+                variant="scroll"
+                duration={220}
+              >
+                <Text style={[styles.monthText, { color: colors.textPrimary }]}>
+                  {formatMonthShort(currentDate, language)}
+                </Text>
+              </FadeSlideIn>
+            </View>
+            <Pressable onPress={() => changeMonth(1)} hitSlop={10}>
+              <ChevronRight size={24} color={colors.textPrimary} />
+            </Pressable>
+          </View>
+
+          <Pressable onPress={() => router.push('/horizonte')} style={styles.moreBtn} hitSlop={8}>
+            <HorizonteGridButton balances={futureBalances} />
+          </Pressable>
+        </View>
+      )}
+
+      <ScrollView
+        style={{ flex: 1, overflow: 'hidden' }}
+        contentContainerStyle={
+          isDesktop ? styles.bentoContainer : { paddingBottom: 100 }
+        }
+      >
+        <FadeSlideIn
+          triggerKey={monthKey}
+          offsetX={getDirectionOffset(monthDir)}
+          offsetY={0}
+          variant="scroll"
+        >
+          {isDesktop ? (
+            <View style={styles.bentoGrid}>
+              {metricsSection}
+              {movementsSection}
+            </View>
+          ) : (
+            <>
+              {metricsSection}
+              {movementsSection}
+            </>
+          )}
+        </FadeSlideIn>
+      </ScrollView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
+  container: { flex: 1 },
+  desktopTopBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 24,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
   },
+  desktopPageTitle: { fontSize: 22, fontWeight: '700', minWidth: 90 },
+  monthPill: {
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  monthPillText: { fontSize: 14, fontWeight: '600', minWidth: 64, textAlign: 'center' },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingVertical: 14,
     borderBottomWidth: 1,
   },
   todayContainer: {
@@ -242,127 +562,79 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  todayText: {
-    fontSize: 16,
-    fontWeight: 'bold',
-  },
-  monthSelector: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
+  monthSelector: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   monthText: {
-    fontSize: 18,
+    fontSize: 21,
     fontWeight: 'bold',
-    textTransform: 'capitalize',
-    minWidth: 80,
+    minWidth: 88,
     textAlign: 'center',
   },
-  moreBtn: {
-    padding: 8,
+  moreBtn: { padding: 8 },
+  bentoContainer: {
+    padding: 24,
+    paddingBottom: 64,
+    maxWidth: 1120,
+    width: '100%',
+    alignSelf: 'center',
   },
-  metricsList: {
-    padding: 16,
-    gap: 16,
+  bentoGrid: {
+    flexDirection: 'row',
+    gap: 24,
+    alignItems: 'flex-start',
   },
+  bentoCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    paddingHorizontal: 22,
+    paddingVertical: 18,
+  },
+  metricsList: { paddingHorizontal: 16, paddingTop: 18 },
+  sectionHeader: { fontSize: 14, fontWeight: '700', marginBottom: 4, textTransform: 'uppercase', letterSpacing: 0.6 },
   metricContainer: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 24,
-    borderBottomWidth: 1,
+    paddingVertical: 18,
   },
-  metricLeft: {
-    flex: 1,
-  },
-  metricLabel: {
-    fontSize: 20,
-    fontWeight: '600',
-    marginBottom: 8,
-  },
-  metricMath: {
-    marginTop: 4,
-  },
-  mathRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  mathSymbol: {
-    fontSize: 16,
-    fontWeight: '500',
-  },
-  mathMarker: {
-    fontSize: 14,
-    fontWeight: 'bold',
-  },
-  metricRight: {
-    alignItems: 'flex-end',
-  },
-  metricValueRow: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    gap: 4,
-  },
-  metricSecondary: {
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  metricValue: {
-    fontSize: 24,
-    fontWeight: 'bold',
-  },
-  metricSubvalue: {
-    fontSize: 14,
-    marginTop: 4,
-  },
+  metricLeft: { flex: 1, marginRight: 8 },
+  metricLabel: { fontSize: 17, fontWeight: '700', marginBottom: 8 },
+  metricMath: { marginTop: 2 },
+  mathRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  mathSymbol: { fontSize: 14, fontWeight: '600' },
+  mathMarker: { fontSize: 15, fontWeight: '500' },
+  metricRight: { alignItems: 'flex-end' },
+  metricValueRow: { flexDirection: 'row', alignItems: 'baseline', gap: 4 },
+  metricSecondary: { fontSize: 14, fontWeight: '600' },
+  metricValue: { fontSize: 20, fontWeight: '700' },
+  metricSubvalue: { fontSize: 13, marginTop: 4 },
   progressTrack: {
-    width: 80,
-    height: 10,
-    borderRadius: 5,
-    borderWidth: 1,
+    width: 92,
+    height: 13,
+    borderRadius: 7,
+    borderWidth: 1.5,
+    padding: 2,
     overflow: 'hidden',
   },
-  progressFill: {
-    height: '100%',
-  },
-  movementsSection: {
-    paddingHorizontal: 16,
-    marginTop: 32,
-  },
-  movementsTitle: {
-    fontSize: 14,
-    fontWeight: '600',
-    marginBottom: 8,
-  },
+  progressFill: { height: '100%', borderRadius: 5 },
+  movementsSection: { paddingHorizontal: 16, marginTop: 28 },
   movementContainer: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 20,
+    paddingVertical: 16,
+    paddingHorizontal: 6,
+    borderRadius: 8,
     borderBottomWidth: 1,
   },
-  movementLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 16,
-  },
-  movementLabel: {
-    fontSize: 16,
-    fontWeight: '500',
-  },
-  movementValue: {
-    fontSize: 16,
-    fontWeight: '500',
-  },
+  movementLeft: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  movementLabel: { fontSize: 15, fontWeight: '600' },
+  movementValue: { fontSize: 15, fontWeight: '600' },
   viewAllButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 16,
-    paddingVertical: 20,
+    gap: 14,
+    paddingVertical: 16,
+    paddingHorizontal: 6,
   },
-  viewAllText: {
-    fontSize: 16,
-    fontWeight: '500',
-  },
+  viewAllText: { fontSize: 15, fontWeight: '600' },
 });

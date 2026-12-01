@@ -1,50 +1,35 @@
-# System Architecture: Sheeting
-
-This document provides a technical overview of Sheeting's architecture, data flow, and core modules.
+# System Architecture — Sheeting
 
 ## 1. Design Philosophy
+Sheeting is a **100% local-first** mobile app:
+- **Privacy:** All financial data stays in a local SQLite database on the user's device.
+- **Offline-First:** Zero network dependency for core workflows.
+- **Predictability:** Pure, deterministic projection and recurrence engines keep Ledger, Performance, and Horizonte mathematically consistent.
 
-Sheeting is built as a **Local-First** application. This means:
-- **Privacy:** Financial data never leaves the user's device.
-- **Offline Capability:** The app is fully functional without an internet connection (via PWA and IndexedDB).
-- **Speed:** Instant UI responses as data is accessed from local storage.
-
-## 2. Core Stack
-
-- **React 19:** Utilizing modern hooks and functional components.
-- **PGLite:** An in-browser PostgreSQL database for fully local data persistence with SQL support.
-- **Vite:** High-performance build tool and dev server.
+## 2. Stack
+- **Runtime:** Expo SDK 56 + React Native 0.85 + Expo Router (file-based navigation)
+- **Storage:** `expo-sqlite` (`sheeting.db` in WAL mode with foreign keys enabled) + `AsyncStorage` (theme and language preferences)
+- **Testing:** Vitest for pure domain logic (`src/utils/`, `src/hooks/`)
 
 ## 3. Directory Structure
+- `app/`: Expo Router screens (`(tabs)/index.tsx`, `performance.tsx`, `tags.tsx`, `menu.tsx`, plus stack screens `add.tsx`, `transactions.tsx`, `horizonte.tsx`, `daily-calculation.tsx`, `add-budget-category.tsx`, `diario-medio.tsx`).
+- `src/db/`: SQLite wrapper (`expo-sqlite-db.ts`) with reactive `useSQL` and `useConfigValue` hooks.
+- `src/utils/`: Pure domain engines:
+  - `recurrence.ts`: Recurring transaction expansion & opening balance calculation
+  - `projection.ts`: Multi-month daily projection engine
+  - `budgetCalc.ts`: Daily allowance calculator
+  - `balanceStatus.ts`: Unified balance health tier & color rules
+  - `autoTag.ts`: Keyword-based auto-tagging matcher
+  - `dateKey.ts` & `format.ts`: Timezone-safe date keys and locale-aware currency/date formatting
+  - `dataExport.ts`: JSON backup and CSV serialization
+- `src/components/`: Reusable UI (`Ledger/`, `Forms/`, `AppIcon.tsx`)
+- `src/context/`: `ThemeContext` (persisted) and `LanguageContext` (PT/EN)
+- `src/hooks/`: `useTransaction`, `useFilteredTransactions`, `useDailyStatus`
 
-- `src/db/`: Database schema (schema.sql), abstraction logic (`db.ts`), and PGLite connection (`pglite-db.ts`).
-- `src/hooks/`: Custom React hooks for business logic and data access (e.g., `useTransaction`).
-- `src/pages/`: Main view components (Ledger, Horizonte, DailyCalculation).
-- `src/components/`: Reusable UI components organized by module (Budget, Ledger, Forms).
-- `src/utils/`: Pure logic functions (e.g., `projection.ts` for the forecast engine).
-
-## 4. Data Layer (Local-First)
-
-The database (`src/db/db.ts`) uses PGLite to manage local relational tables:
-- `transactions`: Stores every financial movement (amount, type, date, tags).
-- `categories`: Stores budget categories for the daily calculation system.
-- `tags`: Stores user-defined tags for grouping transactions.
-
-### Reactivity
-We use the custom `useSQL` hook (built on top of `@electric-sql/pglite/live`) to ensure the UI updates automatically whenever the underlying database changes.
-
-## 5. Projection Engine
-
-The "Horizonte" feature relies on the `calculateProjection` utility (`src/utils/projection.ts`).
-- **Input:** Current balances, pending transactions, and future budget category allowances.
-- **Logic:** Iteratively calculates the daily balance for the next 4 months.
-- **Output:** A grid of status-colored days representing financial health.
-
-## 6. Styling System
-
-Sheeting uses standard CSS with a heavy reliance on **CSS Variables**. This allows for:
-- Consistent status colors (Green/Yellow/Red).
-- Mobile-first responsiveness.
-- Easy theme switching (Dark mode by default).
-
-Key variables can be found in `src/index.css`.
+## 4. Database Tables
+- `transactions` (indexed on `date`, `tag_id`)
+- `budget_categories`
+- `tags` (with 5 per-metric calculation flags)
+- `tag_keywords` (FK `ON DELETE CASCADE` to `tags`)
+- `daily_status`
+- `config`

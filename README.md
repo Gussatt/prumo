@@ -1,71 +1,40 @@
 # Sheeting
 
-Sheeting is a local-first web application designed for financial predictability. It provides daily budget tracking and multi-month projections, allowing users to maintain a clear view of their current and future financial status.
+Sheeting is a 100% local-first mobile personal finance app built with **Expo (React Native)** and **SQLite (`expo-sqlite`)**, focused on daily financial predictability and multi-month cashflow projections.
 
-## 🚀 Key Features
+## Key Features
 
-- **Core Financial Ledger (Saldos):** Day-to-day financial tracking with dynamic month navigation, daily aggregation, and running balances.
-- **Daily Calculation System (Previsão de diário):** Plan daily allowances based on monthly category budgets with real-time math and flexible divisors.
-- **Financial Horizon (Horizonte):** A multi-month projection grid (4 months into the future) with a heat-map visualization for visual health checks.
-- **Transaction Management:** Global entry point for recording all types of financial movements (Entradas, Saídas, Diários, Economias, Gastos com cartão).
-- **Local-first & PWA:** All data is stored locally on your device (Dexie.js). Works offline and is installable as a standalone app.
+- **Core Financial Ledger (Saldos):** Day-to-day running balance with automatic opening balance carry-over across months, recurring transaction expansion, virtual daily forecasts for future dates, type filtering, and inline daily check-in toggles.
+- **Financial Horizon (Horizonte):** Synchronized 4 / 6 / 12-month projection grid with unified health-color indicators and check-in tracking.
+- **Performance & Totals (Totais):** Monthly performance, savings rate progress, cost of living, daily average, and per-tag metric calculation controls.
+- **Daily Allowance Forecast (Previsão de diário):** Monthly budget category CRUD with configurable persisted divisor (28, 30, or 31 days).
+- **Tags & Auto-Tagging:** Color-coded tags with keyword rules that automatically categorize transactions based on description, plus granular per-metric inclusion toggles.
+- **Bilingual (PT-BR / EN) & Persistent Dark/Light Theme:** Full localization and theme persistence via `AsyncStorage`.
+- **Local-First Backup & Export:** Export full JSON backups or Excel/Sheets-compatible CSV directly from the Menu.
 
-## 🛠 Tech Stack
+## Tech Stack
 
-- **Framework:** React 19 + Vite
-- **Language:** TypeScript
-- **Database:** Dexie.js (IndexedDB)
-- **Styling:** Mobile-first Standard CSS + CSS Variables
-- **PWA:** vite-plugin-pwa
-- **Icons:** Lucide React
-- **Dates:** date-fns
-- **Testing:** Vitest + React Testing Library
+- **Framework:** Expo SDK 56 + React Native 0.85 + Expo Router
+- **Language:** TypeScript (strict mode)
+- **Database:** `expo-sqlite` (WAL mode, foreign keys, indexed queries)
+- **Icons:** `lucide-react-native` + inline theme-aware SVGs (`react-native-svg`)
+- **Dates:** `date-fns`
+- **Testing:** Vitest
 
-## 📦 Getting Started
+## Getting Started
 
-### Prerequisites
-
-- Node.js (v18 or higher)
-- npm
-
-### Installation
-
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/your-username/sheeting.git
-   cd sheeting
-   ```
-
-2. Install dependencies:
-   ```bash
-   npm install
-   ```
-
-3. Start the development server:
-   ```bash
-   npm run dev
-   ```
-
-### Building for Production
-
-To create a production build with PWA assets:
 ```bash
-npm run build
-npm run preview
+npm install --legacy-peer-deps
+npm start
 ```
 
-## 🏗 Architecture
+### Scripts
 
-Sheeting follows a local-first architecture using IndexedDB (via Dexie.js) for persistence. The UI is built with React 19, following a mobile-first design pattern.
+- `npm start` — Start Expo dev server
+- `npm run android` / `npm run ios` / `npm run web` — Launch target platform
+- `npm test` — Run Vitest unit test suite
+- `npm run typecheck` — Run TypeScript strict type-checking
 
-For a detailed deep dive into the system design, see [ARCHITECTURE.md](./ARCHITECTURE.md).
+## Deployment & App Stores
 
-## 🤝 Contributing
-
-We welcome contributions! Please follow our styling standards and testing mandates.
-
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for guidelines on how to get started.
-
-## 📄 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details (or just use it freely!).
+See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) for the complete EAS Build / App Store / Google Play Store checklist and deployment guide.

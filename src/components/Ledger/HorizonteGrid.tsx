@@ -1,6 +1,5 @@
 import React from 'react';
 import { View, Text, StyleSheet, ScrollView } from 'react-native';
-import { parse } from 'date-fns';
 import { HorizonteCell } from './HorizonteCell';
 import type { MonthProjection } from '../../utils/projection';
 import { useAppTheme } from '../../styles/theme';
@@ -12,52 +11,92 @@ interface Props {
   onToggleDay?: (dateKey: string) => void;
 }
 
+const MAX_DAYS = 31;
+const COL_WIDTH = 126;
+
 export const HorizonteGrid: React.FC<Props> = ({ projections, checkedDates, onToggleDay }) => {
   const { colors, isDark } = useAppTheme();
-  const maxDays = 31;
 
   return (
-    <ScrollView horizontal style={styles.horizontalScroll} contentContainerStyle={styles.contentContainer}>
-      {projections.map((month, idx) => {
-        const isCurrentMonth = idx === 0;
-        const parsedDate = parse(month.monthName, 'MMM/yy', new Date());
-        const year = parsedDate.getFullYear();
-        const month0 = parsedDate.getMonth();
+    <ScrollView horizontal style={styles.horizontalScroll} showsHorizontalScrollIndicator={false}>
+      <View>
+        {/* Sticky Month Headers Row */}
+        <View style={styles.headerRow}>
+          {projections.map((month, idx) => {
+            const isCurrentMonth = idx === 0;
+            return (
+              <View
+                key={`${month.year}-${month.month}`}
+                style={[
+                  styles.headerCell,
+                  {
+                    backgroundColor: isCurrentMonth
+                      ? isDark
+                        ? '#fff'
+                        : '#1a1a1a'
+                      : colors.surface,
+                    borderBottomColor: colors.border,
+                    borderRightColor: colors.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.headerText,
+                    {
+                      color: isCurrentMonth
+                        ? isDark
+                          ? '#000'
+                          : '#fff'
+                        : colors.textPrimary,
+                    },
+                  ]}
+                >
+                  {month.monthName}
+                </Text>
+              </View>
+            );
+          })}
+        </View>
 
-        return (
-          <View key={month.monthName} style={[styles.monthCol, { backgroundColor: colors.bg, borderRightColor: colors.border }]}>
-            <View style={[styles.header, { 
-              backgroundColor: isCurrentMonth ? (isDark ? '#fff' : '#1a1a1a') : colors.surface,
-              borderBottomColor: colors.border 
-            }]}>
-              <Text style={[styles.headerText, { color: isCurrentMonth ? (isDark ? '#000' : '#fff') : colors.textPrimary }]}>
-                {month.monthName}
-              </Text>
-            </View>
-            
-            <ScrollView style={styles.verticalScroll}>
-              {Array.from({ length: maxDays }, (_, i) => {
-                const dayData = month.days.find(d => d.day === i + 1);
-                if (dayData) {
-                  const dateKey = buildDateKey(year, month0, dayData.day);
+        {/* Single Synchronized Vertical ScrollView so days 1..31 stay aligned across all months */}
+        <ScrollView style={styles.verticalScroll} showsVerticalScrollIndicator={false}>
+          <View style={styles.columnsRow}>
+            {projections.map((month) => (
+              <View
+                key={`${month.year}-${month.month}`}
+                style={[
+                  styles.monthCol,
+                  { backgroundColor: colors.bg, borderRightColor: colors.border },
+                ]}
+              >
+                {Array.from({ length: MAX_DAYS }, (_, i) => {
+                  const dayNum = i + 1;
+                  const dayData = month.days[i];
+                  if (dayData && dayData.day === dayNum) {
+                    const dateKey = buildDateKey(month.year, month.month, dayData.day);
+                    return (
+                      <HorizonteCell
+                        key={dateKey}
+                        day={dayData.day}
+                        balance={dayData.balance}
+                        isChecked={checkedDates?.has(dateKey)}
+                        onToggle={onToggleDay ? () => onToggleDay(dateKey) : undefined}
+                      />
+                    );
+                  }
                   return (
-                    <HorizonteCell 
-                      key={i} 
-                      day={dayData.day} 
-                      balance={dayData.balance}
-                      isChecked={checkedDates?.has(dateKey)}
-                      onToggle={onToggleDay ? () => onToggleDay(dateKey) : undefined}
+                    <View
+                      key={`empty-${month.year}-${month.month}-${dayNum}`}
+                      style={[styles.emptyCell, { borderBottomColor: colors.border }]}
                     />
                   );
-                }
-                return (
-                  <View key={i} style={[styles.emptyCell, { borderBottomColor: colors.border }]} />
-                );
-              })}
-            </ScrollView>
+                })}
+              </View>
+            ))}
           </View>
-        );
-      })}
+        </ScrollView>
+      </View>
     </ScrollView>
   );
 };
@@ -66,18 +105,16 @@ const styles = StyleSheet.create({
   horizontalScroll: {
     flex: 1,
   },
-  contentContainer: {
+  headerRow: {
     flexDirection: 'row',
   },
-  monthCol: {
-    width: 120,
-    borderRightWidth: 1,
-  },
-  header: {
-    height: 40,
+  headerCell: {
+    width: COL_WIDTH,
+    height: 42,
     alignItems: 'center',
     justifyContent: 'center',
     borderBottomWidth: 1,
+    borderRightWidth: 1,
   },
   headerText: {
     fontWeight: 'bold',
@@ -86,9 +123,16 @@ const styles = StyleSheet.create({
   verticalScroll: {
     flex: 1,
   },
+  columnsRow: {
+    flexDirection: 'row',
+  },
+  monthCol: {
+    width: COL_WIDTH,
+    borderRightWidth: 1,
+  },
   emptyCell: {
-    height: 36,
+    height: 38,
     borderBottomWidth: 1,
-    opacity: 0.1,
-  }
+    opacity: 0.12,
+  },
 });
