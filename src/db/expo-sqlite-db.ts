@@ -21,9 +21,18 @@ export interface Transaction extends SyncMetadata {
   recurringCount?: number;
   description: string;
   debtId?: string;
+  cardId?: string | null;
   installmentGroupId?: string | null;
   installmentIndex?: number | null;
   installmentTotal?: number | null;
+}
+
+export interface CreditCard extends SyncMetadata {
+  id: string;
+  name: string;
+  closingDay?: number | null;
+  dueDay?: number | null;
+  color?: string | null;
 }
 
 export interface BudgetCategory extends SyncMetadata {
@@ -111,6 +120,7 @@ const SYNCED_TABLES = [
   'tag_keywords',
   'daily_status',
   'config',
+  'credit_cards',
 ] as const;
 
 class SheetingSQLiteDB {
@@ -178,6 +188,7 @@ class SheetingSQLiteDB {
           installment_group_id TEXT,
           installment_index INTEGER,
           installment_total INTEGER,
+          card_id TEXT,
           updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
           deleted_at TEXT
         );
@@ -236,6 +247,17 @@ class SheetingSQLiteDB {
 
         CREATE INDEX IF NOT EXISTS idx_tag_keywords_tag_id ON tag_keywords(tag_id);
         CREATE INDEX IF NOT EXISTS idx_tag_keywords_keyword ON tag_keywords(keyword);
+
+        CREATE TABLE IF NOT EXISTS credit_cards (
+          id TEXT PRIMARY KEY,
+          user_id TEXT,
+          name TEXT NOT NULL,
+          closing_day INTEGER,
+          due_day INTEGER,
+          color TEXT,
+          updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+          deleted_at TEXT
+        );
       `);
 
       // Idempotently upgrade existing local databases created before cloud sync
@@ -254,6 +276,9 @@ class SheetingSQLiteDB {
       }
       if (!txColSet.has('installment_total')) {
         await this.db!.execAsync('ALTER TABLE transactions ADD COLUMN installment_total INTEGER');
+      }
+      if (!txColSet.has('card_id')) {
+        await this.db!.execAsync('ALTER TABLE transactions ADD COLUMN card_id TEXT');
       }
     })();
     return this.initPromise;
@@ -334,6 +359,7 @@ class SheetingSQLiteDB {
       await this.exec('DELETE FROM budget_categories');
       await this.exec('DELETE FROM tags');
       await this.exec('DELETE FROM daily_status');
+      await this.exec('DELETE FROM credit_cards');
       await this.exec('DELETE FROM config');
     });
   }

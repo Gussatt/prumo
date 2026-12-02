@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { getBalanceTier, getBalanceColor } from './balanceStatus';
+import { getBalanceTier, getBalanceColor, getBalanceSemaphore } from './balanceStatus';
 
 describe('balanceStatus', () => {
   const palette = {
@@ -13,7 +13,7 @@ describe('balanceStatus', () => {
     green: '#green',
   };
 
-  it('classifies balances across all 5 App do Breno tiers accurately', () => {
+  it('classifies balances across all 5 semaphore tiers accurately', () => {
     expect(getBalanceTier(-1549.15)).toBe('critical');
     expect(getBalanceColor(-1549.15, palette)).toBe('#F26D70');
 
@@ -30,5 +30,28 @@ describe('balanceStatus', () => {
 
     expect(getBalanceTier(2000)).toBe('healthy');
     expect(getBalanceColor(5214.19, palette)).toBe('#96D87D');
+  });
+
+  it('returns official light and dark semaphore bg + text pairs', () => {
+    expect(getBalanceSemaphore(-800, false)).toEqual({
+      tier: 'critical',
+      bg: '#F26D70',
+      text: '#5C1212',
+    });
+    expect(getBalanceSemaphore(-800, true)).toEqual({
+      tier: 'critical',
+      bg: '#8B1E20',
+      text: '#EDEDEE',
+    });
+    expect(getBalanceSemaphore(500, true)).toEqual({
+      tier: 'warning',
+      bg: '#A07A00',
+      text: '#EDEDEE',
+    });
+    expect(getBalanceSemaphore(3500, true)).toEqual({
+      tier: 'healthy',
+      bg: '#3A7A2F',
+      text: '#EDEDEE',
+    });
   });
 });

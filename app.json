@@ -1,8 +1,8 @@
 {
   "expo": {
-    "name": "Sheeting",
-    "slug": "sheeting",
-    "scheme": "sheeting",
+    "name": "prumo",
+    "slug": "prumo",
+    "scheme": "prumo",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -10,19 +10,19 @@
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#1a1a1a"
+      "backgroundColor": "#1D1F23"
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.gussatt.sheeting",
+      "bundleIdentifier": "com.gussatt.prumo",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
       }
     },
     "android": {
-      "package": "com.gussatt.sheeting",
+      "package": "com.gussatt.prumo",
       "adaptiveIcon": {
-        "backgroundColor": "#1a1a1a",
+        "backgroundColor": "#1D1F23",
         "foregroundImage": "./assets/android-icon-foreground.png"
       },
       "predictiveBackGestureEnabled": false

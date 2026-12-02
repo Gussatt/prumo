@@ -13,6 +13,7 @@ const TABLES = [
   'tag_keywords',
   'daily_status',
   'config',
+  'credit_cards',
 ] as const;
 
 type TableName = (typeof TABLES)[number];
@@ -139,6 +140,7 @@ export class WebStorageSQLFallback {
       tag_keywords: [],
       daily_status: [],
       config: [],
+      credit_cards: [],
     };
     this.loadFromStorage();
   }

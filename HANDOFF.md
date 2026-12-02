@@ -1,7 +1,7 @@
 # Session Handoff — June 18, 2026
 
 ## Project State
-**Sheeting** is a high-fidelity financial tracking app (App do Breno clone) built with **Expo React Native + SQLite**. Originally a React+Vite+PWA web app, it was fully migrated to React Native and is now an Expo-managed project.
+**prumo** is a high-fidelity personal finance tracking app built with **Expo React Native + SQLite**. Originally a React+Vite+PWA web app, it was fully migrated to React Native and is now an Expo-managed project.
 
 **⚠️ All documentation files are stale.** README.md, ARCHITECTURE.md, AGENTS.md, and GEMINI.md still describe the old React+Vite+Dexie web stack. The actual stack is:
 

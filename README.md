@@ -1,6 +1,6 @@
-# Sheeting
+# prumo
 
-Sheeting is a 100% local-first mobile personal finance app built with **Expo (React Native)** and **SQLite (`expo-sqlite`)**, focused on daily financial predictability and multi-month cashflow projections.
+**prumo** is a local-first personal finance app (Web + Mobile PWA + Expo React Native) built with **Expo** and **SQLite (`expo-sqlite`)** + optional **Supabase** cloud sync, focused on daily financial predictability and multi-month cashflow projections.
 
 ## Key Features
 

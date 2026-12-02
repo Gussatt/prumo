@@ -3,38 +3,50 @@ import { useTheme } from '../context/ThemeContext';
 export const colors = {
   light: {
     bg: '#FFFFFF',
-    surface: '#F6F7F9',
-    textPrimary: '#1A1A1A',
-    textSecondary: '#6B7280',
-    border: '#E5E7EB',
-    primary: '#1A1A1A',
-    brand: '#F25C05',
+    surface: '#EDEDEE',
+    cardBg: '#FFFFFF',
+    textPrimary: '#1D1F23',
+    textSecondary: '#393E46',
+    textMuted: '#6C7179',
+    textGhost: '#A0A4AB',
+    iconPlaceholder: '#EDEDEE',
+    border: 'rgba(0, 0, 0, 0.15)',
+    cellBorder: 'rgba(29, 31, 35, 0.10)',
+    weekendBg: '#EDEDEE',
+    primary: '#1D1F23',
+    brand: '#FF5917',
   },
   dark: {
-    bg: '#121214',
-    surface: '#1C1C20',
-    textPrimary: '#F9FAFB',
-    textSecondary: '#9CA3AF',
-    border: '#2A2A30',
-    primary: '#FFFFFF',
-    brand: '#FF6D1A',
+    bg: '#1D1F23',
+    surface: '#2B2E34',
+    cardBg: '#1D1F23',
+    textPrimary: '#EDEDEE',
+    textSecondary: '#B6B8BC',
+    textMuted: '#91949A',
+    textGhost: '#484D57',
+    iconPlaceholder: '#2B2E34',
+    border: 'rgba(255, 255, 255, 0.15)',
+    cellBorder: 'rgba(255, 255, 255, 0.10)',
+    weekendBg: '#2B2E34',
+    primary: '#EDEDEE',
+    brand: '#FF5917',
   },
   status: {
-    // Official App do Breno 5-tier balance heatmap palette (extracted from horizonte_alt.svg)
+    // 5-tier balance semaphore light palette
     balanceCritical: '#F26D70', // < -500
     balanceNegative: '#F8BEBF', // -500 .. < 0
-    balanceWarning: '#FCE9B5',  // 0 .. < 1000
-    balanceGood: '#95FDB8',     // 1000 .. < 2000
-    balanceHealthy: '#96D87D',  // >= 2000
-    balanceText: '#1A1A1A',
+    balanceWarning: '#FCE9B5',  // 0 .. <= 1000
+    balanceGood: '#95FDB8',     // > 1000 .. <= 2000
+    balanceHealthy: '#96D87D',  // > 2000
+    balanceText: '#1D1F23',
 
     // Movement & semantic accents
-    green: '#43A047',
-    lightGreen: '#7CB342',
+    green: '#529952',      // entradas
+    lightGreen: '#84CC16', // economias
     yellow: '#FCE9B5',
-    red: '#D84315',
-    pink: '#E91E63',
-    purple: '#673AB7',
+    red: '#E62D2D',        // saídas
+    pink: '#EC4899',       // diários
+    purple: '#7C3AED',     // cartão
   },
 };
 

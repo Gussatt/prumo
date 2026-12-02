@@ -1,10 +1,10 @@
 # Visual Assets Context
 
-This workspace manages the visual identity of Sheeting, including icons, screenshots, and design references.
+This workspace manages the visual identity of **prumo**, including icons, screenshots, and design references.
 
 ## Asset Categories
 - **Icons:** SVGs in `/assets/extracted_svgs/` and `/assets/new_svgs/`.
-- **Screenshots:** Reference images of the original "App do Breno" design for high-fidelity matching.
+- **Screenshots:** Design reference images for high-fidelity UI validation.
 - **Public:** Static assets used in the PWA and index.html.
 
 ## Design Standards

@@ -1,6 +1,16 @@
-import React, { useMemo, useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
+import React, {
+  useMemo,
+  useState,
+  useEffect,
+  useRef,
+  useCallback,
+  useLayoutEffect,
+} from 'react';
 import { View, Text, StyleSheet, Pressable, ScrollView, Platform } from 'react-native';
+import Svg, { Path, Polyline } from 'react-native-svg';
 import {
+  Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
@@ -13,6 +23,7 @@ import {
   endOfMonth,
   isAfter,
   isToday,
+  isWeekend,
   startOfDay,
   startOfMonth,
 } from 'date-fns';
@@ -20,7 +31,10 @@ import type { Transaction } from '../../db/db';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
 import { TypeIcon, type TransactionType } from './TypeIcon';
-import { getBalanceColor } from '../../utils/balanceStatus';
+import { BalanceMovementsDrawer, type DrawerFilterType } from './BalanceMovementsDrawer';
+import { MovementModal } from '../Forms/MovementModal';
+import { ResponsiveModal } from '../ui/ResponsiveModal';
+import { getBalanceSemaphore, type BalanceSemaphore } from '../../utils/balanceStatus';
 import { formatCurrency, formatMonthLong, formatMonthShort } from '../../utils/format';
 import { getDateKey, toDateKey } from '../../utils/dateKey';
 import { AnimatedPop, FadeSlideIn } from '../ui/Motion';
@@ -31,6 +45,10 @@ import {
   transactionDelta,
 } from '../../utils/recurrence';
 
+export type PeriodPreset = 'current_plus_11' | 'prev_plus_11' | 'current_year';
+
+type ThemePalette = ReturnType<typeof useAppTheme>['colors'];
+
 interface DesktopLedgerGridProps {
   startMonth: Date;
   monthsCount?: number;
@@ -38,53 +56,66 @@ interface DesktopLedgerGridProps {
   dailyPredictionValue: number;
   checkedDates: Set<string>;
   onToggleCheckIn: (dateKey: string) => void;
-  onCellClick: (type: TransactionType, date: Date) => void;
-  onCellLongPress: (type: TransactionType, date: Date) => void;
+  onCellClick?: (type: TransactionType, date: Date) => void;
+  onCellLongPress?: (type: TransactionType, date: Date) => void;
   onShiftMonths: (delta: number) => void;
+  onSelectStartMonth?: (date: Date) => void;
+  jumpTodayTick?: number;
 }
 
-const COLUMNS: { type: TransactionType; labelKey: string }[] = [
-  { type: 'income', labelKey: 'filter.income' },
-  { type: 'expense', labelKey: 'filter.expense' },
-  { type: 'daily', labelKey: 'filter.daily' },
-  { type: 'savings', labelKey: 'filter.savings' },
-  { type: 'credit', labelKey: 'filter.credit' },
+const COLUMNS: { type: TransactionType; pt: string; en: string }[] = [
+  { type: 'income', pt: 'entradas', en: 'income' },
+  { type: 'expense', pt: 'saídas', en: 'expenses' },
+  { type: 'daily', pt: 'diários', en: 'daily' },
+  { type: 'savings', pt: 'economias', en: 'savings' },
+  { type: 'credit', pt: 'cartão', en: 'card' },
 ];
 
 interface MonthDayRow {
   date: Date;
+  dayNumber: number;
   dateKey: string;
+  isTodayRow: boolean;
+  isWeekendRow: boolean;
   totals: Record<TransactionType, number>;
+  formattedTotals: Record<TransactionType, string>;
   isVirtualDaily: boolean;
   balance: number;
+  formattedBalance: string;
+  semaphore: BalanceSemaphore;
   isChecked: boolean;
 }
 
 interface MonthBlock {
   year: number;
   month: number;
+  monthDate: Date;
   title: string;
+  todayRowIndex: number;
   rows: MonthDayRow[];
   columnSums: Record<TransactionType, number>;
+  formattedColumnSums: Record<TransactionType, string>;
 }
 
-const COL_DAY_W = 44;
-const COL_TYPE_W = 132;
-const COL_BAL_W = 134;
-const MONTH_CARD_W = COL_DAY_W + COLUMNS.length * COL_TYPE_W + COL_BAL_W + 2;
-const MONTH_STRIDE = MONTH_CARD_W + 20;
+const COL_DAY_W = 48;
+const COL_TYPE_W = 168;
+const COL_TYPE_COLLAPSED_W = 44;
+const COL_BAL_W = 152;
+const MONTH_GAP = 18;
+const ROW_HEIGHT = 40;
 
 interface DayCheckCellProps {
-  date: Date;
+  dayNumber: number;
   dateKey: string;
   isTodayRow: boolean;
+  isWeekendRow: boolean;
   isChecked: boolean;
+  colors: ThemePalette;
   onToggleCheckIn: (dateKey: string) => void;
 }
 
 const DayCheckCell = React.memo<DayCheckCellProps>(
-  ({ date, dateKey, isTodayRow, isChecked, onToggleCheckIn }) => {
-    const { colors } = useAppTheme();
+  ({ dayNumber, dateKey, isTodayRow, isWeekendRow, isChecked, colors, onToggleCheckIn }) => {
     const initialCheckedRef = useRef(isChecked);
     const shouldPop = isChecked && !initialCheckedRef.current;
 
@@ -94,8 +125,12 @@ const DayCheckCell = React.memo<DayCheckCellProps>(
         style={[
           styles.dayCell,
           {
-            borderRightColor: colors.border,
-            backgroundColor: isTodayRow ? colors.primary : 'transparent',
+            borderRightColor: colors.cellBorder,
+            backgroundColor: isTodayRow
+              ? colors.textPrimary
+              : isWeekendRow
+                ? colors.weekendBg
+                : 'transparent',
           },
         ]}
       >
@@ -105,18 +140,25 @@ const DayCheckCell = React.memo<DayCheckCellProps>(
             { color: isTodayRow ? colors.bg : colors.textPrimary },
           ]}
         >
-          {date.getDate()}
+          {dayNumber}
         </Text>
         {isChecked && (
           <AnimatedPop
             animateOnMount={shouldPop}
             triggerKey={isChecked}
-            style={[
-              styles.checkDot,
-              { backgroundColor: isTodayRow ? colors.bg : colors.green },
-            ]}
+            style={styles.checkRibbon}
           >
-            <View />
+            <Svg width={22} height={22} viewBox="0 0 22 22">
+              <Path d="M0,0 L22,0 L22,22 Z" fill={colors.green} />
+              <Polyline
+                points="10,6 13.2,9.8 18.5,3.8"
+                fill="none"
+                stroke="#FFFFFF"
+                strokeWidth={2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </Svg>
           </AnimatedPop>
         )}
       </Pressable>
@@ -128,16 +170,52 @@ interface GridTypeCellProps {
   type: TransactionType;
   val: number;
   isVirtual: boolean;
+  isCollapsed: boolean;
   date: Date;
   formattedValue: string;
-  onCellClick: (type: TransactionType, date: Date) => void;
-  onCellLongPress: (type: TransactionType, date: Date) => void;
+  colors: ThemePalette;
+  onOpenDrawer: (type: TransactionType, date: Date) => void;
+  onQuickAdd: (type: TransactionType, date: Date) => void;
 }
 
 const GridTypeCell = React.memo<GridTypeCellProps>(
-  ({ type, val, isVirtual, date, formattedValue, onCellClick, onCellLongPress }) => {
-    const { colors } = useAppTheme();
+  ({
+    type,
+    val,
+    isVirtual,
+    isCollapsed,
+    date,
+    formattedValue,
+    colors,
+    onOpenDrawer,
+    onQuickAdd,
+  }) => {
     const [hovered, setHovered] = useState(false);
+
+    if (isCollapsed) {
+      return (
+        <Pressable
+          onPress={() => onOpenDrawer(type, date)}
+          style={[
+            styles.collapsedTypeCell,
+            { borderRightColor: colors.cellBorder },
+          ]}
+        >
+          {val > 0 ? (
+            <TypeIcon type={type} size={13} />
+          ) : (
+            <View
+              style={[
+                styles.placeholderCircleSmall,
+                { backgroundColor: colors.iconPlaceholder },
+              ]}
+            />
+          )}
+        </Pressable>
+      );
+    }
+
+    const isZero = val === 0 && !isVirtual;
 
     return (
       <View
@@ -150,57 +228,279 @@ const GridTypeCell = React.memo<GridTypeCellProps>(
         style={[
           styles.typeCell,
           {
-            borderRightColor: colors.border,
+            borderRightColor: colors.cellBorder,
             backgroundColor: hovered ? colors.surface : 'transparent',
-            opacity: val === 0 && !hovered ? 0.42 : isVirtual ? 0.72 : 1,
           },
         ]}
       >
         <Pressable
-          onPress={() => onCellClick(type, date)}
-          onLongPress={() => onCellLongPress(type, date)}
+          onPress={() => onOpenDrawer(type, date)}
           style={({ pressed }) => [
             StyleSheet.absoluteFill,
-            { opacity: pressed ? 0.55 : 1 },
+            { opacity: pressed ? 0.65 : 1 },
           ]}
         />
+
         {hovered ? (
           <Pressable
-            onPress={() => onCellLongPress(type, date)}
+            accessibilityLabel={`Adicionar ${type}`}
+            onPress={() => onQuickAdd(type, date)}
             hitSlop={6}
             style={[
-              styles.quickAddBtn,
-              { backgroundColor: colors.brand, zIndex: 2 },
-              Platform.OS === 'web'
-                ? ({ transition: 'transform 120ms ease' } as any)
-                : undefined,
+              styles.quickAddZone,
+              { backgroundColor: colors.surface, zIndex: 2 },
             ]}
           >
-            <Plus size={11} color="#FFFFFF" strokeWidth={3} />
+            <Plus size={14} color={colors.textPrimary} strokeWidth={2.5} />
           </Pressable>
         ) : (
-          <View pointerEvents="none">
-            <TypeIcon type={type} size={14} />
+          <View pointerEvents="none" style={styles.iconSlot}>
+            {isZero ? (
+              <View
+                style={[
+                  styles.placeholderCircle,
+                  { backgroundColor: colors.iconPlaceholder },
+                ]}
+              />
+            ) : (
+              <TypeIcon type={type} size={16} />
+            )}
           </View>
         )}
+
         <Text
           pointerEvents="none"
           style={[
             styles.cellValue,
             {
-              color:
-                type === 'income' && val > 0
+              color: isZero
+                ? colors.textGhost
+                : type === 'income' && val > 0
                   ? colors.green
-                  : isVirtual
-                    ? colors.pink
-                    : colors.textPrimary,
-              fontStyle: isVirtual ? 'italic' : 'normal',
+                  : colors.textPrimary,
             },
           ]}
           numberOfLines={1}
         >
           {formattedValue}
         </Text>
+      </View>
+    );
+  },
+);
+
+interface MonthCardProps {
+  block: MonthBlock;
+  isRendered: boolean;
+  monthCardWidth: number;
+  collapsedCols: Set<TransactionType>;
+  colors: ThemePalette;
+  isPt: boolean;
+  dayHeaderLabel: string;
+  balancesHeaderLabel: string;
+  bodyScrollRef?: React.RefObject<ScrollView | null>;
+  onToggleColumnCollapse: (colType: TransactionType) => void;
+  onToggleCheckIn: (dateKey: string) => void;
+  onOpenCellDrawer: (colType: TransactionType, date: Date) => void;
+  onOpenBalanceDrawer: (date: Date) => void;
+  onOpenMonthFooterDrawer: (colType: TransactionType, monthDate: Date) => void;
+  onQuickAdd: (colType: TransactionType, date: Date) => void;
+}
+
+const MonthCard = React.memo<MonthCardProps>(
+  ({
+    block,
+    isRendered,
+    monthCardWidth,
+    collapsedCols,
+    colors,
+    isPt,
+    dayHeaderLabel,
+    balancesHeaderLabel,
+    bodyScrollRef,
+    onToggleColumnCollapse,
+    onToggleCheckIn,
+    onOpenCellDrawer,
+    onOpenBalanceDrawer,
+    onOpenMonthFooterDrawer,
+    onQuickAdd,
+  }) => {
+    return (
+      <View style={[styles.monthWrapper, { width: monthCardWidth }]}>
+        <View style={styles.monthTitleRow}>
+          <Text style={[styles.monthTitle, { color: colors.textPrimary }]}>
+            {block.title}
+          </Text>
+        </View>
+
+        <View
+          style={[
+            styles.monthCard,
+            { borderColor: colors.border, backgroundColor: colors.cardBg },
+          ]}
+        >
+          {/* Sticky Column Headers */}
+          <View
+            style={[
+              styles.tableHeader,
+              {
+                borderBottomColor: colors.textPrimary,
+                backgroundColor: colors.cardBg,
+              },
+            ]}
+          >
+            <View style={[styles.dayHeaderCell, { borderRightColor: colors.cellBorder }]}>
+              <Text style={[styles.headerLabel, { color: colors.textSecondary }]}>
+                {dayHeaderLabel}
+              </Text>
+            </View>
+
+            {COLUMNS.map((col) => {
+              const isCollapsed = collapsedCols.has(col.type);
+              return (
+                <Pressable
+                  key={col.type}
+                  accessibilityLabel={
+                    isCollapsed
+                      ? `Expandir coluna ${col.pt}`
+                      : `Encolher coluna ${col.pt}`
+                  }
+                  onPress={() => onToggleColumnCollapse(col.type)}
+                  style={[
+                    isCollapsed ? styles.collapsedHeaderCell : styles.typeHeaderCell,
+                    { borderRightColor: colors.cellBorder },
+                  ]}
+                >
+                  <TypeIcon type={col.type} size={15} />
+                  {!isCollapsed && (
+                    <Text style={[styles.headerLabel, { color: colors.textPrimary }]}>
+                      {isPt ? col.pt : col.en}
+                    </Text>
+                  )}
+                </Pressable>
+              );
+            })}
+
+            <View style={styles.balanceHeaderCell}>
+              <Text style={[styles.headerLabel, { color: colors.textPrimary }]}>
+                {balancesHeaderLabel}
+              </Text>
+            </View>
+          </View>
+
+          {/* Virtualized Month Body: full interactive rows for visible window, lightweight spacer offscreen */}
+          {isRendered ? (
+            <ScrollView
+              ref={bodyScrollRef}
+              style={styles.monthBodyScroll}
+              showsVerticalScrollIndicator={false}
+            >
+              {block.rows.map((row) => (
+                <View
+                  key={row.dateKey}
+                  style={[
+                    styles.dataRow,
+                    {
+                      borderBottomColor: row.isTodayRow
+                        ? colors.textPrimary
+                        : colors.cellBorder,
+                      borderBottomWidth: 1,
+                    },
+                  ]}
+                >
+                  <DayCheckCell
+                    dayNumber={row.dayNumber}
+                    dateKey={row.dateKey}
+                    isTodayRow={row.isTodayRow}
+                    isWeekendRow={row.isWeekendRow}
+                    isChecked={row.isChecked}
+                    colors={colors}
+                    onToggleCheckIn={onToggleCheckIn}
+                  />
+
+                  {COLUMNS.map((col) => {
+                    const val = row.totals[col.type];
+                    const isVirtual = col.type === 'daily' && row.isVirtualDaily;
+                    return (
+                      <GridTypeCell
+                        key={col.type}
+                        type={col.type}
+                        val={val}
+                        isVirtual={isVirtual}
+                        isCollapsed={collapsedCols.has(col.type)}
+                        date={row.date}
+                        formattedValue={row.formattedTotals[col.type]}
+                        colors={colors}
+                        onOpenDrawer={onOpenCellDrawer}
+                        onQuickAdd={onQuickAdd}
+                      />
+                    );
+                  })}
+
+                  <Pressable
+                    onPress={() => onOpenBalanceDrawer(row.date)}
+                    style={[
+                      styles.balanceCell,
+                      { backgroundColor: row.semaphore.bg },
+                    ]}
+                  >
+                    <Text
+                      style={[styles.balanceValue, { color: row.semaphore.text }]}
+                      numberOfLines={1}
+                    >
+                      {row.formattedBalance}
+                    </Text>
+                  </Pressable>
+                </View>
+              ))}
+            </ScrollView>
+          ) : (
+            <View style={styles.monthBodyScroll} />
+          )}
+
+          {/* Monthly Column Totals Footer */}
+          <View
+            style={[
+              styles.tableFooter,
+              { borderTopColor: colors.border, backgroundColor: colors.cardBg },
+            ]}
+          >
+            <View style={[styles.dayHeaderCell, { borderRightColor: colors.cellBorder }]} />
+            {COLUMNS.map((col) => {
+              const isCollapsed = collapsedCols.has(col.type);
+              if (isCollapsed) {
+                return (
+                  <Pressable
+                    key={col.type}
+                    onPress={() => onToggleColumnCollapse(col.type)}
+                    style={[
+                      styles.collapsedHeaderCell,
+                      { borderRightColor: colors.cellBorder },
+                    ]}
+                  >
+                    <TypeIcon type={col.type} size={13} />
+                  </Pressable>
+                );
+              }
+              return (
+                <Pressable
+                  key={col.type}
+                  onPress={() => onOpenMonthFooterDrawer(col.type, block.monthDate)}
+                  style={[styles.footerTypeCell, { borderRightColor: colors.cellBorder }]}
+                >
+                  <TypeIcon type={col.type} size={15} />
+                  <Text
+                    style={[styles.footerValue, { color: colors.textPrimary }]}
+                    numberOfLines={1}
+                  >
+                    {block.formattedColumnSums[col.type]}
+                  </Text>
+                </Pressable>
+              );
+            })}
+            <View style={styles.balanceHeaderCell} />
+          </View>
+        </View>
       </View>
     );
   },
@@ -213,14 +513,64 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
   dailyPredictionValue,
   checkedDates,
   onToggleCheckIn,
-  onCellClick,
-  onCellLongPress,
   onShiftMonths,
+  onSelectStartMonth,
+  jumpTodayTick = 0,
 }) => {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
+  const isPt = language === 'pt';
+
+  const [collapsedCols, setCollapsedCols] = useState<Set<TransactionType>>(() => new Set());
+  const [periodModalOpen, setPeriodModalOpen] = useState(false);
+  const [periodPreset, setPeriodPreset] = useState<PeriodPreset>('current_plus_11');
+  const [visibleMonthIdx, setVisibleMonthIdx] = useState(0);
+
+  const [hasOpenedDrawer, setHasOpenedDrawer] = useState(false);
+  const [drawerState, setDrawerState] = useState<{
+    visible: boolean;
+    date: Date;
+    mode: 'day' | 'month';
+    filter: DrawerFilterType;
+  }>({
+    visible: false,
+    date: new Date(),
+    mode: 'day',
+    filter: 'all',
+  });
+
+  const [hasOpenedMovement, setHasOpenedMovement] = useState(false);
+  const [movementModalState, setMovementModalState] = useState<{
+    visible: boolean;
+    editId?: string;
+    initialType: TransactionType;
+    initialDateKey?: string;
+  }>({
+    visible: false,
+    initialType: 'expense',
+  });
+
+  const toggleColumnCollapse = useCallback((colType: TransactionType) => {
+    setCollapsedCols((prev) => {
+      const next = new Set(prev);
+      if (next.has(colType)) next.delete(colType);
+      else next.add(colType);
+      return next;
+    });
+  }, []);
+
+  const monthCardWidth = useMemo(() => {
+    let metricTotal = 0;
+    for (const col of COLUMNS) {
+      metricTotal += collapsedCols.has(col.type) ? COL_TYPE_COLLAPSED_W : COL_TYPE_W;
+    }
+    return COL_DAY_W + metricTotal + COL_BAL_W + 2;
+  }, [collapsedCols]);
+
+  const monthStride = monthCardWidth + MONTH_GAP;
 
   const horizontalScrollRef = useRef<ScrollView>(null);
+  const todayMonthScrollRef = useRef<ScrollView>(null);
   const scrollXRef = useRef(0);
   const viewportWRef = useRef(0);
   const contentWRef = useRef(0);
@@ -232,7 +582,7 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
   const rangeStart = useMemo(() => startOfMonth(startMonth), [startMonth]);
   const rangeEnd = useMemo(
     () => endOfMonth(addMonths(rangeStart, monthsCount - 1)),
-    [rangeStart, monthsCount]
+    [rangeStart, monthsCount],
   );
 
   const scrollToX = useCallback((x: number, animated: boolean) => {
@@ -248,19 +598,39 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
     scroller.scrollTo?.({ x, animated });
   }, []);
 
+  const scrollVerticalToToday = useCallback((todayRowIndex: number, animated: boolean) => {
+    if (todayRowIndex < 0) return;
+    const targetY = Math.max(0, (todayRowIndex - 4) * ROW_HEIGHT);
+    const vScroller = todayMonthScrollRef.current as any;
+    if (!vScroller) return;
+    if (!animated && Platform.OS === 'web') {
+      const node = vScroller.getScrollableNode?.();
+      if (node) {
+        node.scrollTop = targetY;
+        return;
+      }
+    }
+    vScroller.scrollTo?.({ y: targetY, animated });
+  }, []);
+
   const handleStepMonth = useCallback(
     (delta: -1 | 1) => {
-      const fallbackContentW = monthsCount * MONTH_STRIDE + 40;
+      const fallbackContentW = monthsCount * monthStride + 32;
       const effectiveContentW = contentWRef.current > 0 ? contentWRef.current : fallbackContentW;
       const maxScroll = Math.max(0, effectiveContentW - viewportWRef.current);
       const step = computeHorizontalMonthStep(
         scrollXRef.current,
         maxScroll,
-        MONTH_STRIDE,
+        monthStride,
         delta,
       );
       if (step.action === 'scroll') {
         scrollXRef.current = step.targetX;
+        const targetIdx = Math.max(
+          0,
+          Math.min(monthsCount - 1, Math.floor(step.targetX / monthStride)),
+        );
+        setVisibleMonthIdx((prev) => (prev === targetIdx ? prev : targetIdx));
         scrollToX(step.targetX, true);
       } else if (step.monthDelta) {
         pendingScrollRef.current = {
@@ -270,7 +640,7 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
         onShiftMonths(step.monthDelta);
       }
     },
-    [monthsCount, onShiftMonths, scrollToX],
+    [monthsCount, monthStride, onShiftMonths, scrollToX],
   );
 
   const handleShiftYear = useCallback(
@@ -291,6 +661,11 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
     const pending = pendingScrollRef.current;
     if (pending) {
       pendingScrollRef.current = null;
+      const targetIdx = Math.max(
+        0,
+        Math.min(monthsCount - 1, Math.floor(pending.targetX / monthStride)),
+      );
+      setVisibleMonthIdx(targetIdx);
       scrollToX(pending.instantX, false);
       scrollXRef.current = pending.targetX;
       if (typeof requestAnimationFrame !== 'undefined') {
@@ -299,15 +674,17 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
         scrollToX(pending.targetX, true);
       }
     } else {
+      setVisibleMonthIdx(0);
       scrollXRef.current = 0;
       scrollToX(0, true);
     }
-  }, [rangeStart, scrollToX]);
+  }, [rangeStart, monthsCount, monthStride, scrollToX]);
 
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (drawerState.visible || movementModalState.visible || periodModalOpen) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || target?.isContentEditable) return;
@@ -322,7 +699,9 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleStepMonth]);
+  }, [handleStepMonth, drawerState.visible, movementModalState.visible, periodModalOpen]);
+
+  const zeroCurrency = useMemo(() => formatCurrency(0, language), [language]);
 
   const monthBlocks = useMemo<MonthBlock[]>(() => {
     const opening = calculateOpeningBalance(transactions, rangeStart);
@@ -354,9 +733,13 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
         credit: 0,
       };
 
-      const rows: MonthDayRow[] = days.map((date) => {
+      let todayRowIndex = -1;
+
+      const rows: MonthDayRow[] = days.map((date, rowIdx) => {
         const dateKey = toDateKey(date);
         const dayTxs = byDay.get(dateKey) ?? [];
+        const isTodayRow = isToday(date);
+        if (isTodayRow) todayRowIndex = rowIdx;
 
         const totals: Record<TransactionType, number> = {
           income: 0,
@@ -380,68 +763,247 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
           runningBalance -= dailyPredictionValue;
         }
 
+        const formattedTotals: Record<TransactionType, string> = {
+          income: totals.income === 0 ? zeroCurrency : formatCurrency(totals.income, language),
+          expense: totals.expense === 0 ? zeroCurrency : formatCurrency(totals.expense, language),
+          daily: totals.daily === 0 ? zeroCurrency : formatCurrency(totals.daily, language),
+          savings: totals.savings === 0 ? zeroCurrency : formatCurrency(totals.savings, language),
+          credit: totals.credit === 0 ? zeroCurrency : formatCurrency(totals.credit, language),
+        };
+
         for (const col of COLUMNS) {
           columnSums[col.type] += totals[col.type];
         }
 
+        const roundedBalance = Number(runningBalance.toFixed(2));
+        const formattedBalance =
+          roundedBalance === 0 ? zeroCurrency : formatCurrency(roundedBalance, language);
+
         return {
           date,
+          dayNumber: date.getDate(),
           dateKey,
+          isTodayRow,
+          isWeekendRow: isWeekend(date),
           totals,
+          formattedTotals,
           isVirtualDaily,
-          balance: Number(runningBalance.toFixed(2)),
+          balance: roundedBalance,
+          formattedBalance,
+          semaphore: getBalanceSemaphore(roundedBalance, isDark),
           isChecked: checkedDates.has(dateKey),
         };
       });
 
-      const title = `${formatMonthLong(mDate, language).toLowerCase()}/${mDate.getFullYear()}`;
+      const formattedColumnSums: Record<TransactionType, string> = {
+        income:
+          columnSums.income === 0 ? zeroCurrency : formatCurrency(columnSums.income, language),
+        expense:
+          columnSums.expense === 0 ? zeroCurrency : formatCurrency(columnSums.expense, language),
+        daily: columnSums.daily === 0 ? zeroCurrency : formatCurrency(columnSums.daily, language),
+        savings:
+          columnSums.savings === 0 ? zeroCurrency : formatCurrency(columnSums.savings, language),
+        credit:
+          columnSums.credit === 0 ? zeroCurrency : formatCurrency(columnSums.credit, language),
+      };
+
+      const monthLong = formatMonthLong(mDate, language).toLowerCase();
+      const title = isPt
+        ? `${monthLong} de ${mDate.getFullYear()}`
+        : `${monthLong} ${mDate.getFullYear()}`;
       blocks.push({
         year: mDate.getFullYear(),
         month: mDate.getMonth(),
+        monthDate: mStart,
         title,
+        todayRowIndex,
         rows,
         columnSums,
+        formattedColumnSums,
       });
     }
 
     return blocks;
-  }, [transactions, rangeStart, rangeEnd, monthsCount, dailyPredictionValue, checkedDates, language]);
+  }, [
+    transactions,
+    rangeStart,
+    rangeEnd,
+    monthsCount,
+    dailyPredictionValue,
+    checkedDates,
+    language,
+    isPt,
+    isDark,
+    zeroCurrency,
+  ]);
+
+  const todayMonthIndex = useMemo(
+    () => monthBlocks.findIndex((b) => b.todayRowIndex >= 0),
+    [monthBlocks],
+  );
+  const todayRowIdx = todayMonthIndex >= 0 ? monthBlocks[todayMonthIndex].todayRowIndex : -1;
+
+  // Position today's row comfortably in view on initial mount when today is past row 6
+  const didInitialVerticalScrollRef = useRef(false);
+  useEffect(() => {
+    if (didInitialVerticalScrollRef.current) return;
+    if (todayMonthIndex >= 0 && todayRowIdx >= 6) {
+      didInitialVerticalScrollRef.current = true;
+      scrollVerticalToToday(todayRowIdx, false);
+    }
+  }, [todayMonthIndex, todayRowIdx, scrollVerticalToToday]);
+
+  // Smooth horizontal + vertical jump when `ir pra hoje` is clicked
+  useEffect(() => {
+    if (jumpTodayTick === 0) return;
+    setPeriodPreset('current_plus_11');
+    const targetMonthIdx = todayMonthIndex >= 0 ? todayMonthIndex : 0;
+    const targetX = targetMonthIdx * monthStride;
+    setVisibleMonthIdx(targetMonthIdx);
+    scrollXRef.current = targetX;
+    scrollToX(targetX, true);
+    if (todayRowIdx >= 0) {
+      if (typeof requestAnimationFrame !== 'undefined') {
+        requestAnimationFrame(() => scrollVerticalToToday(todayRowIdx, true));
+      } else {
+        scrollVerticalToToday(todayRowIdx, true);
+      }
+    }
+  }, [jumpTodayTick, todayMonthIndex, todayRowIdx, monthStride, scrollToX, scrollVerticalToToday]);
 
   const rangeLabel = useMemo(() => {
-    const first = formatMonthShort(rangeStart, language).toLowerCase();
-    const last = formatMonthShort(rangeEnd, language).toLowerCase();
-    return `${first} – ${last}`;
+    const fmt = (d: Date) => {
+      const m = formatMonthShort(d, language).split('/')[0].toLowerCase();
+      return `${m}/${d.getFullYear()}`;
+    };
+    return `${fmt(rangeStart)} - ${fmt(rangeEnd)}`;
   }, [rangeStart, rangeEnd, language]);
+
+  const handleOpenCellDrawer = useCallback((colType: TransactionType, date: Date) => {
+    setHasOpenedDrawer(true);
+    setDrawerState({
+      visible: true,
+      date,
+      mode: 'day',
+      filter: colType,
+    });
+  }, []);
+
+  const handleOpenBalanceDrawer = useCallback((date: Date) => {
+    setHasOpenedDrawer(true);
+    setDrawerState({
+      visible: true,
+      date,
+      mode: 'day',
+      filter: 'all',
+    });
+  }, []);
+
+  const handleOpenMonthFooterDrawer = useCallback(
+    (colType: TransactionType, monthDate: Date) => {
+      setHasOpenedDrawer(true);
+      setDrawerState({
+        visible: true,
+        date: monthDate,
+        mode: 'month',
+        filter: colType,
+      });
+    },
+    [],
+  );
+
+  const handleQuickAdd = useCallback((colType: TransactionType, date: Date) => {
+    setHasOpenedMovement(true);
+    setMovementModalState({
+      visible: true,
+      editId: undefined,
+      initialType: colType,
+      initialDateKey: toDateKey(date),
+    });
+  }, []);
+
+  const handleApplyPreset = (preset: PeriodPreset) => {
+    setPeriodPreset(preset);
+    setPeriodModalOpen(false);
+    const now = new Date();
+    let nextStart = startOfMonth(now);
+    if (preset === 'prev_plus_11') {
+      nextStart = addMonths(startOfMonth(now), -1);
+    } else if (preset === 'current_year') {
+      nextStart = new Date(now.getFullYear(), 0, 1);
+    }
+    if (onSelectStartMonth) {
+      onSelectStartMonth(nextStart);
+    } else {
+      const diffMonths =
+        (nextStart.getFullYear() - rangeStart.getFullYear()) * 12 +
+        (nextStart.getMonth() - rangeStart.getMonth());
+      if (diffMonths !== 0) onShiftMonths(diffMonths);
+    }
+  };
+
+  const dayHeaderLabel = t('ledger.day').toLowerCase();
+  const balancesHeaderLabel = t('ledger.balances').toLowerCase();
 
   return (
     <View style={[styles.root, { backgroundColor: colors.bg }]}>
-      {/* Desktop Top Bar */}
+      {/* Desktop Top Bar (56px) */}
       <View style={[styles.topBar, { borderBottomColor: colors.border }]}>
         <Text style={[styles.pageTitle, { color: colors.textPrimary }]}>
           {t('tabs.ledger').toLowerCase()}
         </Text>
 
         <View style={styles.rangeNav}>
-          <Pressable onPress={() => handleShiftYear(-12)} style={styles.navIconBtn} hitSlop={8}>
-            <ChevronsLeft size={18} color={colors.textPrimary} />
+          <Pressable
+            accessibilityLabel={isPt ? 'Ano anterior' : 'Previous year'}
+            onPress={() => handleShiftYear(-12)}
+            style={styles.navIconBtn}
+            hitSlop={8}
+          >
+            <ChevronsLeft size={17} color={colors.textPrimary} />
           </Pressable>
-          <Pressable onPress={() => handleStepMonth(-1)} style={styles.navCircleBtn} hitSlop={6}>
+          <Pressable
+            accessibilityLabel={isPt ? 'Mês anterior' : 'Previous month'}
+            onPress={() => handleStepMonth(-1)}
+            style={styles.navCircleBtn}
+            hitSlop={6}
+          >
             <ChevronLeft size={16} color={colors.textPrimary} />
           </Pressable>
 
-          <View style={[styles.rangePill, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-            <Text style={[styles.rangePillText, { color: colors.textPrimary }]}>{rangeLabel}</Text>
-          </View>
+          <Pressable
+            accessibilityLabel={isPt ? 'Selecionar período' : 'Select period'}
+            onPress={() => setPeriodModalOpen(true)}
+            style={[
+              styles.rangePill,
+              { borderColor: colors.border, backgroundColor: colors.surface },
+            ]}
+          >
+            <Text style={[styles.rangePillText, { color: colors.textPrimary }]}>
+              {rangeLabel}
+            </Text>
+            <ChevronDown size={14} color={colors.textSecondary} />
+          </Pressable>
 
-          <Pressable onPress={() => handleStepMonth(1)} style={styles.navCircleBtn} hitSlop={6}>
+          <Pressable
+            accessibilityLabel={isPt ? 'Próximo mês' : 'Next month'}
+            onPress={() => handleStepMonth(1)}
+            style={styles.navCircleBtn}
+            hitSlop={6}
+          >
             <ChevronRight size={16} color={colors.textPrimary} />
           </Pressable>
-          <Pressable onPress={() => handleShiftYear(12)} style={styles.navIconBtn} hitSlop={8}>
-            <ChevronsRight size={18} color={colors.textPrimary} />
+          <Pressable
+            accessibilityLabel={isPt ? 'Próximo ano' : 'Next year'}
+            onPress={() => handleShiftYear(12)}
+            style={styles.navIconBtn}
+            hitSlop={8}
+          >
+            <ChevronsRight size={17} color={colors.textPrimary} />
           </Pressable>
         </View>
 
-        <View style={{ width: 90 }} />
+        <View style={styles.rightSpacer} />
       </View>
 
       {/* Horizontal Multi-Month Spreadsheet Viewport */}
@@ -460,7 +1022,13 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
           showsHorizontalScrollIndicator
           scrollEventThrottle={16}
           onScroll={(e) => {
-            scrollXRef.current = e.nativeEvent.contentOffset.x;
+            const x = e.nativeEvent.contentOffset.x;
+            scrollXRef.current = x;
+            const nextIdx = Math.max(
+              0,
+              Math.min(monthsCount - 1, Math.floor(x / monthStride)),
+            );
+            setVisibleMonthIdx((prev) => (prev === nextIdx ? prev : nextIdx));
           }}
           onLayout={(e) => {
             viewportWRef.current = e.nativeEvent.layout.width;
@@ -469,122 +1037,128 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
             contentWRef.current = w;
           }}
         >
-        {monthBlocks.map((block) => (
-          <View key={`${block.year}-${block.month}`} style={styles.monthWrapper}>
-            <Text style={[styles.monthTitle, { color: colors.textPrimary }]}>{block.title}</Text>
-
-            <View style={[styles.monthCard, { borderColor: colors.border, backgroundColor: colors.bg }]}>
-              {/* Sticky Column Headers */}
-              <View style={[styles.tableHeader, { borderBottomColor: colors.border, backgroundColor: colors.surface }]}>
-                <View style={[styles.dayHeaderCell, { borderRightColor: colors.border }]}>
-                  <Text style={[styles.headerLabel, { color: colors.textSecondary }]}>
-                    {t('ledger.day').toLowerCase()}
-                  </Text>
-                </View>
-
-                {COLUMNS.map((col) => (
-                  <View
-                    key={col.type}
-                    style={[styles.typeHeaderCell, { borderRightColor: colors.border }]}
-                  >
-                    <TypeIcon type={col.type} size={15} />
-                    <Text style={[styles.headerLabel, { color: colors.textPrimary }]}>
-                      {t(col.labelKey).toLowerCase()}
-                    </Text>
-                  </View>
-                ))}
-
-                <View style={styles.balanceHeaderCell}>
-                  <Text style={[styles.headerLabel, { color: colors.textPrimary }]}>
-                    {t('ledger.balances').toLowerCase()}
-                  </Text>
-                </View>
-              </View>
-
-              {/* Scrollable 1..31 Day Rows */}
-              <ScrollView style={styles.monthBodyScroll} showsVerticalScrollIndicator={false}>
-                {block.rows.map((row) => {
-                  const isTodayRow = isToday(row.date);
-                  return (
-                    <View
-                      key={row.dateKey}
-                      style={[
-                        styles.dataRow,
-                        {
-                          borderBottomColor: isTodayRow ? colors.textPrimary : colors.border,
-                          borderBottomWidth: isTodayRow ? 2 : 1,
-                        },
-                      ]}
-                    >
-                      <DayCheckCell
-                        date={row.date}
-                        dateKey={row.dateKey}
-                        isTodayRow={isTodayRow}
-                        isChecked={row.isChecked}
-                        onToggleCheckIn={onToggleCheckIn}
-                      />
-
-                      {COLUMNS.map((col) => {
-                        const val = row.totals[col.type];
-                        const isVirtual = col.type === 'daily' && row.isVirtualDaily;
-                        return (
-                          <GridTypeCell
-                            key={col.type}
-                            type={col.type}
-                            val={val}
-                            isVirtual={isVirtual}
-                            date={row.date}
-                            formattedValue={formatCurrency(val, language)}
-                            onCellClick={onCellClick}
-                            onCellLongPress={onCellLongPress}
-                          />
-                        );
-                      })}
-
-                      <View
-                        style={[
-                          styles.balanceCell,
-                          { backgroundColor: getBalanceColor(row.balance, colors) },
-                        ]}
-                      >
-                        <Text style={styles.balanceValue} numberOfLines={1}>
-                          {formatCurrency(row.balance, language)}
-                        </Text>
-                      </View>
-                    </View>
-                  );
-                })}
-              </ScrollView>
-
-              {/* Monthly Column Totals Footer */}
-              <View
-                style={[
-                  styles.tableFooter,
-                  { borderTopColor: colors.border, backgroundColor: colors.surface },
-                ]}
-              >
-                <View style={[styles.dayHeaderCell, { borderRightColor: colors.border }]} />
-                {COLUMNS.map((col) => (
-                  <View
-                    key={col.type}
-                    style={[styles.typeCell, { borderRightColor: colors.border }]}
-                  >
-                    <TypeIcon type={col.type} size={14} />
-                    <Text
-                      style={[styles.footerValue, { color: colors.textPrimary }]}
-                      numberOfLines={1}
-                    >
-                      {formatCurrency(block.columnSums[col.type], language)}
-                    </Text>
-                  </View>
-                ))}
-                <View style={styles.balanceHeaderCell} />
-              </View>
-            </View>
-          </View>
-        ))}
+          {monthBlocks.map((block, idx) => {
+            const isRendered =
+              (idx >= visibleMonthIdx - 1 && idx <= visibleMonthIdx + 2) ||
+              idx === todayMonthIndex;
+            return (
+              <MonthCard
+                key={`${block.year}-${block.month}`}
+                block={block}
+                isRendered={isRendered}
+                monthCardWidth={monthCardWidth}
+                collapsedCols={collapsedCols}
+                colors={colors}
+                isPt={isPt}
+                dayHeaderLabel={dayHeaderLabel}
+                balancesHeaderLabel={balancesHeaderLabel}
+                bodyScrollRef={idx === todayMonthIndex ? todayMonthScrollRef : undefined}
+                onToggleColumnCollapse={toggleColumnCollapse}
+                onToggleCheckIn={onToggleCheckIn}
+                onOpenCellDrawer={handleOpenCellDrawer}
+                onOpenBalanceDrawer={handleOpenBalanceDrawer}
+                onOpenMonthFooterDrawer={handleOpenMonthFooterDrawer}
+                onQuickAdd={handleQuickAdd}
+              />
+            );
+          })}
         </ScrollView>
       </FadeSlideIn>
+
+      {/* Period Preset Selector Modal (`mostrar`) */}
+      <ResponsiveModal
+        visible={periodModalOpen}
+        onClose={() => setPeriodModalOpen(false)}
+        maxWidth={280}
+        sheetStyle={{ borderRadius: 16 }}
+      >
+        <View style={styles.periodBody}>
+          <Text style={[styles.periodHeader, { color: colors.textMuted }]}>
+            {isPt ? 'mostrar' : 'show'}
+          </Text>
+          {(
+            [
+              {
+                key: 'current_plus_11',
+                pt: 'mês atual + 11 meses',
+                en: 'current month + 11 months',
+              },
+              {
+                key: 'prev_plus_11',
+                pt: 'mês anterior + 11 meses',
+                en: 'previous month + 11 months',
+              },
+              {
+                key: 'current_year',
+                pt: 'ano atual',
+                en: 'current year',
+              },
+            ] as { key: PeriodPreset; pt: string; en: string }[]
+          ).map((opt) => (
+            <Pressable
+              key={opt.key}
+              onPress={() => handleApplyPreset(opt.key)}
+              style={styles.periodOption}
+            >
+              <Text
+                style={[
+                  styles.periodOptionText,
+                  {
+                    color:
+                      periodPreset === opt.key ? colors.brand : colors.textPrimary,
+                    fontWeight: periodPreset === opt.key ? '700' : '500',
+                  },
+                ]}
+              >
+                {isPt ? opt.pt : opt.en}
+              </Text>
+              {periodPreset === opt.key && <Check size={16} color={colors.brand} />}
+            </Pressable>
+          ))}
+        </View>
+      </ResponsiveModal>
+
+      {/* Right-Side Slide-Over Movements Drawer (lazy-mounted on first open) */}
+      {(hasOpenedDrawer || drawerState.visible) && (
+        <BalanceMovementsDrawer
+          visible={drawerState.visible}
+          onClose={() => setDrawerState((prev) => ({ ...prev, visible: false }))}
+          date={drawerState.date}
+          mode={drawerState.mode}
+          initialFilter={drawerState.filter}
+          dailyPredictionValue={dailyPredictionValue}
+          onAddMovement={(addType, dKey) => {
+            setDrawerState((prev) => ({ ...prev, visible: false }));
+            setHasOpenedMovement(true);
+            setMovementModalState({
+              visible: true,
+              editId: undefined,
+              initialType: addType,
+              initialDateKey: dKey,
+            });
+          }}
+          onEditMovement={(sourceId) => {
+            setDrawerState((prev) => ({ ...prev, visible: false }));
+            setHasOpenedMovement(true);
+            setMovementModalState({
+              visible: true,
+              editId: sourceId,
+              initialType: 'expense',
+            });
+          }}
+        />
+      )}
+
+      {/* Inline Centered Add / Edit Movement Modal (lazy-mounted on first open) */}
+      {(hasOpenedMovement || movementModalState.visible) && (
+        <MovementModal
+          visible={movementModalState.visible}
+          onClose={() => setMovementModalState((prev) => ({ ...prev, visible: false }))}
+          editId={movementModalState.editId}
+          initialType={movementModalState.initialType}
+          initialDateKey={movementModalState.initialDateKey}
+        />
+      )}
     </View>
   );
 };
@@ -592,43 +1166,62 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
 const styles = StyleSheet.create({
   root: { flex: 1 },
   topBar: {
+    height: 56,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 24,
-    paddingVertical: 14,
+    paddingHorizontal: 16,
     borderBottomWidth: 1,
   },
-  pageTitle: { fontSize: 22, fontWeight: '700', minWidth: 90 },
-  rangeNav: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  navIconBtn: { padding: 6 },
+  pageTitle: { fontSize: 20, fontWeight: '700', minWidth: 140 },
+  rangeNav: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  rightSpacer: { width: 140 },
+  navIconBtn: {
+    width: 26,
+    height: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   navCircleBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
     alignItems: 'center',
     justifyContent: 'center',
   },
   rangePill: {
+    height: 30,
     paddingHorizontal: 14,
-    paddingVertical: 6,
     borderRadius: 8,
     borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
-  rangePillText: { fontSize: 13, fontWeight: '600' },
+  rangePillText: { fontSize: 13, fontWeight: '700' },
   horizontalViewport: { flex: 1 },
-  horizontalContent: { padding: 20, gap: 20, alignItems: 'stretch' },
+  horizontalContent: {
+    paddingHorizontal: 16,
+    paddingBottom: 16,
+    paddingTop: 8,
+    gap: MONTH_GAP,
+    alignItems: 'stretch',
+  },
   monthWrapper: { flexDirection: 'column' },
-  monthTitle: { fontSize: 16, fontWeight: '700', marginBottom: 10 },
+  monthTitleRow: {
+    height: 40,
+    justifyContent: 'center',
+  },
+  monthTitle: { fontSize: 16, fontWeight: '700' },
   monthCard: {
     flex: 1,
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: 12,
     overflow: 'hidden',
   },
   tableHeader: {
     flexDirection: 'row',
-    height: 36,
+    minHeight: 41,
     borderBottomWidth: 1,
     alignItems: 'center',
   },
@@ -645,7 +1238,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
+    borderRightWidth: 1,
+  },
+  collapsedHeaderCell: {
+    width: COL_TYPE_COLLAPSED_W,
+    height: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
     borderRightWidth: 1,
   },
   balanceHeaderCell: {
@@ -655,11 +1255,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 12,
   },
-  headerLabel: { fontSize: 12, fontWeight: '700' },
+  headerLabel: { fontSize: 13, fontWeight: '700' },
   monthBodyScroll: { flex: 1 },
   dataRow: {
     flexDirection: 'row',
-    height: 34,
+    height: ROW_HEIGHT,
     alignItems: 'center',
   },
   dayCell: {
@@ -670,14 +1270,11 @@ const styles = StyleSheet.create({
     borderRightWidth: 1,
     position: 'relative',
   },
-  dayNum: { fontSize: 13, fontWeight: '600' },
-  checkDot: {
+  dayNum: { fontSize: 13, fontWeight: '700' },
+  checkRibbon: {
     position: 'absolute',
-    top: 4,
-    right: 4,
-    width: 6,
-    height: 6,
-    borderRadius: 3,
+    top: 0,
+    right: 0,
   },
   typeCell: {
     width: COL_TYPE_W,
@@ -685,17 +1282,41 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 10,
+    paddingRight: 12,
+    paddingLeft: 10,
     borderRightWidth: 1,
   },
-  cellValue: { fontSize: 12, fontWeight: '600' },
-  quickAddBtn: {
-    width: 16,
-    height: 16,
-    borderRadius: 8,
+  collapsedTypeCell: {
+    width: COL_TYPE_COLLAPSED_W,
+    height: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRightWidth: 1,
+  },
+  iconSlot: {
+    width: 24,
+    height: 24,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  quickAddZone: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  placeholderCircle: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+  },
+  placeholderCircleSmall: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+  },
+  cellValue: { fontSize: 13, fontWeight: '600' },
   balanceCell: {
     width: COL_BAL_W,
     height: '100%',
@@ -703,12 +1324,42 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 12,
   },
-  balanceValue: { fontSize: 12, fontWeight: '700', color: '#1A1A1A' },
+  balanceValue: { fontSize: 13, fontWeight: '700' },
   tableFooter: {
     flexDirection: 'row',
-    height: 38,
+    height: 41,
     borderTopWidth: 1,
     alignItems: 'center',
   },
-  footerValue: { fontSize: 12, fontWeight: '700' },
+  footerTypeCell: {
+    width: COL_TYPE_W,
+    height: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    borderRightWidth: 1,
+  },
+  footerValue: { fontSize: 13, fontWeight: '700' },
+  periodBody: {
+    padding: 16,
+    gap: 4,
+  },
+  periodHeader: {
+    fontSize: 12,
+    fontWeight: '700',
+    paddingHorizontal: 8,
+    paddingBottom: 6,
+  },
+  periodOption: {
+    minHeight: 40,
+    paddingHorizontal: 8,
+    borderRadius: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  periodOptionText: {
+    fontSize: 14,
+  },
 });

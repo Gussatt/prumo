@@ -3,38 +3,65 @@ import { View, Text, StyleSheet, Pressable } from 'react-native';
 import Svg, { Path, Polyline } from 'react-native-svg';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
-import { getBalanceColor } from '../../utils/balanceStatus';
+import { getBalanceSemaphore } from '../../utils/balanceStatus';
 import { formatCompactBalance } from '../../utils/format';
 import { AnimatedPop } from '../ui/Motion';
 
 interface HorizonteCellProps {
   day: number;
   balance: number;
+  isTodayCell?: boolean;
   isChecked?: boolean;
+  compact?: boolean;
   onToggle?: () => void;
+  onPressBalance?: () => void;
 }
 
 export const HorizonteCell = React.memo<HorizonteCellProps>(
-  ({ day, balance, isChecked, onToggle }) => {
-    const { colors } = useAppTheme();
+  ({ day, balance, isTodayCell, isChecked, compact, onToggle, onPressBalance }) => {
+    const { colors, isDark } = useAppTheme();
     const { language } = useLanguage();
     const initialCheckedRef = useRef(isChecked);
     const shouldPop = Boolean(isChecked) && !initialCheckedRef.current;
+    const semaphore = getBalanceSemaphore(balance, isDark);
 
     return (
-      <View style={[styles.container, { borderBottomColor: colors.border }]}>
+      <View
+        style={[
+          styles.container,
+          {
+            height: compact ? 32 : 38,
+            borderBottomColor: isTodayCell ? colors.textPrimary : colors.cellBorder,
+          },
+        ]}
+      >
         <Pressable
           onPress={onToggle}
           style={[
             styles.dayCol,
-            { backgroundColor: colors.bg, borderRightColor: colors.border },
+            {
+              width: compact ? 40 : 40,
+              backgroundColor: isTodayCell ? colors.textPrimary : colors.bg,
+              borderRightColor: colors.cellBorder,
+            },
           ]}
         >
-          <Text style={[styles.dayText, { color: colors.textPrimary }]}>{day}</Text>
+          <Text
+            style={[
+              styles.dayText,
+              { color: isTodayCell ? colors.bg : colors.textPrimary },
+            ]}
+          >
+            {day}
+          </Text>
           {isChecked && (
-            <AnimatedPop style={styles.badgeContainer} triggerKey={isChecked} animateOnMount={shouldPop}>
+            <AnimatedPop
+              style={styles.badgeContainer}
+              triggerKey={isChecked}
+              animateOnMount={shouldPop}
+            >
               <Svg width={16} height={16} viewBox="0 0 16 16">
-                <Path d="M0,0 L16,0 L16,16 Z" fill={colors.balanceHealthy} />
+                <Path d="M0,0 L16,0 L16,16 Z" fill={colors.green} />
                 <Polyline
                   points="6.5,4.5 9,7.5 13.5,2.5"
                   fill="none"
@@ -47,39 +74,40 @@ export const HorizonteCell = React.memo<HorizonteCellProps>(
             </AnimatedPop>
           )}
         </Pressable>
-        <View
-          style={[styles.balanceCol, { backgroundColor: getBalanceColor(balance, colors) }]}
+
+        <Pressable
+          onPress={onPressBalance}
+          disabled={!onPressBalance}
+          style={[styles.balanceCol, { backgroundColor: semaphore.bg }]}
         >
           <Text
-            style={[styles.balanceText, { color: colors.balanceText }]}
+            style={[styles.balanceText, { color: semaphore.text }]}
             numberOfLines={1}
             adjustsFontSizeToFit
           >
             {formatCompactBalance(balance, language)}
           </Text>
-        </View>
+        </Pressable>
       </View>
     );
-  }
+  },
 );
 
 const styles = StyleSheet.create({
   container: {
     flexDirection: 'row',
-    height: 38,
     borderBottomWidth: 1,
     width: '100%',
   },
   dayCol: {
-    width: 40,
     alignItems: 'center',
     justifyContent: 'center',
     borderRightWidth: 1,
     position: 'relative',
   },
   dayText: {
-    fontSize: 13,
-    fontWeight: '600',
+    fontSize: 12,
+    fontWeight: '700',
   },
   badgeContainer: {
     position: 'absolute',
@@ -88,13 +116,12 @@ const styles = StyleSheet.create({
   },
   balanceCol: {
     flex: 1,
-    alignItems: 'center',
+    alignItems: 'flex-end',
     justifyContent: 'center',
-    paddingHorizontal: 4,
+    paddingHorizontal: 8,
   },
   balanceText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#1A1A1A',
+    fontSize: 12,
+    fontWeight: '700',
   },
 });

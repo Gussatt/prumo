@@ -143,13 +143,34 @@ class SQLiteSyncStore implements LocalSyncStore {
               [r.id, r.user_id, r.name, Number(r.monthly_amount) || 0, r.updated_at, r.deleted_at ?? null]
             );
             break;
+          case 'credit_cards':
+            await db.exec(
+              `INSERT INTO credit_cards (id, user_id, name, closing_day, due_day, color, updated_at, deleted_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET
+                 user_id = excluded.user_id, name = excluded.name, closing_day = excluded.closing_day,
+                 due_day = excluded.due_day, color = excluded.color,
+                 updated_at = excluded.updated_at, deleted_at = excluded.deleted_at`,
+              [
+                r.id,
+                r.user_id,
+                r.name,
+                r.closing_day ?? null,
+                r.due_day ?? null,
+                r.color ?? null,
+                r.updated_at,
+                r.deleted_at ?? null,
+              ]
+            );
+            break;
           case 'transactions':
             await db.exec(
-              `INSERT INTO transactions (id, user_id, amount, type, date, description, tag_id, is_recurring, recurring_frequency, recurring_indefinite, recurring_count, installment_group_id, installment_index, installment_total, updated_at, deleted_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              `INSERT INTO transactions (id, user_id, amount, type, date, description, tag_id, card_id, is_recurring, recurring_frequency, recurring_indefinite, recurring_count, installment_group_id, installment_index, installment_total, updated_at, deleted_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  user_id = excluded.user_id, amount = excluded.amount, type = excluded.type, date = excluded.date,
-                 description = excluded.description, tag_id = excluded.tag_id, is_recurring = excluded.is_recurring,
+                 description = excluded.description, tag_id = excluded.tag_id, card_id = excluded.card_id,
+                 is_recurring = excluded.is_recurring,
                  recurring_frequency = excluded.recurring_frequency, recurring_indefinite = excluded.recurring_indefinite,
                  recurring_count = excluded.recurring_count, installment_group_id = excluded.installment_group_id,
                  installment_index = excluded.installment_index, installment_total = excluded.installment_total,
@@ -161,7 +182,8 @@ class SQLiteSyncStore implements LocalSyncStore {
                 r.type,
                 r.date,
                 r.description ?? '',
-                r.tag_id ?? null,
+                r.tag_id || null,
+                r.card_id || null,
                 Boolean(r.is_recurring),
                 r.recurring_frequency ?? null,
                 r.recurring_indefinite !== false,
@@ -210,8 +232,32 @@ class SupabaseRemoteStore implements RemoteSyncStore {
           ? 'user_id,key'
           : 'id';
 
-    const { error } = await supabase.from(table).upsert(rows, { onConflict: conflictTarget });
+    // Normalize empty UUID foreign keys ('') to null before sending to Postgres UUID columns
+    const cleanedRows = rows.map((row) => {
+      if (table === 'transactions') {
+        return {
+          ...row,
+          tag_id: row.tag_id || null,
+          card_id: row.card_id || null,
+          installment_group_id: row.installment_group_id || null,
+        };
+      }
+      return row;
+    });
+
+    const { error } = await supabase.from(table).upsert(cleanedRows, { onConflict: conflictTarget });
     if (error) {
+      // Graceful fallback if 0003_credit_cards.sql hasn't been applied on remote Supabase yet
+      if (table === 'credit_cards' && /credit_cards|relation|schema cache/i.test(error.message)) {
+        return;
+      }
+      if (table === 'transactions' && /card_id/i.test(error.message)) {
+        const withoutCardId = cleanedRows.map(({ card_id: _omit, ...rest }) => rest);
+        const retry = await supabase
+          .from(table)
+          .upsert(withoutCardId, { onConflict: conflictTarget });
+        if (!retry.error) return;
+      }
       throw new Error(`Sync push failed on ${table}: ${error.message}`);
     }
   }
@@ -228,6 +274,9 @@ class SupabaseRemoteStore implements RemoteSyncStore {
     }
     const { data, error } = await query;
     if (error) {
+      if (table === 'credit_cards' && /credit_cards|relation|schema cache/i.test(error.message)) {
+        return [];
+      }
       throw new Error(`Sync pull failed on ${table}: ${error.message}`);
     }
     return (data ?? []) as SyncableRecord[];

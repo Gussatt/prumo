@@ -28,6 +28,8 @@ import {
   RefreshCw,
   LogOut,
   Trash2,
+  CreditCard as CardIcon,
+  Sparkles,
 } from 'lucide-react-native';
 import Constants from 'expo-constants';
 import {
@@ -173,12 +175,12 @@ export default function MenuScreen() {
       });
 
       if (Platform.OS === 'web') {
-        const filename = `sheeting-backup-${new Date().toISOString().slice(0, 10)}.json`;
+        const filename = `prumo-backup-${new Date().toISOString().slice(0, 10)}.json`;
         downloadTextFileOnWeb(filename, json, 'application/json;charset=utf-8');
         appAlert(t('common.success'), filename);
       } else {
         await Share.share({
-          title: 'Sheeting Backup (JSON)',
+          title: 'Prumo Backup (JSON)',
           message: json,
         });
       }
@@ -196,12 +198,12 @@ export default function MenuScreen() {
       ]);
       const csv = transactionsToCsv(transactions, tags);
       if (Platform.OS === 'web') {
-        const filename = `sheeting-transactions-${new Date().toISOString().slice(0, 10)}.csv`;
+        const filename = `prumo-transactions-${new Date().toISOString().slice(0, 10)}.csv`;
         downloadTextFileOnWeb(filename, csv, 'text/csv;charset=utf-8');
         appAlert(t('common.success'), filename);
       } else {
         await Share.share({
-          title: 'Sheeting Transactions (CSV)',
+          title: 'Prumo Transactions (CSV)',
           message: csv,
         });
       }
@@ -378,6 +380,16 @@ export default function MenuScreen() {
               onClick={() => router.push('/daily-calculation')}
             />
             <SettingItem
+              icon={CardIcon}
+              label={language === 'pt' ? 'cartões de crédito' : 'credit cards'}
+              value={
+                language === 'pt'
+                  ? 'gerenciar cartões e vencimentos'
+                  : 'manage cards and due dates'
+              }
+              onClick={() => router.push('/credit-cards')}
+            />
+            <SettingItem
               icon={isDark ? Moon : Sun}
               label={t('menu.theme')}
               value={isDark ? t('menu.theme_dark') : t('menu.theme_light')}
@@ -388,6 +400,18 @@ export default function MenuScreen() {
               label={t('menu.language')}
               value={language === 'pt' ? t('menu.language.pt') : t('menu.language.en')}
               onClick={() => setLanguage(language === 'pt' ? 'en' : 'pt')}
+            />
+            <SettingItem
+              icon={Sparkles}
+              label={language === 'pt' ? 'o que há de novo' : "what's new"}
+              onClick={() =>
+                appAlert(
+                  language === 'pt' ? 'O que há de novo' : "What's new",
+                  language === 'pt'
+                    ? '• Grade multi-mês com colunas retráteis e gaveta lateral\n• Cartões de crédito e compras parceladas\n• Horizonte de 12 meses e semáforo de saldos claro/escuro\n• Sincronização em nuvem e modo PWA instalável'
+                    : '• Multi-month ledger with collapsible columns & side drawer\n• Credit cards & installment purchases\n• 12-month horizon & light/dark balance semaphore\n• Cloud sync & installable PWA',
+                )
+              }
               isLast
             />
           </View>
@@ -432,7 +456,7 @@ export default function MenuScreen() {
           </Text>
         </View>
         <Text style={[styles.versionText, { color: colors.textSecondary }]}>
-          Sheeting v{appVersion}
+          prumo v{appVersion}
         </Text>
       </ScrollView>
 

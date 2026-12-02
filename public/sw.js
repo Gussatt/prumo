@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sheeting-pwa-v1';
+const CACHE_NAME = 'prumo-pwa-v1';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());

@@ -12,17 +12,19 @@ export type SyncTableName =
   | 'tags'
   | 'tag_keywords'
   | 'budget_categories'
+  | 'credit_cards'
   | 'transactions'
   | 'daily_status'
   | 'user_config';
 
 /**
- * Dependency-ordered tables so parent rows (`tags`) always push before children (`tag_keywords`, `transactions`).
+ * Dependency-ordered tables so parent rows (`tags`, `credit_cards`) always push before children (`tag_keywords`, `transactions`).
  */
 export const SYNC_TABLES_ORDER: SyncTableName[] = [
   'tags',
   'tag_keywords',
   'budget_categories',
+  'credit_cards',
   'transactions',
   'daily_status',
   'user_config',
@@ -32,6 +34,7 @@ export const LOCAL_TABLE_MAP: Record<SyncTableName, string> = {
   tags: 'tags',
   tag_keywords: 'tag_keywords',
   budget_categories: 'budget_categories',
+  credit_cards: 'credit_cards',
   transactions: 'transactions',
   daily_status: 'daily_status',
   user_config: 'config',

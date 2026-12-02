@@ -30,6 +30,11 @@ import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FadeSlideIn } from '../../src/components/ui/Motion';
 import { getDirectionOffset } from '../../src/utils/motionConfig';
+import {
+  consumePendingJumpToToday,
+  isSameYearMonth,
+  subscribeJumpToToday,
+} from '../../src/utils/jumpTodayBus';
 import { HorizonteGridButton } from '../../src/components/Ledger/HorizonteGridButton';
 import { TodayCalendarIcon } from '../../src/components/Ledger/TodayCalendarIcon';
 import { useFilteredTransactions } from '../../src/hooks/useFilteredTransactions';
@@ -64,25 +69,42 @@ export default function LedgerScreen() {
   const isDesktop = width >= 900;
   const { checkedDates, toggleDate } = useDailyStatus();
 
-  const [currentDate, setCurrentDate] = useState(() => new Date());
+  const [currentDate, setCurrentDate] = useState(() => startOfMonth(new Date()));
   const [filter, setFilter] = useState<FilterType>('all');
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [shouldScrollToToday, setShouldScrollToToday] = useState(false);
+  const [jumpTodayTick, setJumpTodayTick] = useState(0);
   const [dismissedWelcome, setDismissedWelcome] = useState(false);
   const listRef = useRef<FlatList<DailyEntry>>(null);
 
-  useEffect(() => {
-    if (jumpToday) {
-      setCurrentDate(new Date());
+  const jumpToToday = useCallback(() => {
+    const todayMonth = startOfMonth(new Date());
+    setCurrentDate((prev) => (isSameYearMonth(prev, todayMonth) ? prev : todayMonth));
+    if (isDesktop) {
+      setJumpTodayTick((n) => n + 1);
+    } else {
       setShouldScrollToToday(true);
     }
-  }, [jumpToday]);
+  }, [isDesktop]);
+
+  useEffect(() => {
+    if (consumePendingJumpToToday()) {
+      jumpToToday();
+    }
+    return subscribeJumpToToday(jumpToToday);
+  }, [jumpToToday]);
+
+  useEffect(() => {
+    if (jumpToday) {
+      jumpToToday();
+    }
+  }, [jumpToday, jumpToToday]);
 
   const monthStart = useMemo(() => startOfMonth(currentDate), [currentDate]);
   const monthEnd = useMemo(() => endOfMonth(currentDate), [currentDate]);
   const daysInMonth = useMemo(
-    () => eachDayOfInterval({ start: monthStart, end: monthEnd }),
-    [monthStart, monthEnd]
+    () => (isDesktop ? [] : eachDayOfInterval({ start: monthStart, end: monthEnd })),
+    [isDesktop, monthStart, monthEnd]
   );
 
   // Load all active transactions so opening balance carry-over and recurring rules work accurately
@@ -102,11 +124,12 @@ export default function LedgerScreen() {
   );
 
   const openingBalance = useMemo(
-    () => calculateOpeningBalance(filteredAllTransactions, monthStart),
-    [filteredAllTransactions, monthStart]
+    () => (isDesktop ? 0 : calculateOpeningBalance(filteredAllTransactions, monthStart)),
+    [isDesktop, filteredAllTransactions, monthStart]
   );
 
   const dailyData = useMemo<DailyEntry[]>(() => {
+    if (isDesktop) return [];
     const expandedMonth = expandRecurringTransactions(
       filteredAllTransactions,
       monthStart,
@@ -163,6 +186,7 @@ export default function LedgerScreen() {
 
     return result;
   }, [
+    isDesktop,
     filteredAllTransactions,
     monthStart,
     monthEnd,
@@ -211,11 +235,6 @@ export default function LedgerScreen() {
   const changeMonth = useCallback((offset: number) => {
     setMonthDir(offset > 0 ? 1 : -1);
     setCurrentDate((prev) => new Date(prev.getFullYear(), prev.getMonth() + offset, 1));
-  }, []);
-
-  const jumpToToday = useCallback(() => {
-    setCurrentDate(new Date());
-    setShouldScrollToToday(true);
   }, []);
 
   useEffect(() => {
@@ -323,6 +342,8 @@ export default function LedgerScreen() {
           onCellClick={handleCellClick}
           onCellLongPress={handleCellLongPress}
           onShiftMonths={changeMonth}
+          onSelectStartMonth={(nextDate) => setCurrentDate(startOfMonth(nextDate))}
+          jumpTodayTick={jumpTodayTick}
         />
       </View>
     );

@@ -55,11 +55,15 @@ export default function DailyCalculationScreen() {
     <View style={[styles.container, { backgroundColor: colors.bg, paddingTop: insets.top }]}>
       <View style={[styles.header, { borderBottomColor: colors.border }]}>
         <View style={styles.headerLeft}>
-          <Pressable onPress={() => router.back()} style={styles.iconBtn} hitSlop={10}>
-            <ArrowLeft size={28} color={colors.textPrimary} />
+          <Pressable
+            onPress={() => (router.canGoBack() ? router.back() : router.replace('/menu'))}
+            style={styles.iconBtn}
+            hitSlop={10}
+          >
+            <ArrowLeft size={22} color={colors.textPrimary} />
           </Pressable>
           <Text style={[styles.title, { color: colors.textPrimary }]}>
-            {t('daily_calc.title')}
+            {t('daily_calc.title').toLowerCase()}
           </Text>
         </View>
         <Pressable
@@ -67,7 +71,7 @@ export default function DailyCalculationScreen() {
           style={styles.iconBtn}
           hitSlop={10}
         >
-          <Plus size={30} color={colors.textPrimary} />
+          <Plus size={24} color={colors.textPrimary} />
         </Pressable>
       </View>
 
@@ -198,19 +202,18 @@ export default function DailyCalculationScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   header: {
+    height: 56,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    padding: 16,
+    paddingHorizontal: 16,
     borderBottomWidth: 1,
-    maxWidth: 760,
     width: '100%',
-    alignSelf: 'center',
   },
-  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 16 },
+  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   iconBtn: { padding: 4 },
-  title: { fontSize: 22, fontWeight: 'bold' },
-  content: { flex: 1, paddingHorizontal: 20, maxWidth: 760, width: '100%', alignSelf: 'center' },
+  title: { fontSize: 18, fontWeight: '700' },
+  content: { flex: 1, paddingHorizontal: 20, maxWidth: 640, width: '100%', alignSelf: 'center' },
   emptyState: { alignItems: 'center', justifyContent: 'center', paddingTop: 48 },
   emptyCard: {
     width: '100%',

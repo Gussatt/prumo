@@ -11,7 +11,7 @@ Establish the foundational infrastructure for the "Sheeting" personal finance we
 
 ## Known Context
 * The Vite scaffolding for React + TypeScript is already present.
-* The application is cloning features from "App do Breno," requiring offline data persistence for transactions, tags, goals, and recurring entries.
+* The application requires offline data persistence for transactions, tags, goals, and recurring entries.
 
 ## Risks
 * **Testing IndexedDB:** Testing IndexedDB (Dexie) in a Node.js `jsdom` environment often fails or hangs because there is no native browser DB.

@@ -29,7 +29,7 @@ export function parseBackup(raw: string): SheetingBackup {
   }
 
   if (!parsed || typeof parsed !== 'object' || parsed.version !== 1) {
-    throw new Error('Unsupported or invalid Sheeting backup version.');
+    throw new Error('Unsupported or invalid Prumo backup version.');
   }
   if (!Array.isArray(parsed.transactions)) {
     throw new Error('Backup is missing transactions array.');

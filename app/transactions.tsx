@@ -3,7 +3,7 @@ import { View, Text, StyleSheet, Pressable, FlatList } from 'react-native';
 import { ChevronLeft, ChevronRight, Plus, ChevronDown, RotateCw } from 'lucide-react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useSQL, type Transaction, type Tag } from '../src/db/db';
-import { format, addDays, startOfDay, endOfDay } from 'date-fns';
+import { format, addDays, startOfDay, endOfDay, startOfMonth, endOfMonth } from 'date-fns';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAppTheme } from '../src/styles/theme';
 import { useLanguage } from '../src/context/LanguageContext';
@@ -21,9 +21,16 @@ export default function TransactionsPage() {
   const { language, t } = useLanguage();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { date: dateParam, type: typeParam } = useLocalSearchParams<{
+  const {
+    date: dateParam,
+    type: typeParam,
+    tagId: tagIdParam,
+    month: monthParam,
+  } = useLocalSearchParams<{
     date: string;
     type: string;
+    tagId?: string;
+    month?: string;
   }>();
 
   const [currentDate, setCurrentDate] = useState(() =>
@@ -32,6 +39,7 @@ export default function TransactionsPage() {
   const [filter, setFilter] = useState<FilterType>((typeParam as FilterType) || 'all');
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [dayDir, setDayDir] = useState<-1 | 0 | 1>(0);
+  const isMonthScope = monthParam === '1' || Boolean(tagIdParam);
 
   const dateStr = toDateKey(currentDate);
 
@@ -46,16 +54,19 @@ export default function TransactionsPage() {
     () =>
       expandRecurringTransactions(
         allTransactions,
-        startOfDay(currentDate),
-        endOfDay(currentDate)
+        isMonthScope ? startOfMonth(currentDate) : startOfDay(currentDate),
+        isMonthScope ? endOfMonth(currentDate) : endOfDay(currentDate)
       ),
-    [allTransactions, currentDate]
+    [allTransactions, currentDate, isMonthScope]
   );
 
-  const filteredTransactions = useMemo(
-    () => (filter === 'all' ? dayTransactions : dayTransactions.filter((tx) => tx.type === filter)),
-    [dayTransactions, filter]
-  );
+  const filteredTransactions = useMemo(() => {
+    let base = filter === 'all' ? dayTransactions : dayTransactions.filter((tx) => tx.type === filter);
+    if (tagIdParam) {
+      base = base.filter((tx) => tx.tagId === tagIdParam);
+    }
+    return base;
+  }, [dayTransactions, filter, tagIdParam]);
 
   const typeLabel = (type: string) => {
     const map: Record<string, string> = {

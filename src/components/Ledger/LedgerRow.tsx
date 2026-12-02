@@ -6,7 +6,7 @@ import { isWeekend, isToday } from 'date-fns';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
 import { TypeIcon, type TransactionType } from './TypeIcon';
-import { getBalanceColor } from '../../utils/balanceStatus';
+import { getBalanceSemaphore } from '../../utils/balanceStatus';
 import { formatCurrency } from '../../utils/format';
 import { AnimatedPop } from '../ui/Motion';
 
@@ -81,10 +81,11 @@ export const LedgerRow = React.memo<LedgerRowProps>(
     onCellLongPress,
     onToggleCheckIn,
   }) => {
-    const { colors } = useAppTheme();
+    const { colors, isDark } = useAppTheme();
     const { language } = useLanguage();
     const initialCheckedRef = useRef(isCheckedIn);
     const shouldPopCheckIn = Boolean(isCheckedIn) && !initialCheckedRef.current;
+    const semaphore = getBalanceSemaphore(balance, isDark);
 
     const activeTypes = filter === 'all' ? ALL_TYPES : [filter as TransactionType];
     const isWeekendRow = isWeekend(date);
@@ -185,14 +186,14 @@ export const LedgerRow = React.memo<LedgerRowProps>(
           style={[
             styles.balanceCol,
             {
-              backgroundColor: getBalanceColor(balance, colors),
+              backgroundColor: semaphore.bg,
               justifyContent: isSingleFilter ? 'center' : 'flex-start',
               paddingTop: isSingleFilter ? 0 : 10,
             },
           ]}
         >
           <Text
-            style={[styles.balanceText, { color: colors.balanceText }]}
+            style={[styles.balanceText, { color: semaphore.text }]}
             numberOfLines={1}
             adjustsFontSizeToFit
           >

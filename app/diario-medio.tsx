@@ -1,5 +1,13 @@
 import React, { useState, useMemo } from 'react';
-import { View, Text, StyleSheet, Pressable, ScrollView, LayoutAnimation } from 'react-native';
+import {
+  View,
+  Text,
+  StyleSheet,
+  Pressable,
+  ScrollView,
+  LayoutAnimation,
+  useWindowDimensions,
+} from 'react-native';
 import { useRouter } from 'expo-router';
 import { ArrowLeft, ChevronLeft, ChevronRight, ChevronDown } from 'lucide-react-native';
 import { AnimatedChevron } from '../src/components/ui/Motion';
@@ -15,6 +23,8 @@ import { expandRecurringTransactions } from '../src/utils/recurrence';
 
 export default function DiarioMedioScreen() {
   const router = useRouter();
+  const { width } = useWindowDimensions();
+  const isDesktop = width >= 900;
   const { colors } = useAppTheme();
   const { language, t } = useLanguage();
   const insets = useSafeAreaInsets();
@@ -64,16 +74,25 @@ export default function DiarioMedioScreen() {
     <View style={[styles.container, { backgroundColor: colors.bg, paddingTop: insets.top }]}>
       <View style={[styles.header, { borderBottomColor: colors.border }]}>
         <View style={styles.headerLeft}>
-          <Pressable onPress={() => router.back()} style={styles.iconBtn} hitSlop={10}>
-            <ArrowLeft size={28} color={colors.textPrimary} />
+          <Pressable
+            onPress={() => (router.canGoBack() ? router.back() : router.replace('/performance'))}
+            style={styles.iconBtn}
+            hitSlop={10}
+          >
+            <ArrowLeft size={22} color={colors.textPrimary} />
           </Pressable>
           <Text style={[styles.title, { color: colors.textPrimary }]}>
-            {t('diario_medio.title')}
+            {t('diario_medio.title').toLowerCase()}
           </Text>
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView
+        contentContainerStyle={[
+          styles.content,
+          isDesktop && { maxWidth: 640, width: '100%', alignSelf: 'center' },
+        ]}
+      >
         <View
           style={[
             styles.yearSelector,

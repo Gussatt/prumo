@@ -23,17 +23,18 @@ interface Props {
   onClose: () => void;
   onSave: () => void;
   tag?: Tag;
+  totalTagsCount?: number;
 }
 
 const TAG_COLORS = [
-  { name: 'Cinza', color: '#E0E0E0' },
-  { name: 'Azul', color: '#D1E9FF' },
-  { name: 'Amarelo', color: '#FFF9C4' },
-  { name: 'Verde', color: '#B9F6CA' },
-  { name: 'Vermelho', color: '#FFCDD2' },
-  { name: 'Roxo', color: '#E1BEE7' },
-  { name: 'Rosa', color: '#F8BBD0' },
-  { name: 'Marrom', color: '#D7CCC8' },
+  { name: 'cinza', color: '#E0E0E0', darkColor: '#5A5A5A' },
+  { name: 'azul', color: '#BEE0FF', darkColor: '#3E5E88' },
+  { name: 'amarelo', color: '#F0F0B3', darkColor: '#6E5A17' },
+  { name: 'verde', color: '#ADE695', darkColor: '#3E7C68' },
+  { name: 'vermelho', color: '#FFB3B3', darkColor: '#993B3B' },
+  { name: 'roxo', color: '#CCB8F2', darkColor: '#5B4B82' },
+  { name: 'rosa', color: '#FFCCD9', darkColor: '#8C4A5E' },
+  { name: 'marrom', color: '#E8D5C2', darkColor: '#6E5035' },
 ];
 
 const Toggle = ({ active, onChange }: { active: boolean; onChange: (val: boolean) => void }) => {
@@ -73,11 +74,17 @@ const Toggle = ({ active, onChange }: { active: boolean; onChange: (val: boolean
   );
 };
 
-export const TagEditorModal: React.FC<Props> = ({ isOpen, onClose, onSave, tag }) => {
-  const { colors } = useAppTheme();
-  const { t } = useLanguage();
+export const TagEditorModal: React.FC<Props> = ({
+  isOpen,
+  onClose,
+  onSave,
+  tag,
+  totalTagsCount = 0,
+}) => {
+  const { colors, isDark } = useAppTheme();
+  const { language, t } = useLanguage();
   const [name, setName] = useState('');
-  const [selectedColor, setSelectedColor] = useState(TAG_COLORS[0].color);
+  const [selectedColor, setSelectedColor] = useState(TAG_COLORS[3].color);
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
 
   const [calcSaldos, setCalcSaldos] = useState(true);
@@ -92,7 +99,7 @@ export const TagEditorModal: React.FC<Props> = ({ isOpen, onClose, onSave, tag }
     let cancelled = false;
     if (isOpen) {
       setName(tag?.name || '');
-      setSelectedColor(tag?.color || TAG_COLORS[0].color);
+      setSelectedColor(tag?.color || TAG_COLORS[3].color);
       setIsAdvancedOpen(false);
       setCalcSaldos(tag?.calcSaldos ?? true);
       setCalcPerformance(tag?.calcPerformance ?? true);
@@ -276,15 +283,24 @@ export const TagEditorModal: React.FC<Props> = ({ isOpen, onClose, onSave, tag }
                       onPress={() => setSelectedColor(c.color)}
                       style={[
                         styles.colorBtn,
-                        { backgroundColor: c.color },
+                        { backgroundColor: isDark ? c.darkColor : c.color },
                         selectedColor === c.color && {
                           borderWidth: 2,
                           borderColor: colors.textPrimary,
                         },
                       ]}
                     >
-                      <Text style={styles.colorName}>{c.name}</Text>
-                      {selectedColor === c.color && <Check size={18} color="#1a1a1a" />}
+                      <Text
+                        style={[
+                          styles.colorName,
+                          { color: isDark ? '#EDEDEE' : '#1D1F23' },
+                        ]}
+                      >
+                        {c.name}
+                      </Text>
+                      {selectedColor === c.color && (
+                        <Check size={18} color={isDark ? '#EDEDEE' : '#1D1F23'} />
+                      )}
                     </Pressable>
                   ))}
                 </View>
@@ -430,6 +446,18 @@ export const TagEditorModal: React.FC<Props> = ({ isOpen, onClose, onSave, tag }
                   </Text>
                 </Pressable>
               )}
+              <Text
+                style={{
+                  textAlign: 'center',
+                  fontSize: 12,
+                  color: colors.textMuted,
+                  marginTop: 10,
+                }}
+              >
+                {language === 'pt'
+                  ? `${Math.max(0, 100 - totalTagsCount)} de 100 tags disponíveis`
+                  : `${Math.max(0, 100 - totalTagsCount)} of 100 tags available`}
+              </Text>
             </View>
     </ResponsiveModal>
   );

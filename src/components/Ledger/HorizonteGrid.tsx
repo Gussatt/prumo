@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, StyleSheet, ScrollView } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, useWindowDimensions } from 'react-native';
 import { HorizonteCell } from './HorizonteCell';
 import type { MonthProjection } from '../../utils/projection';
 import { useAppTheme } from '../../styles/theme';
@@ -9,16 +9,31 @@ interface Props {
   projections: MonthProjection[];
   checkedDates?: Set<string>;
   onToggleDay?: (dateKey: string) => void;
+  onSelectDate?: (date: Date) => void;
 }
 
 const MAX_DAYS = 31;
-const COL_WIDTH = 126;
 
-export const HorizonteGrid: React.FC<Props> = ({ projections, checkedDates, onToggleDay }) => {
-  const { colors, isDark } = useAppTheme();
+export const HorizonteGrid: React.FC<Props> = ({
+  projections,
+  checkedDates,
+  onToggleDay,
+  onSelectDate,
+}) => {
+  const { colors } = useAppTheme();
+  const { width } = useWindowDimensions();
+  const isDesktop = width >= 900;
+  const colWidth = isDesktop ? 136 : 126;
+  const rowHeight = isDesktop ? 32 : 38;
+  const headerHeight = isDesktop ? 34 : 42;
+  const now = new Date();
 
   return (
-    <ScrollView horizontal style={styles.horizontalScroll} showsHorizontalScrollIndicator={false}>
+    <ScrollView
+      horizontal
+      style={styles.horizontalScroll}
+      showsHorizontalScrollIndicator={isDesktop}
+    >
       <View>
         {/* Sticky Month Headers Row */}
         <View style={styles.headerRow}>
@@ -30,11 +45,9 @@ export const HorizonteGrid: React.FC<Props> = ({ projections, checkedDates, onTo
                 style={[
                   styles.headerCell,
                   {
-                    backgroundColor: isCurrentMonth
-                      ? isDark
-                        ? '#fff'
-                        : '#1a1a1a'
-                      : colors.surface,
+                    width: colWidth,
+                    height: headerHeight,
+                    backgroundColor: isCurrentMonth ? colors.textPrimary : colors.surface,
                     borderBottomColor: colors.border,
                     borderRightColor: colors.border,
                   },
@@ -44,11 +57,7 @@ export const HorizonteGrid: React.FC<Props> = ({ projections, checkedDates, onTo
                   style={[
                     styles.headerText,
                     {
-                      color: isCurrentMonth
-                        ? isDark
-                          ? '#000'
-                          : '#fff'
-                        : colors.textPrimary,
+                      color: isCurrentMonth ? colors.bg : colors.textPrimary,
                     },
                   ]}
                 >
@@ -67,7 +76,11 @@ export const HorizonteGrid: React.FC<Props> = ({ projections, checkedDates, onTo
                 key={`${month.year}-${month.month}`}
                 style={[
                   styles.monthCol,
-                  { backgroundColor: colors.bg, borderRightColor: colors.border },
+                  {
+                    width: colWidth,
+                    backgroundColor: colors.bg,
+                    borderRightColor: colors.border,
+                  },
                 ]}
               >
                 {Array.from({ length: MAX_DAYS }, (_, i) => {
@@ -75,20 +88,39 @@ export const HorizonteGrid: React.FC<Props> = ({ projections, checkedDates, onTo
                   const dayData = month.days[i];
                   if (dayData && dayData.day === dayNum) {
                     const dateKey = buildDateKey(month.year, month.month, dayData.day);
+                    const isTodayCell =
+                      month.year === now.getFullYear() &&
+                      month.month === now.getMonth() &&
+                      dayData.day === now.getDate();
+
                     return (
                       <HorizonteCell
                         key={dateKey}
                         day={dayData.day}
                         balance={dayData.balance}
+                        isTodayCell={isTodayCell}
+                        compact={isDesktop}
                         isChecked={checkedDates?.has(dateKey)}
                         onToggle={onToggleDay ? () => onToggleDay(dateKey) : undefined}
+                        onPressBalance={
+                          onSelectDate
+                            ? () => onSelectDate(new Date(month.year, month.month, dayData.day, 12))
+                            : undefined
+                        }
                       />
                     );
                   }
                   return (
                     <View
                       key={`empty-${month.year}-${month.month}-${dayNum}`}
-                      style={[styles.emptyCell, { borderBottomColor: colors.border }]}
+                      style={[
+                        styles.emptyCell,
+                        {
+                          height: rowHeight,
+                          borderBottomColor: colors.cellBorder,
+                          backgroundColor: colors.surface,
+                        },
+                      ]}
                     />
                   );
                 })}
@@ -109,16 +141,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
   },
   headerCell: {
-    width: COL_WIDTH,
-    height: 42,
     alignItems: 'center',
     justifyContent: 'center',
     borderBottomWidth: 1,
     borderRightWidth: 1,
   },
   headerText: {
-    fontWeight: 'bold',
-    fontSize: 14,
+    fontWeight: '700',
+    fontSize: 13,
   },
   verticalScroll: {
     flex: 1,
@@ -127,12 +157,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
   },
   monthCol: {
-    width: COL_WIDTH,
     borderRightWidth: 1,
   },
   emptyCell: {
-    height: 38,
     borderBottomWidth: 1,
-    opacity: 0.12,
+    opacity: 0.35,
   },
 });

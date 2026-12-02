@@ -183,7 +183,7 @@ export const translations = {
     'common.close': 'Fechar',
 
     // Auth & Cloud Sync
-    'auth.login_title': 'Entrar no Sheeting',
+    'auth.login_title': 'Entrar no prumo',
     'auth.login_subtitle': 'Sincronize suas finanças com segurança entre celular e desktop.',
     'auth.signup_title': 'Criar conta',
     'auth.signup_subtitle': 'Seus dados locais serão migrados automaticamente para sua nuvem privada.',
@@ -415,7 +415,7 @@ export const translations = {
     'common.close': 'Close',
 
     // Auth & Cloud Sync
-    'auth.login_title': 'Sign in to Sheeting',
+    'auth.login_title': 'Sign in to prumo',
     'auth.login_subtitle': 'Sync your finances securely across mobile and desktop.',
     'auth.signup_title': 'Create account',
     'auth.signup_subtitle': 'Your existing local entries will be migrated automatically to your private cloud.',

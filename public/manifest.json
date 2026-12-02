@@ -1,13 +1,13 @@
 {
-  "name": "Sheeting",
-  "short_name": "Sheeting",
-  "description": "Personal cashflow ledger and daily balance projection",
+  "name": "prumo",
+  "short_name": "prumo",
+  "description": "Controle financeiro diário e projeção de saldos",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "theme_color": "#F25C05",
-  "background_color": "#111113",
+  "theme_color": "#FF5917",
+  "background_color": "#1D1F23",
   "icons": [
     {
       "src": "/icon-192.png",

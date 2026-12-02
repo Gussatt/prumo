@@ -6,7 +6,7 @@ This project introduces a comprehensive Tag Management system and a global refac
 ## 2. Goals
 - **Tag CRUD:** Full ability to create, edit, and delete tags with name and color.
 - **Advanced Calculations:** Tags can be toggled to "Ignore" or "Calculate" in five specific app metrics.
-- **High-Fidelity UI:** Match the "App do Breno" design for tag shapes (trapezoid) and color selection.
+- **High-Fidelity UI:** Use trapezoid tag shapes and theme-aware color selection.
 - **Theme Consistency:** Fix hardcoded dark accents in the light theme.
 
 ## 3. Data Layer Changes

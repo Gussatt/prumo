@@ -1,8 +1,8 @@
 import { useEffect } from 'react';
-import { Stack } from 'expo-router';
+import { Stack, usePathname } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { ThemeProvider, useTheme } from '../src/context/ThemeContext';
-import { LanguageProvider } from '../src/context/LanguageContext';
+import { LanguageProvider, useLanguage } from '../src/context/LanguageContext';
 import { AuthProvider } from '../src/context/AuthContext';
 import { Platform, UIManager } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -28,10 +28,15 @@ function WebGlobalPolish({ isDark }: { isDark: boolean }) {
     const thumbHover = isDark ? '#4B4B57' : '#9CA3AF';
 
     styleEl.textContent = `
+      @import url('https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&display=swap');
       html, body, #root {
         background-color: ${track};
         color-scheme: ${isDark ? 'dark' : 'light'};
+        font-family: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
         transition: background-color 220ms ease, color 180ms ease, border-color 220ms ease;
+      }
+      body *, input, textarea, button {
+        font-family: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       }
       @media (prefers-reduced-motion: reduce) {
         *, *::before, *::after {
@@ -100,15 +105,37 @@ function WebGlobalPolish({ isDark }: { isDark: boolean }) {
   return null;
 }
 
+function WebDocumentTitle() {
+  const pathname = usePathname();
+  const { t } = useLanguage();
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    let section = t('tabs.ledger').toLowerCase();
+    if (pathname === '/performance') section = t('tabs.totals').toLowerCase();
+    else if (pathname === '/tags') section = t('tabs.tags').toLowerCase();
+    else if (pathname === '/menu') section = t('tabs.menu').toLowerCase();
+    else if (pathname === '/horizonte') section = t('horizonte.title').toLowerCase();
+    else if (pathname === '/diario-medio') section = t('diario_medio.title').toLowerCase();
+    else if (pathname === '/daily-calculation') section = t('daily_calc.title').toLowerCase();
+    else if (pathname === '/credit-cards') section = 'cartões';
+    document.title = `${section} · prumo`;
+  }, [pathname, t]);
+
+  return null;
+}
+
 function RootNavigator() {
   const { theme } = useTheme();
   const isDark = theme === 'dark';
   return (
     <>
       <WebGlobalPolish isDark={isDark} />
+      <WebDocumentTitle />
       <StatusBar style={isDark ? 'light' : 'dark'} />
       <Stack
         screenOptions={{
+          title: 'prumo',
           headerShown: false,
           gestureEnabled: true,
           fullScreenGestureEnabled: true,
@@ -124,6 +151,7 @@ function RootNavigator() {
         <Stack.Screen name="horizonte" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="diario-medio" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="daily-calculation" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="credit-cards" options={{ animation: 'slide_from_right' }} />
       </Stack>
       <AppAlertHost />
     </>

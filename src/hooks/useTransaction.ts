@@ -122,11 +122,11 @@ export const useTransaction = (
         for (const tx of generated) {
           await db.exec(
             `INSERT INTO transactions (
-               id, amount, type, date, description, tag_id, is_recurring,
+               id, amount, type, date, description, tag_id, card_id, is_recurring,
                recurring_frequency, recurring_indefinite, recurring_count,
                installment_group_id, installment_index, installment_total,
                updated_at, deleted_at
-             ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, 1, NULL, ?, ?, ?, ?, NULL)`,
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, 1, NULL, ?, ?, ?, ?, NULL)`,
             [
               tx.id,
               tx.amount,
@@ -134,6 +134,7 @@ export const useTransaction = (
               tx.date,
               tx.description,
               tx.tagId || null,
+              data.cardId || null,
               tx.installmentGroupId,
               tx.installmentIndex,
               tx.installmentTotal,
@@ -151,6 +152,7 @@ export const useTransaction = (
       dateToStore.toISOString(),
       (data.description || '').trim(),
       resolvedTagId || null,
+      data.cardId || null,
       Boolean(data.isRecurring),
       data.isRecurring ? (data.recurringFrequency || 'monthly') : null,
       data.recurringIndefinite ?? true,
@@ -161,7 +163,7 @@ export const useTransaction = (
     if (id) {
       await db.exec(
         `UPDATE transactions
-         SET amount = ?, type = ?, date = ?, description = ?, tag_id = ?, is_recurring = ?,
+         SET amount = ?, type = ?, date = ?, description = ?, tag_id = ?, card_id = ?, is_recurring = ?,
              recurring_frequency = ?, recurring_indefinite = ?, recurring_count = ?,
              updated_at = ?, deleted_at = NULL
          WHERE id = ?`,
@@ -170,10 +172,10 @@ export const useTransaction = (
     } else {
       const newId = Crypto.randomUUID();
       await db.exec(
-        `INSERT INTO transactions (id, amount, type, date, description, tag_id, is_recurring,
+        `INSERT INTO transactions (id, amount, type, date, description, tag_id, card_id, is_recurring,
                                    recurring_frequency, recurring_indefinite, recurring_count,
                                    updated_at, deleted_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
         [newId, ...params]
       );
     }

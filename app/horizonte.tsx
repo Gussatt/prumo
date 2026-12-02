@@ -1,38 +1,53 @@
 import React, { useMemo, useState } from 'react';
-import { View, Text, StyleSheet, Pressable } from 'react-native';
+import { View, Text, StyleSheet, Pressable, useWindowDimensions } from 'react-native';
 import { useSQL, useConfigValue } from '../src/db/db';
 import type { BudgetCategory, Transaction } from '../src/db/db';
 import { calculateProjection } from '../src/utils/projection';
 import { HorizonteGrid } from '../src/components/Ledger/HorizonteGrid';
+import { BalanceMovementsDrawer } from '../src/components/Ledger/BalanceMovementsDrawer';
+import { MovementModal } from '../src/components/Forms/MovementModal';
 import { calculateDailyBudget } from '../src/utils/budgetCalc';
 import { calculateOpeningBalance } from '../src/utils/recurrence';
 import { useRouter } from 'expo-router';
-import { ChevronLeft, Plus } from 'lucide-react-native';
+import { ArrowLeft, ChevronLeft, Plus } from 'lucide-react-native';
 import { useFilteredTransactions } from '../src/hooks/useFilteredTransactions';
 import { startOfMonth } from 'date-fns';
 import { useAppTheme } from '../src/styles/theme';
 import { useLanguage } from '../src/context/LanguageContext';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useDailyStatus } from '../src/hooks/useDailyStatus';
+import { toDateKey } from '../src/utils/dateKey';
 
 const HORIZON_OPTIONS = [4, 6, 12] as const;
 
 export default function HorizonteScreen() {
   const router = useRouter();
+  const { width } = useWindowDimensions();
+  const isDesktop = width >= 900;
   const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
+  const isPt = language === 'pt';
   const insets = useSafeAreaInsets();
   const { checkedDates, toggleDate } = useDailyStatus();
-  const [monthsCount, setMonthsCount] = useState<4 | 6 | 12>(4);
+  const [mobileMonthsCount, setMobileMonthsCount] = useState<4 | 6 | 12>(4);
+  const [drawerDate, setDrawerDate] = useState<Date | null>(null);
+  const [modalState, setModalState] = useState<{
+    visible: boolean;
+    editId?: string;
+    initialType: Transaction['type'];
+    initialDateKey?: string;
+  }>({ visible: false, initialType: 'expense' });
+
+  const effectiveMonths = isDesktop ? 12 : mobileMonthsCount;
 
   const now = useMemo(() => new Date(), []);
   const monthStart = useMemo(() => startOfMonth(now), [now]);
 
   const categories = useSQL<BudgetCategory>(
-    'SELECT * FROM budget_categories WHERE deleted_at IS NULL'
+    'SELECT * FROM budget_categories WHERE deleted_at IS NULL',
   );
   const allTransactions = useSQL<Transaction>(
-    'SELECT * FROM transactions WHERE deleted_at IS NULL'
+    'SELECT * FROM transactions WHERE deleted_at IS NULL',
   );
   const filteredTransactions = useFilteredTransactions(allTransactions, 'calcSaldos');
 
@@ -41,12 +56,12 @@ export default function HorizonteScreen() {
 
   const balanceAtStartOfMonth = useMemo(
     () => calculateOpeningBalance(filteredTransactions, monthStart),
-    [filteredTransactions, monthStart]
+    [filteredTransactions, monthStart],
   );
 
   const { daily: dailyPlanned } = useMemo(
     () => calculateDailyBudget(categories, dailyDivisor),
-    [categories, dailyDivisor]
+    [categories, dailyDivisor],
   );
 
   const projections = useMemo(
@@ -56,62 +71,118 @@ export default function HorizonteScreen() {
         balanceAtStartOfMonth,
         dailyPlanned,
         filteredTransactions,
-        monthsCount,
-        language
+        effectiveMonths,
+        language,
       ),
-    [now, balanceAtStartOfMonth, dailyPlanned, filteredTransactions, monthsCount, language]
+    [now, balanceAtStartOfMonth, dailyPlanned, filteredTransactions, effectiveMonths, language],
   );
+
+  const handleBack = () => {
+    if (router.canGoBack()) router.back();
+    else router.replace('/');
+  };
 
   return (
     <View style={[styles.container, { backgroundColor: colors.bg, paddingTop: insets.top }]}>
       <View style={[styles.header, { borderBottomColor: colors.border }]}>
         <View style={styles.headerLeft}>
-          <Pressable onPress={() => router.back()} style={styles.iconBtn} hitSlop={10}>
-            <ChevronLeft size={28} color={colors.textPrimary} />
+          <Pressable onPress={handleBack} style={styles.iconBtn} hitSlop={10}>
+            {isDesktop ? (
+              <ArrowLeft size={20} color={colors.textPrimary} />
+            ) : (
+              <ChevronLeft size={28} color={colors.textPrimary} />
+            )}
           </Pressable>
           <Text style={[styles.title, { color: colors.textPrimary }]}>
-            {t('horizonte.title')}
+            {isDesktop
+              ? isPt
+                ? 'horizonte de saldos'
+                : 'balance horizon'
+              : t('horizonte.title')}
           </Text>
         </View>
-        <Pressable onPress={() => router.push('/add')} style={styles.iconBtn} hitSlop={10}>
-          <Plus size={28} color={colors.textPrimary} />
-        </Pressable>
+        {!isDesktop && (
+          <Pressable onPress={() => router.push('/add')} style={styles.iconBtn} hitSlop={10}>
+            <Plus size={26} color={colors.textPrimary} />
+          </Pressable>
+        )}
       </View>
 
-      <View
-        style={[
-          styles.rangeBar,
-          { backgroundColor: colors.surface, borderBottomColor: colors.border },
-        ]}
-      >
-        {HORIZON_OPTIONS.map((m) => {
-          const active = monthsCount === m;
-          return (
-            <Pressable
-              key={m}
-              onPress={() => setMonthsCount(m)}
-              style={[
-                styles.rangePill,
-                active && { backgroundColor: colors.primary },
-              ]}
-            >
-              <Text
+      {!isDesktop && (
+        <View
+          style={[
+            styles.rangeBar,
+            { backgroundColor: colors.surface, borderBottomColor: colors.border },
+          ]}
+        >
+          {HORIZON_OPTIONS.map((m) => {
+            const active = mobileMonthsCount === m;
+            return (
+              <Pressable
+                key={m}
+                onPress={() => setMobileMonthsCount(m)}
                 style={[
-                  styles.rangeText,
-                  { color: active ? (isDark ? '#000' : '#fff') : colors.textSecondary },
+                  styles.rangePill,
+                  active && { backgroundColor: colors.primary },
                 ]}
               >
-                {t(`horizonte.months_${m}`)}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
+                <Text
+                  style={[
+                    styles.rangeText,
+                    { color: active ? (isDark ? '#1D1F23' : '#FFFFFF') : colors.textSecondary },
+                  ]}
+                >
+                  {t(`horizonte.months_${m}`)}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
 
       <HorizonteGrid
         projections={projections}
         checkedDates={checkedDates}
         onToggleDay={toggleDate}
+        onSelectDate={(d) => {
+          if (isDesktop) {
+            setDrawerDate(d);
+          } else {
+            router.push(`/transactions?date=${toDateKey(d)}`);
+          }
+        }}
+      />
+
+      <BalanceMovementsDrawer
+        visible={Boolean(drawerDate)}
+        onClose={() => setDrawerDate(null)}
+        date={drawerDate ?? now}
+        dailyPredictionValue={dailyPlanned}
+        onAddMovement={(addType, dKey) => {
+          setDrawerDate(null);
+          setModalState({
+            visible: true,
+            editId: undefined,
+            initialType: addType,
+            initialDateKey: dKey,
+          });
+        }}
+        onEditMovement={(sourceId) => {
+          setDrawerDate(null);
+          setModalState({
+            visible: true,
+            editId: sourceId,
+            initialType: 'expense',
+          });
+        }}
+      />
+
+      <MovementModal
+        visible={modalState.visible}
+        onClose={() => setModalState((prev) => ({ ...prev, visible: false }))}
+        editId={modalState.editId}
+        initialType={modalState.initialType}
+        initialDateKey={modalState.initialDateKey}
       />
     </View>
   );
@@ -120,21 +191,22 @@ export default function HorizonteScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   header: {
+    height: 56,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    padding: 16,
+    paddingHorizontal: 16,
     borderBottomWidth: 1,
   },
   headerLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 16,
+    gap: 12,
   },
   iconBtn: { padding: 4 },
   title: {
-    fontSize: 22,
-    fontWeight: 'bold',
+    fontSize: 20,
+    fontWeight: '700',
   },
   rangeBar: {
     flexDirection: 'row',
@@ -150,6 +222,6 @@ const styles = StyleSheet.create({
   },
   rangeText: {
     fontSize: 13,
-    fontWeight: '600',
+    fontWeight: '700',
   },
 });
