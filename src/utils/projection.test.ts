@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { calculateProjection } from './projection';
-import type { Transaction } from '../db/db';
+import type { CreditCard, Transaction } from '../db/db';
 
 const makeTx = (overrides: Partial<Transaction>): Transaction => ({
   id: 'tx-1',
@@ -63,5 +63,33 @@ describe('calculateProjection', () => {
     expect(proj[1].days[4].balance).toBe(6000);
     expect(proj[2].days[4].balance).toBe(9000);
     expect(proj[3].days[4].balance).toBe(12000);
+  });
+
+  it('shifts credit card transactions to statement dueDay when creditCards are provided', () => {
+    const today = new Date(2026, 2, 1, 12, 0, 0);
+    const cards: CreditCard[] = [
+      { id: 'card-1', name: 'Card', closingDay: 10, dueDay: 20 },
+    ];
+    const txs = [
+      // Purchase on Mar 5 (<= closingDay 10) -> due Mar 20
+      makeTx({ id: 'cc-1', type: 'credit', cardId: 'card-1', amount: 250, date: '2026-03-05' }),
+      // Purchase on Mar 15 (> closingDay 10) -> due Apr 20
+      makeTx({ id: 'cc-2', type: 'credit', cardId: 'card-1', amount: 400, date: '2026-03-15' }),
+    ];
+
+    const proj = calculateProjection(today, 1000, 0, txs, 2, 'pt', today, cards);
+    // Mar 5 should still be 1000
+    expect(proj[0].days[4].balance).toBe(1000);
+    // Mar 20 -> 1000 - 250 = 750
+    expect(proj[0].days[19].balance).toBe(750);
+    // Apr 20 -> 750 - 400 = 350
+    expect(proj[1].days[19].balance).toBe(350);
+  });
+
+  it('preserves exact cent precision across many fractional dailyAllowance subtractions', () => {
+    const today = new Date(2026, 2, 1, 12, 0, 0);
+    const proj = calculateProjection(today, 100, 0.1, [], 1, 'pt', today);
+    // March has 31 days; day 1 is today (no virtual daily), days 2..31 = 30 future days * 0.1 = 3.0
+    expect(proj[0].days[30].balance).toBe(97);
   });
 });

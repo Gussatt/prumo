@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   Animated,
+  DimensionValue,
   Easing,
   Platform,
   Pressable,
@@ -13,6 +14,23 @@ import { clampProgress, MOTION, SPRING } from '../../utils/motionConfig';
 
 export const USE_NATIVE_DRIVER = Platform.OS !== 'web';
 const IS_WEB = Platform.OS === 'web';
+
+type WebViewStyle = ViewStyle & {
+  transition?: string;
+  animation?: string;
+};
+
+interface WebAnimatableElement {
+  animate?: (keyframes: Keyframe[], options?: KeyframeAnimationOptions) => Animation;
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
 
 interface ScalePressableProps extends Omit<PressableProps, 'style'> {
   children: React.ReactNode;
@@ -50,7 +68,7 @@ export function ScalePressable({
           {
             transform: [{ scale: !disabled && pressed ? scaleTo : 1 }],
             transition: 'transform 130ms cubic-bezier(0.22, 1, 0.36, 1)',
-          } as any,
+          } as WebViewStyle,
         ]}
         {...rest}
       >
@@ -130,25 +148,62 @@ export function FadeSlideIn({
 
   const shouldAnimateOnMount = animateOnMount ?? triggerKey === undefined;
   const prevTriggerRef = useRef(triggerKey);
-  const [animCycle, setAnimCycle] = useState(shouldAnimateOnMount ? 1 : 0);
+  const hasMountedRef = useRef(false);
 
+  const webRef = useRef<View>(null);
+  const webAnimRef = useRef<Animation | null>(null);
   const opacity = useRef(new Animated.Value(shouldAnimateOnMount ? startOpacity : 1)).current;
   const translateX = useRef(new Animated.Value(shouldAnimateOnMount ? resolvedOffsetX : 0)).current;
   const translateY = useRef(new Animated.Value(shouldAnimateOnMount ? offsetY : 0)).current;
   const animRef = useRef<Animated.CompositeAnimation | null>(null);
 
   useEffect(() => {
+    const isFirstMount = !hasMountedRef.current;
+    hasMountedRef.current = true;
     const triggerChanged = prevTriggerRef.current !== triggerKey;
     prevTriggerRef.current = triggerKey;
 
+    if (!triggerChanged && !(isFirstMount && shouldAnimateOnMount)) return;
+
     if (IS_WEB) {
-      if (triggerChanged) {
-        setAnimCycle((c) => c + 1);
+      if (prefersReducedMotion()) return;
+      const el = webRef.current as unknown as WebAnimatableElement | null;
+      if (!el || typeof el.animate !== 'function') return;
+
+      webAnimRef.current?.cancel();
+
+      let keyframes: Keyframe[];
+      if (variant === 'scroll') {
+        if (offsetX > 0) {
+          keyframes = [
+            { opacity: startOpacity, transform: 'translate3d(24%, 0, 0)' },
+            { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+          ];
+        } else if (offsetX < 0) {
+          keyframes = [
+            { opacity: startOpacity, transform: 'translate3d(-24%, 0, 0)' },
+            { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+          ];
+        } else {
+          keyframes = [{ opacity: startOpacity }, { opacity: 1 }];
+        }
+      } else if (offsetX !== 0 || offsetY !== 0) {
+        keyframes = [
+          { opacity: 0, transform: `translate3d(${offsetX}px, ${offsetY}px, 0)` },
+          { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+        ];
+      } else {
+        keyframes = [{ opacity: 0 }, { opacity: 1 }];
       }
+
+      webAnimRef.current = el.animate(keyframes, {
+        duration: resolvedDuration,
+        delay,
+        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+        fill: 'both',
+      });
       return;
     }
-
-    if (!triggerChanged && !shouldAnimateOnMount) return;
 
     animRef.current?.stop();
     opacity.setValue(startOpacity);
@@ -182,6 +237,8 @@ export function FadeSlideIn({
   }, [
     triggerKey,
     shouldAnimateOnMount,
+    variant,
+    offsetX,
     resolvedOffsetX,
     offsetY,
     resolvedDuration,
@@ -192,40 +249,16 @@ export function FadeSlideIn({
     translateY,
   ]);
 
+  useEffect(() => {
+    return () => {
+      webAnimRef.current?.cancel();
+      animRef.current?.stop();
+    };
+  }, []);
+
   if (IS_WEB) {
-    if (animCycle === 0) {
-      return <View style={style}>{children}</View>;
-    }
-
-    const animationName =
-      variant === 'scroll'
-        ? offsetX > 0
-          ? 'sheeting-scroll-next'
-          : offsetX < 0
-            ? 'sheeting-scroll-prev'
-            : 'sheeting-fade-in'
-        : offsetX > 0
-          ? 'sheeting-slide-right'
-          : offsetX < 0
-            ? 'sheeting-slide-left'
-            : offsetY > 0
-              ? 'sheeting-slide-up'
-              : 'sheeting-fade-in';
-
     return (
-      <View
-        key={animCycle}
-        style={[
-          style,
-          {
-            animationName,
-            animationDuration: `${resolvedDuration}ms`,
-            animationDelay: `${delay}ms`,
-            animationTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
-            animationFillMode: 'both',
-          } as any,
-        ]}
-      >
+      <View ref={webRef} style={style}>
         {children}
       </View>
     );
@@ -249,7 +282,7 @@ export function FadeSlideIn({
 interface AnimatedProgressBarProps {
   percent: number;
   color: string;
-  height?: number;
+  height?: DimensionValue;
   borderRadius?: number;
   duration?: number;
   style?: StyleProp<ViewStyle>;
@@ -261,7 +294,7 @@ interface AnimatedProgressBarProps {
 export function AnimatedProgressBar({
   percent,
   color,
-  height = '100%' as unknown as number,
+  height = '100%',
   borderRadius = 999,
   duration = MOTION.smooth,
   style,
@@ -293,11 +326,11 @@ export function AnimatedProgressBar({
         style={[
           {
             height,
-            width: `${clamped}%` as any,
+            width: `${clamped}%` as `${number}%`,
             backgroundColor: color,
             borderRadius,
             transition: `width ${duration}ms cubic-bezier(0.22, 1, 0.36, 1)`,
-          } as any,
+          } as WebViewStyle,
           style,
         ]}
       />
@@ -367,7 +400,7 @@ export function AnimatedChevron({
           {
             transform: [{ rotate: `${expanded ? toDeg : fromDeg}deg` }],
             transition: `transform ${duration}ms cubic-bezier(0.22, 1, 0.36, 1)`,
-          } as any,
+          } as WebViewStyle,
         ]}
       >
         {children}
@@ -407,7 +440,8 @@ export function AnimatedPop({
 }: AnimatedPopProps) {
   const prevTriggerRef = useRef(triggerKey);
   const prevActiveRef = useRef(active);
-  const [popCycle, setPopCycle] = useState(animateOnMount && active ? 1 : 0);
+  const webRef = useRef<View>(null);
+  const webAnimRef = useRef<Animation | null>(null);
 
   const scale = useRef(new Animated.Value(animateOnMount ? 0.76 : 1)).current;
   const isFirstRender = useRef(true);
@@ -420,8 +454,28 @@ export function AnimatedPop({
     prevActiveRef.current = active;
 
     if (IS_WEB) {
-      if ((triggerChanged || becameActive) && active) {
-        setPopCycle((c) => c + 1);
+      if ((triggerChanged || becameActive || (isFirstRender.current && animateOnMount)) && active) {
+        isFirstRender.current = false;
+        if (!prefersReducedMotion()) {
+          const el = webRef.current as unknown as WebAnimatableElement | null;
+          if (el && typeof el.animate === 'function') {
+            webAnimRef.current?.cancel();
+            webAnimRef.current = el.animate(
+              [
+                { transform: 'scale(0.75)', opacity: 0.4 },
+                { transform: 'scale(1.08)', opacity: 1, offset: 0.7 },
+                { transform: 'scale(1)', opacity: 1 },
+              ],
+              {
+                duration: 220,
+                easing: 'cubic-bezier(0.34, 1.56, 0.64, 1)',
+                fill: 'both',
+              },
+            );
+          }
+        }
+      } else {
+        isFirstRender.current = false;
       }
       return;
     }
@@ -443,22 +497,8 @@ export function AnimatedPop({
   }, [active, triggerKey, animateOnMount, scale]);
 
   if (IS_WEB) {
-    if (popCycle === 0) {
-      return <View style={style}>{children}</View>;
-    }
     return (
-      <View
-        key={popCycle}
-        style={[
-          style,
-          {
-            animationName: 'sheeting-pop',
-            animationDuration: '220ms',
-            animationTimingFunction: 'cubic-bezier(0.34, 1.56, 0.64, 1)',
-            animationFillMode: 'both',
-          } as any,
-        ]}
-      >
+      <View ref={webRef} style={style}>
         {children}
       </View>
     );
@@ -516,7 +556,7 @@ export function SpinningView({
           style,
           {
             animation: spinning ? `sheeting-spin ${duration}ms linear infinite` : 'none',
-          } as any,
+          } as WebViewStyle,
         ]}
       >
         {children}

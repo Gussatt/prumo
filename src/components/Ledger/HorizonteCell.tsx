@@ -1,6 +1,6 @@
 import React, { useRef } from 'react';
 import { View, Text, StyleSheet, Pressable } from 'react-native';
-import Svg, { Path, Polyline } from 'react-native-svg';
+import { Check } from 'lucide-react-native';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
 import { getBalanceSemaphore } from '../../utils/balanceStatus';
@@ -19,11 +19,11 @@ interface HorizonteCellProps {
 
 export const HorizonteCell = React.memo<HorizonteCellProps>(
   ({ day, balance, isTodayCell, isChecked, compact, onToggle, onPressBalance }) => {
-    const { colors, isDark } = useAppTheme();
+    const { colors, isDark, colorScheme } = useAppTheme();
     const { language } = useLanguage();
     const initialCheckedRef = useRef(isChecked);
     const shouldPop = Boolean(isChecked) && !initialCheckedRef.current;
-    const semaphore = getBalanceSemaphore(balance, isDark);
+    const semaphore = getBalanceSemaphore(balance, isDark, colorScheme);
 
     return (
       <View
@@ -40,8 +40,8 @@ export const HorizonteCell = React.memo<HorizonteCellProps>(
           style={[
             styles.dayCol,
             {
-              width: compact ? 40 : 40,
-              backgroundColor: isTodayCell ? colors.textPrimary : colors.bg,
+              width: 40,
+              backgroundColor: isTodayCell ? colors.brand : colors.bg,
               borderRightColor: colors.cellBorder,
             },
           ]}
@@ -49,7 +49,7 @@ export const HorizonteCell = React.memo<HorizonteCellProps>(
           <Text
             style={[
               styles.dayText,
-              { color: isTodayCell ? colors.bg : colors.textPrimary },
+              { color: isTodayCell ? colors.brandOn : colors.textPrimary },
             ]}
           >
             {day}
@@ -60,17 +60,9 @@ export const HorizonteCell = React.memo<HorizonteCellProps>(
               triggerKey={isChecked}
               animateOnMount={shouldPop}
             >
-              <Svg width={16} height={16} viewBox="0 0 16 16">
-                <Path d="M0,0 L16,0 L16,16 Z" fill={colors.green} />
-                <Polyline
-                  points="6.5,4.5 9,7.5 13.5,2.5"
-                  fill="none"
-                  stroke="#fff"
-                  strokeWidth={1.7}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </Svg>
+              <View style={[styles.checkDot, { backgroundColor: colors.green }]}>
+                <Check size={8} color="#FFFFFF" strokeWidth={3} />
+              </View>
             </AnimatedPop>
           )}
         </Pressable>
@@ -78,7 +70,14 @@ export const HorizonteCell = React.memo<HorizonteCellProps>(
         <Pressable
           onPress={onPressBalance}
           disabled={!onPressBalance}
-          style={[styles.balanceCol, { backgroundColor: semaphore.bg }]}
+          style={[
+            styles.balanceCol,
+            {
+              backgroundColor: semaphore.bg,
+              borderLeftWidth: 3,
+              borderLeftColor: semaphore.accent,
+            },
+          ]}
         >
           <Text
             style={[styles.balanceText, { color: semaphore.text }]}
@@ -111,8 +110,15 @@ const styles = StyleSheet.create({
   },
   badgeContainer: {
     position: 'absolute',
-    top: 0,
-    right: 0,
+    top: 2,
+    right: 2,
+  },
+  checkDot: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   balanceCol: {
     flex: 1,

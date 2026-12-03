@@ -13,7 +13,7 @@ import {
   endOfDay,
 } from 'date-fns';
 import type { Transaction } from '../db/db';
-import { toLocalNoonDate, toDateKey } from './dateKey';
+import { toLocalNoonDate, toDateKey, toLocalNoonIso } from './dateKey';
 
 export interface ExpandedTransaction extends Transaction {
   /** Original DB transaction id (useful when editing an expanded occurrence) */
@@ -77,10 +77,13 @@ export function expandRecurringTransactions(
 
   for (const tx of transactions) {
     const baseDate = toLocalNoonDate(tx.date);
+    if (Number.isNaN(baseDate.getTime())) {
+      continue;
+    }
 
     if (!tx.isRecurring || !tx.recurringFrequency) {
       if (!isBefore(baseDate, startBound) && !isAfter(baseDate, endBound)) {
-        results.push({ ...tx, date: baseDate.toISOString(), sourceId: tx.id });
+        results.push({ ...tx, date: toLocalNoonIso(baseDate), sourceId: tx.id });
       }
       continue;
     }
@@ -109,7 +112,7 @@ export function expandRecurringTransactions(
           ...tx,
           id: step === 0 ? tx.id : `${tx.id}__occ_${toDateKey(occDate)}`,
           sourceId: tx.id,
-          date: occDate.toISOString(),
+          date: toLocalNoonIso(occDate),
           isOccurrence: step > 0,
         });
         emittedForTx += 1;
@@ -120,8 +123,18 @@ export function expandRecurringTransactions(
     }
   }
 
-  results.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+  results.sort((a, b) => toLocalNoonDate(a.date).getTime() - toLocalNoonDate(b.date).getTime());
   return results;
+}
+
+/**
+ * Compute net cashflow delta of a single transaction in integer cents.
+ * Income adds to balance; all other types (expense, daily, savings, credit) subtract.
+ */
+export function transactionDeltaCents(tx: Pick<Transaction, 'type' | 'amount'>): number {
+  const amount = Number(tx.amount);
+  const cents = Number.isFinite(amount) ? Math.round(amount * 100) : 0;
+  return tx.type === 'income' ? cents : -cents;
 }
 
 /**
@@ -129,9 +142,8 @@ export function expandRecurringTransactions(
  * Income adds to balance; all other types (expense, daily, savings, credit) subtract.
  */
 export function transactionDelta(tx: Pick<Transaction, 'type' | 'amount'>): number {
-  const amount = Number(tx.amount);
-  const safeAmount = Number.isFinite(amount) ? amount : 0;
-  return tx.type === 'income' ? safeAmount : -safeAmount;
+  const cents = transactionDeltaCents(tx);
+  return cents === 0 ? 0 : cents / 100;
 }
 
 /**
@@ -146,17 +158,17 @@ export function calculateOpeningBalance(
 
   const targetStart = startOfDay(beforeDate);
   const rangeEnd = endOfDay(addDays(targetStart, -1));
-  let total = 0;
+  let totalCents = 0;
 
   for (const tx of transactions) {
     const baseDate = toLocalNoonDate(tx.date);
-    if (!isBefore(baseDate, targetStart)) {
+    if (Number.isNaN(baseDate.getTime()) || !isBefore(baseDate, targetStart)) {
       continue;
     }
 
-    const delta = transactionDelta(tx);
+    const deltaCents = transactionDeltaCents(tx);
     if (!tx.isRecurring || !tx.recurringFrequency) {
-      total += delta;
+      totalCents += deltaCents;
       continue;
     }
 
@@ -168,14 +180,14 @@ export function calculateOpeningBalance(
     if (tx.recurringFrequency === 'daily') {
       const diffDays = Math.max(0, differenceInCalendarDays(rangeEnd, baseDate));
       const count = Math.min(maxCount, diffDays + 1);
-      total += delta * count;
+      totalCents += deltaCents * count;
       continue;
     }
 
     if (tx.recurringFrequency === 'weekly') {
       const diffDays = Math.max(0, differenceInCalendarDays(rangeEnd, baseDate));
       const count = Math.min(maxCount, Math.floor(diffDays / 7) + 1);
-      total += delta * count;
+      totalCents += deltaCents * count;
       continue;
     }
 
@@ -185,10 +197,9 @@ export function calculateOpeningBalance(
       if (isAfter(occDate, rangeEnd)) {
         break;
       }
-      total += delta;
+      totalCents += deltaCents;
     }
   }
 
-  const rounded = Number(total.toFixed(2));
-  return rounded === 0 ? 0 : rounded;
+  return totalCents === 0 ? 0 : totalCents / 100;
 }

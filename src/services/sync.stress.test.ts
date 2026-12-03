@@ -86,6 +86,7 @@ class InMemoryCloudStore implements RemoteSyncStore {
   tables = new Map<SyncTableName, Map<string, SyncableRecord>>();
   upsertCalls = 0;
   failOnCallNumber: number | null = null;
+  partialSchemaSkipped = false;
 
   constructor() {
     for (const t of SYNC_TABLES_ORDER) {
@@ -171,10 +172,10 @@ describe('Cloud Sync & Migration Stress Tests', () => {
     // Checkpoint must NOT have been saved on failure
     expect(await local.getConfig('cloud_migrated_user_id')).toBeNull();
 
-    // Retry when network returns -> must complete cleanly with zero duplicates
+    // Retry when network returns -> pulls the 400 already-uploaded rows and pushes the remaining 1,100
     cloud.failOnCallNumber = null;
     const res = await syncWithCloud('user-A', local, cloud, () => '2026-06-16T00:01:00.000Z');
-    expect(res.pushedCount).toBe(1500);
+    expect(res.pushedCount).toBe(1100);
     expect(cloud.tables.get('transactions')!.size).toBe(1500);
     expect(await local.getConfig('cloud_migrated_user_id')).toBe('user-A');
 
@@ -349,5 +350,77 @@ describe('Cloud Sync & Migration Stress Tests', () => {
     expect(mobSnap.find((r) => r.id === 'shared-30')?.deleted_at).toBe('2026-07-01T10:12:00.000Z');
     expect(mobSnap.find((r) => r.id === 'shared-60')?.deleted_at).toBeNull();
     expect(mobSnap.find((r) => r.id === 'shared-60')?.amount).toBe(960);
+  });
+
+  it('pulls remote changes before pushing local changes and avoids pushing pulled winners back', async () => {
+    const local = new InMemoryLocalStore();
+    const cloud = new InMemoryCloudStore();
+
+    await local.upsertRows('transactions', [
+      { id: 'tx-1', user_id: 'user-A', amount: 10, type: 'expense', updated_at: '2026-08-01T10:00:00.000Z', deleted_at: null },
+      { id: 'tx-2', user_id: 'user-A', amount: 20, type: 'expense', updated_at: '2026-08-01T10:05:00.000Z', deleted_at: null },
+    ]);
+    await cloud.upsertBatch(
+      'transactions',
+      [
+        { id: 'tx-1', user_id: 'user-A', amount: 99, type: 'expense', updated_at: '2026-08-01T10:10:00.000Z', deleted_at: null },
+      ],
+      '2026-08-01T10:10:05.000Z'
+    );
+
+    const callOrder: string[] = [];
+    const trackedRemote: RemoteSyncStore = {
+      async fetchModifiedAfter(table, userId, sinceIso) {
+        callOrder.push(`pull:${table}`);
+        return cloud.fetchModifiedAfter(table, userId, sinceIso);
+      },
+      async upsertBatch(table, rows, serverNowIso) {
+        callOrder.push(`push:${table}`);
+        return cloud.upsertBatch(table, rows, serverNowIso);
+      },
+    };
+
+    const res = await syncWithCloud('user-A', local, trackedRemote, () => '2026-08-01T10:11:00.000Z');
+    const firstPushIdx = callOrder.findIndex((c) => c.startsWith('push:'));
+    const lastPullIdx = callOrder.map((c) => c.startsWith('pull:')).lastIndexOf(true);
+    expect(lastPullIdx).toBeLessThan(firstPushIdx);
+    expect(res.pulledCount).toBe(1);
+    expect(res.pushedCount).toBe(1);
+    expect((await local.getRowByKey('transactions', { id: 'tx-1', updated_at: '' }))?.amount).toBe(99);
+  });
+
+  it('advances last_synced_at using server MAX(synced_at) and skips advancing on partial schema fallback', async () => {
+    const local = new InMemoryLocalStore();
+    const cloud = new InMemoryCloudStore();
+
+    await cloud.upsertBatch(
+      'transactions',
+      [
+        { id: 'tx-srv-1', user_id: 'user-A', amount: 50, type: 'expense', updated_at: '2026-08-01T09:00:00.000Z', deleted_at: null },
+      ],
+      '2026-08-01T09:00:10.000Z'
+    );
+
+    // Client clock is ahead of server (12:00 vs 09:00:10) -> cursor must use server MAX(synced_at)
+    const res1 = await syncWithCloud('user-A', local, cloud, () => '2026-08-01T12:00:00.000Z');
+    expect(res1.syncedAt).toBe('2026-08-01T09:00:10.000Z');
+    expect(await local.getConfig('last_synced_at')).toBe('2026-08-01T09:00:10.000Z');
+
+    // Next sync with no pulled rows falls back to previous cursor rather than ahead-of-server clock
+    const res2 = await syncWithCloud('user-A', local, cloud, () => '2026-08-01T12:05:00.000Z');
+    expect(res2.syncedAt).toBe('2026-08-01T09:00:10.000Z');
+    expect(await local.getConfig('last_synced_at')).toBe('2026-08-01T09:00:10.000Z');
+
+    // Partial schema fallback (unapplied 0003_credit_cards.sql) must NOT advance last_synced_at
+    await cloud.upsertBatch(
+      'transactions',
+      [
+        { id: 'tx-srv-2', user_id: 'user-A', amount: 75, type: 'expense', updated_at: '2026-08-01T09:30:00.000Z', deleted_at: null },
+      ],
+      '2026-08-01T09:30:10.000Z'
+    );
+    cloud.partialSchemaSkipped = true;
+    await syncWithCloud('user-A', local, cloud, () => '2026-08-01T12:10:00.000Z');
+    expect(await local.getConfig('last_synced_at')).toBe('2026-08-01T09:00:10.000Z');
   });
 });

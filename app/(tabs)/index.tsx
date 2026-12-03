@@ -13,14 +13,12 @@ import {
   useConfigValue,
   type Transaction,
   type BudgetCategory,
+  type CreditCard,
 } from '../../src/db/db';
 import {
   startOfMonth,
   endOfMonth,
-  eachDayOfInterval,
   isToday,
-  startOfDay,
-  isAfter,
 } from 'date-fns';
 import { LedgerRow, type TransactionType } from '../../src/components/Ledger/LedgerRow';
 import { DesktopLedgerGrid } from '../../src/components/Ledger/DesktopLedgerGrid';
@@ -43,13 +41,9 @@ import { useLanguage } from '../../src/context/LanguageContext';
 import { TypeIcon } from '../../src/components/Ledger/TypeIcon';
 import { calculateDailyBudget } from '../../src/utils/budgetCalc';
 import { useAppTheme } from '../../src/styles/theme';
-import { toDateKey, getDateKey } from '../../src/utils/dateKey';
+import { toDateKey } from '../../src/utils/dateKey';
 import { formatCurrency, formatMonthShort } from '../../src/utils/format';
-import {
-  expandRecurringTransactions,
-  calculateOpeningBalance,
-  transactionDelta,
-} from '../../src/utils/recurrence';
+import { computeDailyLedger, computeFutureBalances } from '../../src/utils/ledgerEngine';
 
 interface DailyEntry {
   date: Date;
@@ -102,10 +96,6 @@ export default function LedgerScreen() {
 
   const monthStart = useMemo(() => startOfMonth(currentDate), [currentDate]);
   const monthEnd = useMemo(() => endOfMonth(currentDate), [currentDate]);
-  const daysInMonth = useMemo(
-    () => (isDesktop ? [] : eachDayOfInterval({ start: monthStart, end: monthEnd })),
-    [isDesktop, monthStart, monthEnd]
-  );
 
   // Load all active transactions so opening balance carry-over and recurring rules work accurately
   const allTransactions = useSQL<Transaction>(
@@ -116,6 +106,9 @@ export default function LedgerScreen() {
   const categories = useSQL<BudgetCategory>(
     'SELECT * FROM budget_categories WHERE deleted_at IS NULL'
   );
+  const creditCards = useSQL<CreditCard>(
+    'SELECT * FROM credit_cards WHERE deleted_at IS NULL'
+  );
   const divisorStr = useConfigValue('daily_divisor', '30');
   const dailyDivisor = Math.max(1, Number(divisorStr) || 30);
   const { daily: dailyPredictionValue } = useMemo(
@@ -123,91 +116,64 @@ export default function LedgerScreen() {
     [categories, dailyDivisor]
   );
 
-  const openingBalance = useMemo(
-    () => (isDesktop ? 0 : calculateOpeningBalance(filteredAllTransactions, monthStart)),
-    [isDesktop, filteredAllTransactions, monthStart]
-  );
-
-  const dailyData = useMemo<DailyEntry[]>(() => {
-    if (isDesktop) return [];
-    const expandedMonth = expandRecurringTransactions(
-      filteredAllTransactions,
-      monthStart,
-      monthEnd
-    );
-
-    const byDay = new Map<string, Transaction[]>();
-    for (const tx of expandedMonth) {
-      const key = getDateKey(tx.date);
-      const list = byDay.get(key);
-      if (list) list.push(tx);
-      else byDay.set(key, [tx]);
-    }
-
-    let runningBalance = openingBalance;
-    const today = startOfDay(new Date());
-    const result: DailyEntry[] = [];
-
-    for (const date of daysInMonth) {
-      const dateKey = toDateKey(date);
-      let dayTransactions = byDay.get(dateKey) ?? [];
-
-      const isFuture = isAfter(startOfDay(date), today);
-      const hasRealDaily = dayTransactions.some((tx) => tx.type === 'daily');
-      const virtualDaily = isFuture && !hasRealDaily ? dailyPredictionValue : 0;
-
-      if (virtualDaily > 0) {
-        dayTransactions = [
-          ...dayTransactions,
-          {
-            id: `virtual-${dateKey}`,
-            amount: virtualDaily,
-            type: 'daily',
-            date: date.toISOString(),
-            description: t('ledger.virtual_daily'),
-            tagId: '',
-            isRecurring: false,
-          },
-        ];
-      }
-
-      for (const tx of dayTransactions) {
-        runningBalance += transactionDelta(tx);
-      }
-
-      result.push({
-        date,
-        dateKey,
-        dayTransactions,
-        balance: Number(runningBalance.toFixed(2)),
-        isChecked: checkedDates.has(dateKey),
-      });
-    }
-
-    return result;
+  const mobileLedger = useMemo(() => {
+    if (isDesktop) return null;
+    return computeDailyLedger({
+      transactions: filteredAllTransactions,
+      creditCards,
+      startDate: monthStart,
+      endDate: monthEnd,
+      dailyAllowance: dailyPredictionValue,
+    });
   }, [
     isDesktop,
     filteredAllTransactions,
+    creditCards,
     monthStart,
     monthEnd,
-    openingBalance,
-    daysInMonth,
     dailyPredictionValue,
-    checkedDates,
-    t,
   ]);
 
+  const openingBalance = mobileLedger?.openingBalance ?? 0;
+
+  const dailyData = useMemo<DailyEntry[]>(() => {
+    if (!mobileLedger) return [];
+    const virtualLabel = t('ledger.virtual_daily');
+    return mobileLedger.days.map((day) => {
+      const dayTransactions: Transaction[] = day.isVirtualDaily
+        ? [
+            ...day.transactions,
+            {
+              id: `virtual-${day.dateKey}`,
+              amount: day.virtualDailyAmount,
+              type: 'daily',
+              date: day.dateKey,
+              description: virtualLabel,
+              tagId: '',
+              isRecurring: false,
+            },
+          ]
+        : day.transactions;
+
+      return {
+        date: day.date,
+        dateKey: day.dateKey,
+        dayTransactions,
+        balance: day.balance,
+        isChecked: checkedDates.has(day.dateKey),
+      };
+    });
+  }, [mobileLedger, checkedDates, t]);
+
   const futureBalances = useMemo(() => {
-    if (dailyData.length === 0) return [];
-    const lastEntry = dailyData[dailyData.length - 1];
-    let balance = lastEntry.balance;
-    const result: number[] = [balance];
-    for (let i = 1; i < 9; i++) {
-      balance -= dailyPredictionValue;
-      result.push(balance);
-    }
-    return result;
-  }, [dailyData, dailyPredictionValue]);
+    if (isDesktop) return [];
+    return computeFutureBalances({
+      transactions: filteredAllTransactions,
+      creditCards,
+      dailyAllowance: dailyPredictionValue,
+      count: 9,
+    });
+  }, [isDesktop, filteredAllTransactions, creditCards, dailyPredictionValue]);
 
   const handleCellClick = useCallback(
     (type: TransactionType, date: Date) => {
@@ -307,8 +273,10 @@ export default function LedgerScreen() {
           onPress={() => router.push('/add?type=expense')}
           style={[styles.welcomePrimaryBtn, { backgroundColor: colors.brand }]}
         >
-          <Plus size={14} color="#FFFFFF" />
-          <Text style={styles.welcomePrimaryText}>{t('ledger.welcome_add')}</Text>
+          <Plus size={14} color={colors.brandOn} />
+          <Text style={[styles.welcomePrimaryText, { color: colors.brandOn }]}>
+            {t('ledger.welcome_add')}
+          </Text>
         </Pressable>
         <Pressable
           onPress={() => router.push('/daily-calculation')}

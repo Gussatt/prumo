@@ -27,14 +27,14 @@ interface Props {
 }
 
 const TAG_COLORS = [
-  { name: 'cinza', color: '#E0E0E0', darkColor: '#5A5A5A' },
-  { name: 'azul', color: '#BEE0FF', darkColor: '#3E5E88' },
-  { name: 'amarelo', color: '#F0F0B3', darkColor: '#6E5A17' },
-  { name: 'verde', color: '#ADE695', darkColor: '#3E7C68' },
-  { name: 'vermelho', color: '#FFB3B3', darkColor: '#993B3B' },
-  { name: 'roxo', color: '#CCB8F2', darkColor: '#5B4B82' },
-  { name: 'rosa', color: '#FFCCD9', darkColor: '#8C4A5E' },
-  { name: 'marrom', color: '#E8D5C2', darkColor: '#6E5035' },
+  { name: 'Ardósia', color: '#CBD5E1', darkColor: '#475569' },
+  { name: 'Céu', color: '#BAE6FD', darkColor: '#0369A1' },
+  { name: 'Âmbar', color: '#FDE68A', darkColor: '#92400E' },
+  { name: 'Esmeralda', color: '#A7F3D0', darkColor: '#065F46' },
+  { name: 'Coral', color: '#FECDD3', darkColor: '#9F1239' },
+  { name: 'Índigo', color: '#C7D2FE', darkColor: '#3730A3' },
+  { name: 'Lavanda', color: '#E9D5FF', darkColor: '#6B21A8' },
+  { name: 'Areia', color: '#E7E5E4', darkColor: '#57534E' },
 ];
 
 const Toggle = ({ active, onChange }: { active: boolean; onChange: (val: boolean) => void }) => {
@@ -293,13 +293,13 @@ export const TagEditorModal: React.FC<Props> = ({
                       <Text
                         style={[
                           styles.colorName,
-                          { color: isDark ? '#EDEDEE' : '#1D1F23' },
+                          { color: colors.textPrimary },
                         ]}
                       >
                         {c.name}
                       </Text>
                       {selectedColor === c.color && (
-                        <Check size={18} color={isDark ? '#EDEDEE' : '#1D1F23'} />
+                        <Check size={18} color={colors.textPrimary} />
                       )}
                     </Pressable>
                   ))}

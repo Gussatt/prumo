@@ -6,6 +6,7 @@ import {
   Pressable,
   ScrollView,
   useWindowDimensions,
+  type PressableStateCallbackType,
 } from 'react-native';
 import { useSQL, useConfigValue } from '../../src/db/db';
 import type { BudgetCategory, Transaction } from '../../src/db/db';
@@ -25,7 +26,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAppTheme } from '../../src/styles/theme';
 import { useLanguage } from '../../src/context/LanguageContext';
 import { useFilteredTransactions } from '../../src/hooks/useFilteredTransactions';
-import { AppIcon } from '../../src/components/AppIcon';
+import { AppIcon, type AppIconName } from '../../src/components/AppIcon';
 import { HorizonteGridButton } from '../../src/components/Ledger/HorizonteGridButton';
 import { TodayCalendarIcon } from '../../src/components/Ledger/TodayCalendarIcon';
 import { BalanceMovementsDrawer, type DrawerFilterType } from '../../src/components/Ledger/BalanceMovementsDrawer';
@@ -34,6 +35,7 @@ import { AnimatedProgressBar, FadeSlideIn } from '../../src/components/ui/Motion
 import { getDirectionOffset } from '../../src/utils/motionConfig';
 import { formatCurrency, formatMonthShort } from '../../src/utils/format';
 import { expandRecurringTransactions } from '../../src/utils/recurrence';
+import { computeDailyAverage } from '../../src/utils/ledgerEngine';
 import { getDateKey, toDateKey } from '../../src/utils/dateKey';
 
 const DESKTOP_BREAKPOINT = 900;
@@ -87,7 +89,7 @@ const BentoMetricCard = ({
     return (
       <Pressable
         onPress={onPress}
-        style={({ hovered, pressed }: any) => [
+        style={({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
           styles.metricCard,
           {
             backgroundColor: hovered || pressed ? colors.surface : colors.cardBg,
@@ -123,7 +125,7 @@ const MovementItem = ({
 }: {
   label: string;
   value: number;
-  iconName: string;
+  iconName: AppIconName;
   onPress: () => void;
 }) => {
   const { colors } = useAppTheme();
@@ -131,7 +133,7 @@ const MovementItem = ({
   return (
     <Pressable
       onPress={onPress}
-      style={({ pressed, hovered }: any) => [
+      style={({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
         styles.movementContainer,
         {
           borderBottomColor: colors.border,
@@ -141,7 +143,7 @@ const MovementItem = ({
       ]}
     >
       <View style={styles.movementLeft}>
-        <AppIcon name={iconName as any} size={18} />
+        <AppIcon name={iconName} size={18} />
         <Text style={[styles.movementLabel, { color: colors.textPrimary }]}>{label}</Text>
       </View>
       <Text style={[styles.movementValue, { color: colors.textPrimary }]}>
@@ -153,6 +155,27 @@ const MovementItem = ({
 
 function sumByType(txs: Transaction[], type: Transaction['type']): number {
   return txs.reduce((sum, tx) => (tx.type === type ? sum + Number(tx.amount) : sum), 0);
+}
+
+function computeRemainingVirtualDaily(
+  txs: Transaction[],
+  dailyPlanned: number,
+  start: Date,
+  end: Date,
+): { remainingVirtualDaily: number; remainingDailyCount: number } {
+  if (dailyPlanned <= 0) return { remainingVirtualDaily: 0, remainingDailyCount: 0 };
+  const today = startOfDay(new Date());
+  const daysWithRealDaily = new Set(
+    txs.filter((tx) => tx.type === 'daily').map((tx) => getDateKey(tx.date)),
+  );
+  const days = eachDayOfInterval({ start, end });
+  let count = 0;
+  for (const d of days) {
+    if (isAfter(startOfDay(d), today) && !daysWithRealDaily.has(toDateKey(d))) {
+      count += 1;
+    }
+  }
+  return { remainingVirtualDaily: count * dailyPlanned, remainingDailyCount: count };
 }
 
 export default function PerformanceScreen() {
@@ -211,28 +234,21 @@ export default function PerformanceScreen() {
     [budgets, dailyDivisor],
   );
 
-  const { remainingVirtualDaily, remainingDailyCount } = useMemo(() => {
-    if (dailyPlanned <= 0) return { remainingVirtualDaily: 0, remainingDailyCount: 0 };
-    const today = startOfDay(new Date());
-    const daysWithRealDaily = new Set(
-      expandedMonth.filter((tx) => tx.type === 'daily').map((tx) => getDateKey(tx.date)),
-    );
-    const days = eachDayOfInterval({ start, end });
-    let count = 0;
-    for (const d of days) {
-      if (isAfter(startOfDay(d), today) && !daysWithRealDaily.has(toDateKey(d))) {
-        count += 1;
-      }
-    }
-    return { remainingVirtualDaily: count * dailyPlanned, remainingDailyCount: count };
-  }, [dailyPlanned, expandedMonth, start, end]);
+  const { remainingVirtualDaily, remainingDailyCount } = useMemo(
+    () => computeRemainingVirtualDaily(perfTxs, dailyPlanned, start, end),
+    [dailyPlanned, perfTxs, start, end],
+  );
+  const { remainingVirtualDaily: costRemainingVirtualDaily } = useMemo(
+    () => computeRemainingVirtualDaily(costTxs, dailyPlanned, start, end),
+    [dailyPlanned, costTxs, start, end],
+  );
 
   const performance = income - expense - daily - savings - credit - remainingVirtualDaily;
   const costOfLiving =
     sumByType(costTxs, 'expense') +
     sumByType(costTxs, 'daily') +
     sumByType(costTxs, 'credit') +
-    remainingVirtualDaily;
+    costRemainingVirtualDaily;
 
   const hasAnyActivity =
     income !== 0 ||
@@ -250,37 +266,25 @@ export default function PerformanceScreen() {
 
   const today = new Date();
   const elapsedDays = isSameMonth(currentDate, today) ? Math.max(1, today.getDate()) : daysInMonth;
-  const avgDaily = elapsedDays > 0 ? dailyForAvg / elapsedDays : 0;
+  const avgDaily = computeDailyAverage(dailyForAvg, currentDate, today);
 
   const perfSubtitle = !hasAnyActivity
-    ? isPt
-      ? 'sem movimentações'
-      : t('perf.no_activity')
+    ? t('perf.no_activity')
     : performance < 0
-      ? isPt
-        ? 'faltou dinheiro'
-        : t('perf.shortfall')
-      : isPt
-        ? 'sobrou dinheiro'
-        : t('perf.on_target');
+      ? t('perf.shortfall')
+      : t('perf.on_target');
 
   const costSubtitle = !hasAnyActivity
-    ? isPt
-      ? 'sem movimentações'
-      : t('perf.no_activity')
+    ? t('perf.no_activity')
     : costOfLiving > income
-      ? isPt
-        ? 'acima da renda'
-        : t('perf.above_income')
-      : isPt
-        ? 'dentro da renda'
-        : t('perf.within_income');
+      ? t('perf.above_income')
+      : t('perf.within_income');
 
   const savedSubtitle =
     savedTotal <= 0
       ? isPt
-        ? 'nada guardado'
-        : 'nothing saved'
+        ? 'Sem reserva no mês'
+        : 'Nothing saved'
       : savedPercentNum >= 20
         ? t('perf.saved_great')
         : savedPercentNum >= 10
@@ -327,7 +331,7 @@ export default function PerformanceScreen() {
       {isDesktop ? (
         <View style={[styles.desktopTopBar, { borderBottomColor: colors.border }]}>
           <Text style={[styles.desktopPageTitle, { color: colors.textPrimary }]}>
-            {t('tabs.totals').toLowerCase()}
+            {t('tabs.totals')}
           </Text>
 
           <View style={styles.monthSelector}>
@@ -410,13 +414,13 @@ export default function PerformanceScreen() {
         >
           <View style={[styles.centerCol, isDesktop && { maxWidth: 640 }]}>
             <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>
-              {isPt ? 'cálculos do mês' : t('perf.calculations_title').toLowerCase()}
+              {t('perf.calculations_title')}
             </Text>
 
             {/* 2x2 Grid of Calculation Cards */}
             <View style={styles.calcGrid}>
               <BentoMetricCard
-                label={isPt ? 'performance' : t('perf.performance').toLowerCase()}
+                label={t('perf.performance')}
                 value={performance}
                 isNegative={performance < 0}
                 subvalue={perfSubtitle}
@@ -438,7 +442,7 @@ export default function PerformanceScreen() {
               />
 
               <BentoMetricCard
-                label={isPt ? 'economizado' : t('perf.saved').toLowerCase()}
+                label={t('perf.saved')}
                 value={savedPercentFormatted}
                 subvalue={savedSubtitle}
                 math={
@@ -457,7 +461,7 @@ export default function PerformanceScreen() {
               />
 
               <BentoMetricCard
-                label={isPt ? 'custo de vida' : t('perf.cost_of_living').toLowerCase()}
+                label={t('perf.cost_of_living')}
                 value={costOfLiving}
                 subvalue={costSubtitle}
                 math={
@@ -474,7 +478,7 @@ export default function PerformanceScreen() {
               />
 
               <BentoMetricCard
-                label={isPt ? 'diário médio' : t('perf.avg_daily').toLowerCase()}
+                label={t('perf.avg_daily')}
                 value={avgDaily}
                 onPress={() => router.push('/diario-medio')}
                 math={
@@ -498,7 +502,7 @@ export default function PerformanceScreen() {
 
             {/* Monthly Movements Card */}
             <Text style={[styles.sectionHeader, { color: colors.textSecondary, marginTop: 22 }]}>
-              {isPt ? 'movimentações do mês' : t('perf.movements').toLowerCase()}
+              {t('perf.movements')}
             </Text>
             <View
               style={[
@@ -507,31 +511,31 @@ export default function PerformanceScreen() {
               ]}
             >
               <MovementItem
-                label={isPt ? 'entradas' : t('filter.income').toLowerCase()}
+                label={t('filter.income')}
                 value={income}
                 iconName="entradas"
                 onPress={() => openMovement('income')}
               />
               <MovementItem
-                label={isPt ? 'saídas' : t('filter.expense').toLowerCase()}
+                label={t('filter.expense')}
                 value={expense}
                 iconName="saidas"
                 onPress={() => openMovement('expense')}
               />
               <MovementItem
-                label={isPt ? 'diários' : t('filter.daily').toLowerCase()}
+                label={t('filter.daily')}
                 value={daily}
                 iconName="diario"
                 onPress={() => openMovement('daily')}
               />
               <MovementItem
-                label={isPt ? 'economias' : t('filter.savings').toLowerCase()}
+                label={t('filter.savings')}
                 value={savings}
                 iconName="economia"
                 onPress={() => openMovement('savings')}
               />
               <MovementItem
-                label={isPt ? 'gastos com cartão' : t('type.credit').toLowerCase()}
+                label={t('type.credit')}
                 value={credit}
                 iconName="cartao"
                 onPress={() => openMovement('credit')}
@@ -539,25 +543,25 @@ export default function PerformanceScreen() {
 
               <Pressable
                 onPress={() => openMovement('all')}
-                style={({ hovered }: any) => [
+                style={({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
                   styles.viewAllButton,
                   { backgroundColor: hovered ? colors.surface : 'transparent' },
                 ]}
               >
                 <MoreHorizontal size={18} color={colors.textPrimary} />
                 <Text style={[styles.viewAllText, { color: colors.textPrimary }]}>
-                  {isPt ? 'ver todas' : t('perf.view_all').toLowerCase()}
+                  {t('perf.view_all')}
                 </Text>
               </Pressable>
             </View>
 
-            {/* Monthly Daily Forecast Card (`previsão de diários do mês`) */}
+            {/* Monthly Daily Target Card */}
             <Text style={[styles.sectionHeader, { color: colors.textSecondary, marginTop: 22 }]}>
-              {isPt ? 'previsão de diários do mês' : 'monthly daily forecast'}
+              {isPt ? 'Meta diária projetada' : 'Projected daily target'}
             </Text>
             <Pressable
               onPress={() => router.push('/daily-calculation')}
-              style={({ hovered }: any) => [
+              style={({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
                 styles.forecastRowCard,
                 {
                   backgroundColor: hovered ? colors.surface : colors.cardBg,
@@ -569,8 +573,8 @@ export default function PerformanceScreen() {
                 <AppIcon name="previsao_diario" size={18} color={colors.pink} />
                 <Text style={[styles.movementLabel, { color: colors.textPrimary }]}>
                   {isPt
-                    ? `previsão de diário x ${remainingDailyCount}`
-                    : `daily forecast x ${remainingDailyCount}`}
+                    ? `Meta diária x ${remainingDailyCount}`
+                    : `Daily target x ${remainingDailyCount}`}
                 </Text>
               </View>
               <Text style={[styles.movementValue, { color: colors.textPrimary }]}>

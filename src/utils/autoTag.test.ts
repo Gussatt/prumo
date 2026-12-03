@@ -51,4 +51,19 @@ describe('findMatchingTagId', () => {
     ];
     expect(findMatchingTagId('bus ticket', keywords)).toBeNull();
   });
+
+  it('normalizes diacritics and prioritizes longer keywords over shorter substrings', () => {
+    const keywords: KeywordEntry[] = [
+      { tagId: 't-short', keyword: 'mercado' },
+      { tagId: 't-long', keyword: 'supermercado' },
+      { tagId: 't-cafe', keyword: 'café' },
+    ];
+    expect(findMatchingTagId('Compra no Supermercado Central', keywords)).toBe('t-long');
+    expect(findMatchingTagId('Cafe da manha', keywords)).toBe('t-cafe');
+    expect(findMatchingTagId('Pão de Açúcar', [{ tagId: 't-pao', keyword: 'pao de acucar' }])).toBe('t-pao');
+  });
+
+  it('handles nullish description safely', () => {
+    expect(findMatchingTagId(undefined as unknown as string, [{ tagId: 't1', keyword: 'uber' }])).toBeNull();
+  });
 });

@@ -8,8 +8,8 @@ import {
   ScrollView,
   useWindowDimensions,
 } from 'react-native';
-import { useSQL, db, nowIso } from '../../src/db/db';
-import type { Tag, Transaction } from '../../src/db/db';
+import { useSQL, useConfigValue, db, nowIso } from '../../src/db/db';
+import type { BudgetCategory, CreditCard, Tag, Transaction } from '../../src/db/db';
 import {
   Search,
   ChevronLeft,
@@ -33,6 +33,9 @@ import { ResponsiveModal } from '../../src/components/ui/ResponsiveModal';
 import { appAlert } from '../../src/components/ui/AppAlertHost';
 import { formatCurrency, formatMonthShort } from '../../src/utils/format';
 import { expandRecurringTransactions } from '../../src/utils/recurrence';
+import { calculateDailyBudget } from '../../src/utils/budgetCalc';
+import { computeFutureBalances } from '../../src/utils/ledgerEngine';
+import { useFilteredTransactions } from '../../src/hooks/useFilteredTransactions';
 import { toDateKey } from '../../src/utils/dateKey';
 import { FadeSlideIn } from '../../src/components/ui/Motion';
 import { getDirectionOffset } from '../../src/utils/motionConfig';
@@ -58,6 +61,25 @@ export default function TagsScreen() {
   const transactions = useSQL<Transaction>(
     'SELECT * FROM transactions WHERE deleted_at IS NULL',
   );
+  const creditCards = useSQL<CreditCard>(
+    'SELECT * FROM credit_cards WHERE deleted_at IS NULL',
+  );
+  const budgets = useSQL<BudgetCategory>(
+    'SELECT * FROM budget_categories WHERE deleted_at IS NULL',
+  );
+  const divisorStr = useConfigValue('daily_divisor', '30');
+  const dailyDivisor = Math.max(1, Number(divisorStr) || 30);
+  const saldosTransactions = useFilteredTransactions(transactions, 'calcSaldos');
+
+  const futureBalances = useMemo(() => {
+    const { daily } = calculateDailyBudget(budgets, dailyDivisor);
+    return computeFutureBalances({
+      transactions: saldosTransactions,
+      creditCards,
+      dailyAllowance: daily,
+      count: 9,
+    });
+  }, [budgets, dailyDivisor, saldosTransactions, creditCards]);
 
   const start = useMemo(() => startOfMonth(currentDate), [currentDate]);
   const end = useMemo(() => endOfMonth(currentDate), [currentDate]);
@@ -125,7 +147,7 @@ export default function TagsScreen() {
       {isDesktop ? (
         <View style={[styles.desktopTopBar, { borderBottomColor: colors.border }]}>
           <Text style={[styles.desktopPageTitle, { color: colors.textPrimary }]}>
-            {t('tags.title').toLowerCase()}
+            {t('tags.title')}
           </Text>
 
           <View style={styles.monthSelector}>
@@ -191,9 +213,7 @@ export default function TagsScreen() {
           </View>
 
           <Pressable onPress={() => router.push('/horizonte')} style={{ padding: 4 }} hitSlop={8}>
-            <HorizonteGridButton
-              balances={[-600, 2500, 1500, -100, 2500, 500, 2500, 1500, 500]}
-            />
+            <HorizonteGridButton balances={futureBalances} />
           </Pressable>
         </View>
       )}
@@ -221,7 +241,7 @@ export default function TagsScreen() {
               <Search size={17} color={colors.textSecondary} style={styles.searchIcon} />
               <TextInput
                 style={[styles.searchInput, { color: colors.textPrimary }]}
-                placeholder={isPt ? 'filtrar tags' : t('tags.search').toLowerCase()}
+                placeholder={t('tags.search')}
                 placeholderTextColor={colors.textMuted}
                 value={searchQuery}
                 onChangeText={setSearchQuery}
@@ -261,7 +281,7 @@ export default function TagsScreen() {
                   { backgroundColor: colors.surface, borderColor: colors.border },
                 ]}
               >
-                <TagIcon size={22} color={colors.brand} />
+                <TagIcon size={22} color={colors.brandText} />
               </View>
               <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
                 {t('tags.empty_title')}
@@ -279,8 +299,10 @@ export default function TagsScreen() {
                   { backgroundColor: colors.brand, marginTop: 6, opacity: pressed ? 0.85 : 1 },
                 ]}
               >
-                <Plus size={16} color="#FFFFFF" />
-                <Text style={styles.createPillText}>{t('tags.create')}</Text>
+                <Plus size={16} color={colors.brandOn} />
+                <Text style={[styles.createPillText, { color: colors.brandOn }]}>
+                  {t('tags.create')}
+                </Text>
               </Pressable>
             </View>
           ) : filteredTags.length === 0 ? (
@@ -529,7 +551,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderRadius: 999,
   },
-  createPillText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
+  createPillText: { fontWeight: '700', fontSize: 14 },
   emptyText: { textAlign: 'center', paddingVertical: 32, fontSize: 14 },
   menuSheet: { padding: 16, gap: 4 },
   menuSheetTitle: { fontSize: 15, fontWeight: '700', paddingHorizontal: 8, paddingBottom: 6 },

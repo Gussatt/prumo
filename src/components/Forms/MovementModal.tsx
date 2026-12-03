@@ -11,8 +11,6 @@ import {
   Calendar,
   Check,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   CreditCard as CardIcon,
   Layers,
   Minus,
@@ -22,25 +20,17 @@ import {
   Trash2,
   X,
 } from 'lucide-react-native';
-import {
-  addMonths,
-  eachDayOfInterval,
-  endOfMonth,
-  format,
-  isSameDay,
-  isToday,
-  startOfMonth,
-  subMonths,
-} from 'date-fns';
+import { format } from 'date-fns';
 import * as Crypto from 'expo-crypto';
 import { db, nowIso, useSQL, type CreditCard, type Tag, type Transaction } from '../../db/db';
-import { useAppTheme } from '../../styles/theme';
+import { useAppTheme, type AppColors } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
 import { ResponsiveModal } from '../ui/ResponsiveModal';
 import { appAlert } from '../ui/AppAlertHost';
 import { AppIcon, type AppIconName } from '../AppIcon';
 import { TagTrapezoid } from '../Ledger/TagTrapezoid';
-import { formatAmountDigits, formatCurrency, getDateLocale } from '../../utils/format';
+import { CalendarPicker } from './CalendarPicker';
+import { formatAmountDigits, formatCurrency } from '../../utils/format';
 import { parseDateKey, toLocalNoonDate } from '../../utils/dateKey';
 import {
   calculateInstallmentPreview,
@@ -49,7 +39,7 @@ import {
 import { useTransaction } from '../../hooks/useTransaction';
 
 type MovementType = Transaction['type'];
-type RepeatKind = 'none' | 'installment' | 'monthly' | 'weekly' | 'daily';
+type RepeatKind = 'none' | 'installment' | 'monthly' | 'weekly' | 'daily' | 'yearly';
 
 interface MovementModalProps {
   visible: boolean;
@@ -61,49 +51,72 @@ interface MovementModalProps {
 
 const TYPE_META: Record<
   MovementType,
-  { pt: string; en: string; ctaPt: string; ctaEn: string; icon: AppIconName; color: string }
+  { pt: string; en: string; ctaPt: string; ctaEn: string; icon: AppIconName }
 > = {
   income: {
-    pt: 'entrada',
-    en: 'income',
-    ctaPt: 'adicionar entrada',
-    ctaEn: 'add income',
+    pt: 'Entrada',
+    en: 'Income',
+    ctaPt: 'Adicionar entrada',
+    ctaEn: 'Add income',
     icon: 'entradas',
-    color: '#529952',
   },
   expense: {
-    pt: 'saída',
-    en: 'expense',
-    ctaPt: 'adicionar saída',
-    ctaEn: 'add expense',
+    pt: 'Saída',
+    en: 'Expense',
+    ctaPt: 'Adicionar saída',
+    ctaEn: 'Add expense',
     icon: 'saidas',
-    color: '#E62D2D',
   },
   daily: {
-    pt: 'diário',
-    en: 'daily',
-    ctaPt: 'adicionar diário',
-    ctaEn: 'add daily',
+    pt: 'Diário',
+    en: 'Daily',
+    ctaPt: 'Adicionar diário',
+    ctaEn: 'Add daily',
     icon: 'diario',
-    color: '#EC4899',
   },
   savings: {
-    pt: 'economia',
-    en: 'savings',
-    ctaPt: 'adicionar economia',
-    ctaEn: 'add savings',
+    pt: 'Economia',
+    en: 'Savings',
+    ctaPt: 'Adicionar economia',
+    ctaEn: 'Add savings',
     icon: 'economia',
-    color: '#84CC16',
   },
   credit: {
-    pt: 'gasto com cartão',
-    en: 'credit card',
-    ctaPt: 'adicionar cartão',
-    ctaEn: 'add card expense',
+    pt: 'Gasto com cartão',
+    en: 'Credit card',
+    ctaPt: 'Adicionar cartão',
+    ctaEn: 'Add card expense',
     icon: 'cartao',
-    color: '#7C3AED',
   },
 };
+
+function getTypeColor(type: MovementType, colors: AppColors): string {
+  switch (type) {
+    case 'income':
+      return colors.green;
+    case 'expense':
+      return colors.red;
+    case 'daily':
+      return colors.pink;
+    case 'savings':
+      return colors.lightGreen;
+    case 'credit':
+      return colors.purple;
+  }
+}
+
+function getContrastOnHex(hex: string): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return '#FFFFFF';
+  const toLinear = (c: number) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  const r = toLinear(parseInt(clean.slice(0, 2), 16) / 255);
+  const g = toLinear(parseInt(clean.slice(2, 4), 16) / 255);
+  const b = toLinear(parseInt(clean.slice(4, 6), 16) / 255);
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const whiteContrast = 1.05 / (lum + 0.05);
+  const darkContrast = (lum + 0.05) / 0.05;
+  return whiteContrast >= darkContrast ? '#FFFFFF' : '#111111';
+}
 
 export const MovementModal: React.FC<MovementModalProps> = ({
   visible,
@@ -133,7 +146,6 @@ export const MovementModal: React.FC<MovementModalProps> = ({
   const [pickerDate, setPickerDate] = useState<Date>(() =>
     initialDateKey ? parseDateKey(initialDateKey) : toLocalNoonDate(new Date()),
   );
-  const [calendarMonth, setCalendarMonth] = useState<Date>(() => new Date());
   const [tagId, setTagId] = useState('');
   const [cardId, setCardId] = useState('');
 
@@ -161,13 +173,18 @@ export const MovementModal: React.FC<MovementModalProps> = ({
       setDescription(initialData.description || '');
       const d = initialData.date ? toLocalNoonDate(initialData.date) : toLocalNoonDate(new Date());
       setPickerDate(d);
-      setCalendarMonth(d);
       setTagId(initialData.tagId || '');
       setCardId(initialData.cardId || '');
       if (initialData.isRecurring) {
         const freq = initialData.recurringFrequency;
         setRepeatKind(
-          freq === 'weekly' ? 'weekly' : freq === 'daily' ? 'daily' : 'monthly',
+          freq === 'yearly'
+            ? 'yearly'
+            : freq === 'weekly'
+              ? 'weekly'
+              : freq === 'daily'
+                ? 'daily'
+                : 'monthly',
         );
         setRepeatIndefinite(initialData.recurringIndefinite !== false);
         setRepeatCount(initialData.recurringCount || 2);
@@ -180,7 +197,6 @@ export const MovementModal: React.FC<MovementModalProps> = ({
       setDescription('');
       const d = initialDateKey ? parseDateKey(initialDateKey) : toLocalNoonDate(new Date());
       setPickerDate(d);
-      setCalendarMonth(d);
       setTagId('');
       setCardId('');
       setRepeatKind('none');
@@ -205,17 +221,6 @@ export const MovementModal: React.FC<MovementModalProps> = ({
     return tags.filter((tg) => tg.name.toLowerCase().includes(q));
   }, [tags, tagSearch]);
 
-  const daysInMonth = useMemo(() => {
-    const start = startOfMonth(calendarMonth);
-    const end = endOfMonth(calendarMonth);
-    return eachDayOfInterval({ start, end });
-  }, [calendarMonth]);
-
-  const paddingDays = useMemo(
-    () => Array(startOfMonth(calendarMonth).getDay()).fill(null),
-    [calendarMonth],
-  );
-
   const handleAmountChange = (raw: string) => {
     const digits = raw.replace(/\D/g, '');
     setAmount(parseInt(digits || '0', 10) / 100);
@@ -224,15 +229,19 @@ export const MovementModal: React.FC<MovementModalProps> = ({
   const handleQuickAddCard = async () => {
     const clean = newCardName.trim();
     if (!clean) return;
-    const newId = Crypto.randomUUID();
-    const now = nowIso();
-    await db.exec(
-      'INSERT INTO credit_cards (id, name, color, updated_at, deleted_at) VALUES (?, ?, ?, ?, NULL)',
-      [newId, clean, '#7C3AED', now],
-    );
-    setCardId(newId);
-    setNewCardName('');
-    setOpenSection(null);
+    try {
+      const newId = Crypto.randomUUID();
+      const now = nowIso();
+      await db.exec(
+        'INSERT INTO credit_cards (id, name, color, updated_at, deleted_at) VALUES (?, ?, ?, ?, NULL)',
+        [newId, clean, colors.purple, now],
+      );
+      setCardId(newId);
+      setNewCardName('');
+      setOpenSection(null);
+    } catch (err) {
+      appAlert(t('common.error'), err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleSubmit = async () => {
@@ -243,24 +252,31 @@ export const MovementModal: React.FC<MovementModalProps> = ({
 
     const isInstallment = !editId && repeatKind === 'installment';
     const isRecurring =
-      repeatKind === 'monthly' || repeatKind === 'weekly' || repeatKind === 'daily';
+      repeatKind === 'monthly' ||
+      repeatKind === 'weekly' ||
+      repeatKind === 'daily' ||
+      repeatKind === 'yearly';
 
-    await saveTransaction(
-      {
-        amount,
-        type,
-        description: description.trim(),
-        date: pickerDate.toISOString(),
-        tagId: tagId || '',
-        cardId: type === 'credit' ? cardId || null : null,
-        isRecurring,
-        recurringFrequency: isRecurring ? repeatKind : undefined,
-        recurringIndefinite: isRecurring ? repeatIndefinite : true,
-        recurringCount: isRecurring && !repeatIndefinite ? repeatCount : undefined,
-      },
-      isInstallment ? { count: installmentCount, mode: installmentMode } : undefined,
-    );
-    onClose();
+    try {
+      await saveTransaction(
+        {
+          amount,
+          type,
+          description: description.trim(),
+          date: pickerDate.toISOString(),
+          tagId: tagId || '',
+          cardId: type === 'credit' ? cardId || null : null,
+          isRecurring,
+          recurringFrequency: isRecurring ? repeatKind : undefined,
+          recurringIndefinite: isRecurring ? repeatIndefinite : true,
+          recurringCount: isRecurring && !repeatIndefinite ? repeatCount : undefined,
+        },
+        isInstallment ? { count: installmentCount, mode: installmentMode } : undefined,
+      );
+      onClose();
+    } catch (err) {
+      appAlert(t('common.error'), err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleDelete = () => {
@@ -271,16 +287,24 @@ export const MovementModal: React.FC<MovementModalProps> = ({
         {
           text: t('installment.delete_single'),
           onPress: async () => {
-            await deleteTransaction('single');
-            onClose();
+            try {
+              await deleteTransaction('single');
+              onClose();
+            } catch (err) {
+              appAlert(t('common.error'), err instanceof Error ? err.message : String(err));
+            }
           },
         },
         {
           text: t('installment.delete_all'),
           style: 'destructive',
           onPress: async () => {
-            await deleteTransaction('all');
-            onClose();
+            try {
+              await deleteTransaction('all');
+              onClose();
+            } catch (err) {
+              appAlert(t('common.error'), err instanceof Error ? err.message : String(err));
+            }
           },
         },
       ]);
@@ -293,14 +317,19 @@ export const MovementModal: React.FC<MovementModalProps> = ({
         text: t('common.delete'),
         style: 'destructive',
         onPress: async () => {
-          await deleteTransaction('single');
-          onClose();
+          try {
+            await deleteTransaction('single');
+            onClose();
+          } catch (err) {
+            appAlert(t('common.error'), err instanceof Error ? err.message : String(err));
+          }
         },
       },
     ]);
   };
 
   const meta = TYPE_META[type];
+  const typeColor = getTypeColor(type, colors);
   const toggleSection = (sec: typeof openSection) =>
     setOpenSection((prev) => (prev === sec ? null : sec));
 
@@ -316,8 +345,10 @@ export const MovementModal: React.FC<MovementModalProps> = ({
         return isPt ? 'semanalmente' : 'weekly';
       case 'daily':
         return isPt ? 'diariamente' : 'daily';
+      case 'yearly':
+        return isPt ? 'anualmente' : 'yearly';
       default:
-        return isPt ? 'não repete' : 'does not repeat';
+        return isPt ? 'Não repete' : 'Does not repeat';
     }
   })();
 
@@ -325,7 +356,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
     <ResponsiveModal visible={visible} onClose={onClose} maxWidth={416} sheetStyle={{ borderRadius: 16 }}>
       <View style={[styles.header, { borderBottomColor: colors.border }]}>
         <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>
-          {editId ? (isPt ? 'editar' : 'edit') : isPt ? 'adicionar' : 'add'}
+          {editId ? (isPt ? 'Editar' : 'Edit') : isPt ? 'Adicionar' : 'Add'}
         </Text>
         <View style={styles.headerRight}>
           {editId && (
@@ -405,7 +436,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
           value={description}
           onChangeText={setDescription}
           maxLength={80}
-          placeholder={isPt ? 'descrição (opcional)' : 'description (optional)'}
+          placeholder={isPt ? 'Descrição (opcional)' : 'Description (optional)'}
           placeholderTextColor={colors.textMuted}
           style={[
             styles.descInput,
@@ -483,9 +514,9 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                   {newCardName.trim().length > 0 && (
                     <Pressable
                       onPress={handleQuickAddCard}
-                      style={[styles.quickCardBtn, { backgroundColor: colors.purple }]}
+                      style={[styles.quickCardBtn, { backgroundColor: colors.brand }]}
                     >
-                      <Plus size={14} color="#FFFFFF" />
+                      <Plus size={14} color={colors.brandOn} />
                     </Pressable>
                   )}
                 </View>
@@ -509,67 +540,13 @@ export const MovementModal: React.FC<MovementModalProps> = ({
         </Pressable>
 
         {openSection === 'date' && (
-          <View style={[styles.dropdownCard, { borderColor: colors.border, backgroundColor: colors.cardBg }]}>
-            <View style={styles.calNav}>
-              <Pressable onPress={() => setCalendarMonth((m) => subMonths(m, 1))} hitSlop={8}>
-                <ChevronLeft size={18} color={colors.textPrimary} />
-              </Pressable>
-              <Text style={[styles.calMonthLabel, { color: colors.textPrimary }]}>
-                {format(calendarMonth, 'MMMM/yyyy', { locale: getDateLocale(language) }).toLowerCase()}
-              </Text>
-              <Pressable onPress={() => setCalendarMonth((m) => addMonths(m, 1))} hitSlop={8}>
-                <ChevronRight size={18} color={colors.textPrimary} />
-              </Pressable>
-            </View>
-            <View style={styles.calWeekRow}>
-              {(isPt ? ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'] : ['S', 'M', 'T', 'W', 'T', 'F', 'S']).map(
-                (w, idx) => (
-                  <Text key={idx} style={[styles.calWeekText, { color: colors.textMuted }]}>
-                    {w}
-                  </Text>
-                ),
-              )}
-            </View>
-            <View style={styles.calGrid}>
-              {paddingDays.map((_, idx) => (
-                <View key={`pad-${idx}`} style={styles.calDayCell} />
-              ))}
-              {daysInMonth.map((d) => {
-                const selected = isSameDay(d, pickerDate);
-                const todayCell = isToday(d);
-                return (
-                  <Pressable
-                    key={d.toISOString()}
-                    onPress={() => {
-                      setPickerDate(toLocalNoonDate(d));
-                      setOpenSection(null);
-                    }}
-                    style={[
-                      styles.calDayCell,
-                      selected && { backgroundColor: colors.textPrimary, borderRadius: 16 },
-                      !selected && todayCell && { backgroundColor: colors.brand, borderRadius: 16 },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.calDayText,
-                        {
-                          color: selected
-                            ? colors.bg
-                            : todayCell
-                              ? '#FFFFFF'
-                              : colors.textPrimary,
-                          fontWeight: selected || todayCell ? '700' : '500',
-                        },
-                      ]}
-                    >
-                      {d.getDate()}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
+          <CalendarPicker
+            selectedDate={pickerDate}
+            onSelectDate={(d) => {
+              setPickerDate(toLocalNoonDate(d));
+              setOpenSection(null);
+            }}
+          />
         )}
 
         {/* Repeat / Installment Selector */}
@@ -627,6 +604,13 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                   en: 'daily',
                   subPt: 'repete o mesmo valor diariamente',
                   subEn: 'repeats daily',
+                },
+                {
+                  k: 'yearly',
+                  pt: 'anualmente',
+                  en: 'yearly',
+                  subPt: 'repete o mesmo valor anualmente',
+                  subEn: 'repeats yearly',
                 },
               ] as { k: RepeatKind; pt: string; en: string; subPt: string; subEn: string }[]
             ).map((opt) => (
@@ -704,7 +688,10 @@ export const MovementModal: React.FC<MovementModalProps> = ({
         )}
 
         {/* Sub-control for Recurrence (`até quando`) */}
-        {(repeatKind === 'monthly' || repeatKind === 'weekly' || repeatKind === 'daily') && (
+        {(repeatKind === 'monthly' ||
+          repeatKind === 'weekly' ||
+          repeatKind === 'daily' ||
+          repeatKind === 'yearly') && (
           <View style={[styles.subBox, { borderColor: colors.border, backgroundColor: colors.surface }]}>
             <View style={styles.modePillsRow}>
               <Pressable
@@ -715,7 +702,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                 ]}
               >
                 <Text style={[styles.modePillText, { color: colors.textPrimary }]}>
-                  {isPt ? 'a perder de vista' : 'indefinite'}
+                  {isPt ? 'Sem data final' : 'Ongoing'}
                 </Text>
               </Pressable>
               <Pressable
@@ -765,7 +752,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
               <TagIcon size={16} color={colors.textSecondary} />
             )}
             <Text style={[styles.fieldText, { color: colors.textPrimary }]}>
-              {selectedTag ? selectedTag.name : 'tags'}
+              {selectedTag ? selectedTag.name : 'Tags'}
             </Text>
           </View>
           <ChevronDown size={16} color={colors.textSecondary} />
@@ -820,10 +807,10 @@ export const MovementModal: React.FC<MovementModalProps> = ({
           onPress={handleSubmit}
           style={({ pressed }) => [
             styles.submitBtn,
-            { backgroundColor: meta.color, opacity: pressed ? 0.85 : 1 },
+            { backgroundColor: typeColor, opacity: pressed ? 0.85 : 1 },
           ]}
         >
-          <Text style={styles.submitBtnText}>
+          <Text style={[styles.submitBtnText, { color: getContrastOnHex(typeColor) }]}>
             {editId
               ? isPt
                 ? 'salvar alterações'
@@ -926,24 +913,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  calNav: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 6,
-    paddingVertical: 4,
-  },
-  calMonthLabel: { fontSize: 14, fontWeight: '700' },
-  calWeekRow: { flexDirection: 'row', marginTop: 4 },
-  calWeekText: { width: '14.28%', textAlign: 'center', fontSize: 11, fontWeight: '700' },
-  calGrid: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 4 },
-  calDayCell: {
-    width: '14.28%',
-    height: 32,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  calDayText: { fontSize: 13 },
   subBox: {
     borderWidth: 1,
     borderRadius: 12,
@@ -988,5 +957,5 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  submitBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
+  submitBtnText: { fontSize: 15, fontWeight: '700' },
 });

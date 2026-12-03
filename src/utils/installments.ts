@@ -1,6 +1,6 @@
 import { addMonths } from 'date-fns';
 import type { Transaction } from '../db/db';
-import { toLocalNoonDate } from './dateKey';
+import { toLocalNoonDate, toLocalNoonIso } from './dateKey';
 
 export type InstallmentAmountMode = 'total' | 'per_installment';
 
@@ -34,18 +34,18 @@ export function calculateInstallmentPreview(
   mode: InstallmentAmountMode
 ): InstallmentPreview {
   const safeCount = Number.isFinite(count)
-    ? Math.min(360, Math.max(2, Math.floor(count)))
+    ? Math.min(360, Math.max(1, Math.floor(count)))
     : 2;
   const numAmount = Number(amount);
   const safeAmount = Number.isFinite(numAmount) ? Math.max(0, numAmount) : 0;
 
   if (mode === 'per_installment') {
-    const per = Number(safeAmount.toFixed(2));
-    const total = Number((per * safeCount).toFixed(2));
+    const perCents = Math.round(safeAmount * 100);
+    const totalCents = perCents * safeCount;
     return {
-      perInstallment: per,
-      firstInstallment: per,
-      totalAmount: total,
+      perInstallment: perCents / 100,
+      firstInstallment: perCents / 100,
+      totalAmount: totalCents / 100,
       count: safeCount,
     };
   }
@@ -69,6 +69,9 @@ export function calculateInstallmentPreview(
 export function generateInstallmentTransactions(input: InstallmentPlanInput): Transaction[] {
   const preview = calculateInstallmentPreview(input.amount, input.count, input.mode);
   const start = toLocalNoonDate(input.startDate);
+  if (Number.isNaN(start.getTime())) {
+    return [];
+  }
   const baseDesc = (input.description || '').trim();
   const result: Transaction[] = [];
 
@@ -83,7 +86,7 @@ export function generateInstallmentTransactions(input: InstallmentPlanInput): Tr
       id: input.idGenerator(installmentIndex),
       amount,
       type: input.type,
-      date: occDate.toISOString(),
+      date: toLocalNoonIso(occDate),
       description,
       tagId: input.tagId || '',
       isRecurring: false,

@@ -9,55 +9,122 @@ import {
   StyleSheet,
   useWindowDimensions,
   Platform,
+  type PressableStateCallbackType,
+  type ViewStyle,
 } from 'react-native';
-import Svg, { Path, Rect } from 'react-native-svg';
+import Svg, { Rect } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { addDays, endOfDay, startOfDay } from 'date-fns';
 import { useAppTheme } from '../../src/styles/theme';
 import { useLanguage } from '../../src/context/LanguageContext';
 import { TransactionTypeModal } from '../../src/components/Forms/TransactionTypeModal';
 import { MovementModal } from '../../src/components/Forms/MovementModal';
+import { ResponsiveModal } from '../../src/components/ui/ResponsiveModal';
+import { ThemeSchemePicker } from '../../src/components/ui/ThemeSchemePicker';
 import { AppIcon } from '../../src/components/AppIcon';
 import { HorizonteGridButton } from '../../src/components/Ledger/HorizonteGridButton';
 import { TodayCalendarIcon } from '../../src/components/Ledger/TodayCalendarIcon';
 import { AnimatedChevron } from '../../src/components/ui/Motion';
 import { MOTION } from '../../src/utils/motionConfig';
 import { emitJumpToToday } from '../../src/utils/jumpTodayBus';
-import { useSQL, useConfigValue, type BudgetCategory, type Transaction } from '../../src/db/db';
+import {
+  useSQL,
+  useConfigValue,
+  type BudgetCategory,
+  type CreditCard,
+  type Transaction,
+} from '../../src/db/db';
 import { useFilteredTransactions } from '../../src/hooks/useFilteredTransactions';
 import { calculateDailyBudget } from '../../src/utils/budgetCalc';
-import {
-  calculateOpeningBalance,
-  expandRecurringTransactions,
-  transactionDelta,
-} from '../../src/utils/recurrence';
-import { getDateKey, toDateKey } from '../../src/utils/dateKey';
+import { computeFutureBalances } from '../../src/utils/ledgerEngine';
 import {
   Plus,
   Menu as MenuIcon,
   ChevronLeft,
+  Palette,
 } from 'lucide-react-native';
 
 const DESKTOP_BREAKPOINT = 900;
-const BRAND_ORANGE = '#FF5917';
+const SIDEBAR_EXPANDED_W = 180;
+const SIDEBAR_COLLAPSED_W = 60;
 const SIDEBAR_STORAGE_KEY = 'sheeting-sidebar-collapsed';
 
-function PrumoWalletLogo() {
+type WebPressableState = PressableStateCallbackType & { hovered?: boolean };
+type WebSidebarStyle = ViewStyle & { transition?: string; willChange?: string };
+
+/**
+ * Desktop-only sidebar item for Horizonte 3-band preview.
+ * Isolates SQL subscriptions so mobile and TabLayout do not re-render on DB writes.
+ */
+function SidebarHorizonteItem({ sidebarCollapsed }: { sidebarCollapsed: boolean }) {
+  const { colors } = useAppTheme();
+  const { t } = useLanguage();
+  const router = useRouter();
+
+  const allTransactions = useSQL<Transaction>('SELECT * FROM transactions WHERE deleted_at IS NULL');
+  const filteredTxs = useFilteredTransactions(allTransactions, 'calcSaldos');
+  const categories = useSQL<BudgetCategory>('SELECT * FROM budget_categories WHERE deleted_at IS NULL');
+  const creditCards = useSQL<CreditCard>('SELECT * FROM credit_cards WHERE deleted_at IS NULL');
+  const divisorStr = useConfigValue('daily_divisor', '30');
+
+  const nextThreeBalances = useMemo(() => {
+    const { daily } = calculateDailyBudget(categories, Math.max(1, Number(divisorStr) || 30));
+    return computeFutureBalances({
+      transactions: filteredTxs,
+      creditCards,
+      dailyAllowance: daily,
+      count: 3,
+    });
+  }, [filteredTxs, categories, creditCards, divisorStr]);
+
   return (
-    <Svg width={24} height={24} viewBox="0 0 24 24" fill="none">
-      <Rect x={2} y={5} width={20} height={15} rx={4} fill={BRAND_ORANGE} />
-      <Path
-        d="M2 9.5C6.5 7.5 10.5 11.5 15 9.5C17.8 8.3 20 8.5 22 9.5V7C22 5.89543 21.1046 5 20 5H4C2.89543 5 2 5.89543 2 7V9.5Z"
-        fill="#FFFFFF"
-        fillOpacity={0.28}
+    <Pressable
+      onPress={() => router.push('/horizonte')}
+      style={({ pressed, hovered }: WebPressableState) => [
+        styles.sidebarItem,
+        sidebarCollapsed && styles.sidebarItemCollapsed,
+        {
+          backgroundColor: hovered ? colors.surface : 'transparent',
+          opacity: pressed ? 0.78 : 1,
+        },
+      ]}
+    >
+      <View style={styles.sidebarIconSlot}>
+        <HorizonteGridButton variant="bands" balances={nextThreeBalances} />
+      </View>
+      {!sidebarCollapsed && (
+        <Text numberOfLines={1} style={[styles.sidebarLabel, { color: colors.textPrimary }]}>
+          {t('horizonte.title')}
+        </Text>
+      )}
+    </Pressable>
+  );
+}
+
+function PrumoLogo({ accent = '#F59E0B', bubble = '#FBBF24' }: { accent?: string; bubble?: string }) {
+  return (
+    <Svg width={28} height={28} viewBox="0 0 32 32" fill="none">
+      <Rect width={32} height={32} rx={8} fill="#221C18" />
+      <Rect
+        x={4}
+        y={10.5}
+        width={24}
+        height={11}
+        rx={5.5}
+        fill="#3A2F26"
+        stroke={accent}
+        strokeWidth={1.5}
       />
-      <Rect x={15.5} y={11} width={4.5} height={3.5} rx={1.75} fill="#FFFFFF" />
+      <Rect x={9.5} y={12.2} width={13} height={1.1} rx={0.55} fill="#FEF3C7" fillOpacity={0.28} />
+      <Rect x={10.2} y={13.2} width={1} height={5.6} rx={0.5} fill="#FDE68A" fillOpacity={0.88} />
+      <Rect x={20.8} y={13.2} width={1} height={5.6} rx={0.5} fill="#FDE68A" fillOpacity={0.88} />
+      <Rect x={11.9} y={12.6} width={8.2} height={6.8} rx={3.4} fill={bubble} />
+      <Rect x={13.2} y={13.8} width={3.5} height={1.8} rx={0.9} fill="#FFFBEB" fillOpacity={0.94} />
     </Svg>
   );
 }
 
 export default function TabLayout() {
-  const { colors, isDark } = useAppTheme();
+  const { colors } = useAppTheme();
   const { language, t } = useLanguage();
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -65,6 +132,7 @@ export default function TabLayout() {
   const { width } = useWindowDimensions();
 
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isPaletteOpen, setIsPaletteOpen] = useState(false);
   const [movementTypeToAdd, setMovementTypeToAdd] = useState<Transaction['type'] | null>(null);
   const [hasOpenedMovement, setHasOpenedMovement] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
@@ -81,7 +149,9 @@ export default function TabLayout() {
   const isDesktop = width >= DESKTOP_BREAKPOINT;
   const bottomPad = Math.max(insets.bottom, 8);
 
-  const sidebarWidth = useRef(new Animated.Value(sidebarCollapsed ? 48 : 144)).current;
+  const sidebarWidth = useRef(
+    new Animated.Value(sidebarCollapsed ? SIDEBAR_COLLAPSED_W : SIDEBAR_EXPANDED_W),
+  ).current;
   const sidebarAnimRef = useRef<Animated.CompositeAnimation | null>(null);
 
   useEffect(() => {
@@ -95,7 +165,7 @@ export default function TabLayout() {
     }
     sidebarAnimRef.current?.stop();
     sidebarAnimRef.current = Animated.timing(sidebarWidth, {
-      toValue: sidebarCollapsed ? 48 : 144,
+      toValue: sidebarCollapsed ? SIDEBAR_COLLAPSED_W : SIDEBAR_EXPANDED_W,
       duration: 260,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: false,
@@ -120,108 +190,58 @@ export default function TabLayout() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isModalOpen, movementTypeToAdd]);
 
-  // Lightweight 3-day balance summary for the desktop sidebar Horizonte 3-band icon
-  const allTransactions = useSQL<Transaction>('SELECT * FROM transactions WHERE deleted_at IS NULL');
-  const filteredTxs = useFilteredTransactions(allTransactions, 'calcSaldos');
-  const categories = useSQL<BudgetCategory>('SELECT * FROM budget_categories WHERE deleted_at IS NULL');
-  const divisorStr = useConfigValue('daily_divisor', '30');
-
-  const nextThreeBalances = useMemo(() => {
-    if (!isDesktop) return [];
-    const todayStart = startOfDay(new Date());
-    const windowEnd = endOfDay(addDays(todayStart, 2));
-    let running = calculateOpeningBalance(filteredTxs, todayStart);
-    const { daily } = calculateDailyBudget(categories, Math.max(1, Number(divisorStr) || 30));
-    const expanded = expandRecurringTransactions(filteredTxs, todayStart, windowEnd);
-
-    const byDay = new Map<string, Transaction[]>();
-    for (const tx of expanded) {
-      const k = getDateKey(tx.date);
-      const bucket = byDay.get(k);
-      if (bucket) bucket.push(tx);
-      else byDay.set(k, [tx]);
-    }
-
-    const balances: number[] = [];
-    for (let offset = 0; offset < 3; offset++) {
-      const d = addDays(todayStart, offset);
-      const dKey = toDateKey(d);
-      const dayTxs = byDay.get(dKey) ?? [];
-      let hasRealDaily = false;
-      for (const tx of dayTxs) {
-        running += transactionDelta(tx);
-        if (tx.type === 'daily') hasRealDaily = true;
-      }
-      if (offset > 0 && !hasRealDaily && daily > 0) {
-        running -= daily;
-      }
-      balances.push(Number(running.toFixed(2)));
-    }
-    return balances;
-  }, [isDesktop, filteredTxs, categories, divisorStr]);
-
   const navItems = [
     {
       key: 'index',
       route: '/' as const,
-      label: t('tabs.ledger').toLowerCase(),
+      label: t('tabs.ledger'),
       isActive: pathname === '/' || pathname === '/index',
       renderIcon: (color: string) => <AppIcon name="ledger" size={18} color={color} />,
     },
     {
       key: 'performance',
       route: '/performance' as const,
-      label: t('tabs.totals').toLowerCase(),
+      label: t('tabs.totals'),
       isActive: pathname === '/performance',
-      renderIcon: (color: string) => (
-        <AppIcon name="totais" size={18} color={color} forceTheme="light" />
-      ),
+      renderIcon: (color: string) => <AppIcon name="totais" size={18} color={color} />,
     },
     {
       key: 'tags',
       route: '/tags' as const,
-      label: t('tabs.tags').toLowerCase(),
+      label: t('tabs.tags'),
       isActive: pathname === '/tags',
-      renderIcon: (color: string) => (
-        <AppIcon name="tags" size={18} color={color} forceTheme="light" />
-      ),
+      renderIcon: (color: string) => <AppIcon name="tags" size={18} color={color} />,
     },
     {
       key: 'menu',
       route: '/menu' as const,
-      label: t('tabs.menu').toLowerCase(),
+      label: t('tabs.menu'),
       isActive: pathname === '/menu',
-      renderIcon: (color: string) => <MenuIcon size={17} color={color} />,
+      renderIcon: (color: string) => <MenuIcon size={18} color={color} />,
     },
   ];
 
-  const SidebarContainer: React.ComponentType<any> =
-    Platform.OS === 'web' ? View : Animated.View;
+  const webSidebarStyle: WebSidebarStyle = {
+    width: sidebarCollapsed ? SIDEBAR_COLLAPSED_W : SIDEBAR_EXPANDED_W,
+    overflow: 'hidden',
+    backgroundColor: colors.bg,
+    borderRightColor: colors.border,
+    transition: 'width 260ms ease',
+    willChange: 'width',
+  };
 
-  const sidebarAnimatedStyle =
-    Platform.OS === 'web'
-      ? ({
-          width: sidebarCollapsed ? 48 : 144,
-          overflow: 'hidden',
-          backgroundColor: colors.bg,
-          borderRightColor: colors.border,
-          transition: 'width 260ms ease',
-          willChange: 'width',
-        } as any)
-      : {
-          width: sidebarWidth,
-          overflow: 'hidden' as const,
-          backgroundColor: colors.bg,
-          borderRightColor: colors.border,
-        };
+  const nativeSidebarStyle: Animated.WithAnimatedObject<ViewStyle> = {
+    width: sidebarWidth,
+    overflow: 'hidden',
+    backgroundColor: colors.bg,
+    borderRightColor: colors.border,
+  };
 
-  return (
-    <View style={[styles.shell, { backgroundColor: colors.bg }]}>
-      {isDesktop && (
-        <SidebarContainer style={[styles.sidebar, sidebarAnimatedStyle]}>
-          {/* Top Wallet/Wave Logo */}
+  const sidebarContent = isDesktop ? (
+    <>
+          {/* Prumo Brand Mark & Wordmark */}
           <Pressable
-            accessibilityLabel="Ir para home"
+            accessibilityLabel="Ir para Saldos"
             onPress={() => {
               if (pathname !== '/' && pathname !== '/index') {
                 router.navigate('/');
@@ -232,7 +252,10 @@ export default function TabLayout() {
               sidebarCollapsed && { justifyContent: 'center', paddingHorizontal: 0 },
             ]}
           >
-            <PrumoWalletLogo />
+            <PrumoLogo accent={colors.brand} bubble={colors.brand} />
+            {!sidebarCollapsed && (
+              <Text style={[styles.brandWordmark, { color: colors.textPrimary }]}>Prumo</Text>
+            )}
           </Pressable>
 
           {/* Primary Nav */}
@@ -245,18 +268,21 @@ export default function TabLayout() {
                     router.navigate(item.route);
                   }
                 }}
-                style={({ pressed, hovered }: any) => [
+                style={({ pressed, hovered }: WebPressableState) => [
                   styles.sidebarItem,
                   sidebarCollapsed && styles.sidebarItemCollapsed,
                   {
-                    backgroundColor: hovered ? colors.surface : 'transparent',
-                    opacity: pressed ? 0.75 : 1,
+                    backgroundColor: item.isActive
+                      ? colors.brandSoft
+                      : hovered
+                        ? colors.surface
+                        : 'transparent',
+                    opacity: pressed ? 0.78 : 1,
                   },
                 ]}
               >
-                {item.isActive && <View style={styles.activeBar} />}
                 <View style={styles.sidebarIconSlot}>
-                  {item.renderIcon(item.isActive ? BRAND_ORANGE : colors.textPrimary)}
+                  {item.renderIcon(item.isActive ? colors.brandText : colors.textSecondary)}
                 </View>
                 {!sidebarCollapsed && (
                   <Text
@@ -264,7 +290,7 @@ export default function TabLayout() {
                     style={[
                       styles.sidebarLabel,
                       {
-                        color: item.isActive ? BRAND_ORANGE : colors.textPrimary,
+                        color: item.isActive ? colors.brandText : colors.textPrimary,
                       },
                     ]}
                   >
@@ -281,12 +307,12 @@ export default function TabLayout() {
           <View style={styles.sidebarSection}>
             <Pressable
               onPress={() => setIsModalOpen(true)}
-              style={({ pressed, hovered }: any) => [
+              style={({ pressed, hovered }: WebPressableState) => [
                 styles.sidebarItem,
                 sidebarCollapsed && styles.sidebarItemCollapsed,
                 {
                   backgroundColor: hovered ? colors.surface : 'transparent',
-                  opacity: pressed ? 0.75 : 1,
+                  opacity: pressed ? 0.78 : 1,
                 },
               ]}
             >
@@ -294,15 +320,15 @@ export default function TabLayout() {
                 <View
                   style={[
                     styles.sidebarAddIcon,
-                    { backgroundColor: colors.textPrimary },
+                    { backgroundColor: colors.brand },
                   ]}
                 >
-                  <Plus size={13} color={colors.bg} strokeWidth={2.6} />
+                  <Plus size={14} color={colors.brandOn} strokeWidth={2.6} />
                 </View>
               </View>
               {!sidebarCollapsed && (
                 <Text numberOfLines={1} style={[styles.sidebarLabel, { color: colors.textPrimary }]}>
-                  {t('form.add_title').toLowerCase()}
+                  {t('form.add_title')}
                 </Text>
               )}
             </Pressable>
@@ -314,12 +340,12 @@ export default function TabLayout() {
                   router.navigate('/');
                 }
               }}
-              style={({ pressed, hovered }: any) => [
+              style={({ pressed, hovered }: WebPressableState) => [
                 styles.sidebarItem,
                 sidebarCollapsed && styles.sidebarItemCollapsed,
                 {
                   backgroundColor: hovered ? colors.surface : 'transparent',
-                  opacity: pressed ? 0.75 : 1,
+                  opacity: pressed ? 0.78 : 1,
                 },
               ]}
             >
@@ -333,49 +359,52 @@ export default function TabLayout() {
               )}
             </Pressable>
 
-            <Pressable
-              onPress={() => router.push('/horizonte')}
-              style={({ pressed, hovered }: any) => [
-                styles.sidebarItem,
-                sidebarCollapsed && styles.sidebarItemCollapsed,
-                {
-                  backgroundColor: hovered ? colors.surface : 'transparent',
-                  opacity: pressed ? 0.75 : 1,
-                },
-              ]}
-            >
-              <View style={styles.sidebarIconSlot}>
-                <HorizonteGridButton
-                  variant="bands"
-                  balances={nextThreeBalances}
-                />
-              </View>
-              {!sidebarCollapsed && (
-                <Text numberOfLines={1} style={[styles.sidebarLabel, { color: colors.textPrimary }]}>
-                  {t('horizonte.title').toLowerCase()}
-                </Text>
-              )}
-            </Pressable>
+            <SidebarHorizonteItem sidebarCollapsed={sidebarCollapsed} />
           </View>
 
           <View style={{ flex: 1 }} />
 
-          {/* Collapse Toggle */}
-          <Pressable
-            accessibilityLabel={sidebarCollapsed ? 'Abrir menu lateral' : 'Fechar menu lateral'}
-            onPress={() => setSidebarCollapsed((prev) => !prev)}
-            style={[
-              styles.collapseBtn,
-              sidebarCollapsed && { alignSelf: 'center', marginRight: 0 },
-            ]}
-            hitSlop={8}
-          >
-            <AnimatedChevron expanded={sidebarCollapsed} fromDeg={0} toDeg={180}>
-              <ChevronLeft size={16} color={colors.textSecondary} />
-            </AnimatedChevron>
-          </Pressable>
-        </SidebarContainer>
-      )}
+          {/* Bottom Palette & Collapse Controls */}
+          <View style={[styles.sidebarFooterRow, sidebarCollapsed && styles.sidebarFooterCollapsed]}>
+            <Pressable
+              accessibilityLabel={language === 'pt' ? 'Paleta de cores' : 'Color palette'}
+              onPress={() => setIsPaletteOpen(true)}
+              style={({ hovered }: WebPressableState) => [
+                styles.collapseBtn,
+                { borderRadius: 10, backgroundColor: hovered ? colors.surface : 'transparent' },
+              ]}
+              hitSlop={8}
+            >
+              <Palette size={16} color={colors.brandText} />
+            </Pressable>
+
+            <Pressable
+              accessibilityLabel={sidebarCollapsed ? 'Abrir menu lateral' : 'Fechar menu lateral'}
+              onPress={() => setSidebarCollapsed((prev) => !prev)}
+              style={({ hovered }: WebPressableState) => [
+                styles.collapseBtn,
+                { borderRadius: 10, backgroundColor: hovered ? colors.surface : 'transparent' },
+              ]}
+              hitSlop={8}
+            >
+              <AnimatedChevron expanded={sidebarCollapsed} fromDeg={0} toDeg={180}>
+                <ChevronLeft size={16} color={colors.textSecondary} />
+              </AnimatedChevron>
+            </Pressable>
+          </View>
+    </>
+  ) : null;
+
+  return (
+    <View style={[styles.shell, { backgroundColor: colors.bg }]}>
+      {isDesktop &&
+        (Platform.OS === 'web' ? (
+          <View style={[styles.sidebar, webSidebarStyle]}>{sidebarContent}</View>
+        ) : (
+          <Animated.View style={[styles.sidebar, nativeSidebarStyle]}>
+            {sidebarContent}
+          </Animated.View>
+        ))}
 
       <View style={styles.mainArea}>
         <Tabs
@@ -390,7 +419,7 @@ export default function TabLayout() {
                   paddingBottom: bottomPad,
                   paddingTop: 6,
                 },
-            tabBarActiveTintColor: colors.brand,
+            tabBarActiveTintColor: colors.brandText,
             tabBarInactiveTintColor: colors.textPrimary,
             tabBarLabelStyle: { fontSize: 12, fontWeight: '700' },
           }}
@@ -414,7 +443,7 @@ export default function TabLayout() {
               tabBarIcon: ({ color, focused }) => (
                 <View style={styles.tabIconWrap}>
                   {focused && <View style={[styles.topActiveBar, { backgroundColor: colors.brand }]} />}
-                  <AppIcon name="totais" size={24} color={color as string} forceTheme="light" />
+                  <AppIcon name="totais" size={24} color={color as string} />
                 </View>
               ),
             }}
@@ -433,13 +462,13 @@ export default function TabLayout() {
                     style={({ pressed }) => [
                       styles.fab,
                       {
-                        backgroundColor: colors.textPrimary,
+                        backgroundColor: colors.brand,
                         transform: [{ scale: pressed ? 0.92 : 1 }],
                       },
                     ]}
                   >
                     <AnimatedChevron expanded={isModalOpen} fromDeg={0} toDeg={45} duration={MOTION.fast}>
-                      <Plus size={30} color={colors.bg} />
+                      <Plus size={28} color={colors.brandOn} />
                     </AnimatedChevron>
                   </Pressable>
                 </View>
@@ -454,7 +483,7 @@ export default function TabLayout() {
               tabBarIcon: ({ color, focused }) => (
                 <View style={styles.tabIconWrap}>
                   {focused && <View style={[styles.topActiveBar, { backgroundColor: colors.brand }]} />}
-                  <AppIcon name="tags" size={24} color={color as string} forceTheme="light" />
+                  <AppIcon name="tags" size={24} color={color as string} />
                 </View>
               ),
             }}
@@ -494,6 +523,15 @@ export default function TabLayout() {
           initialType={movementTypeToAdd ?? 'expense'}
         />
       )}
+
+      <ResponsiveModal
+        visible={isPaletteOpen}
+        onClose={() => setIsPaletteOpen(false)}
+        maxWidth={360}
+        sheetStyle={{ borderRadius: 16 }}
+      >
+        <ThemeSchemePicker onClose={() => setIsPaletteOpen(false)} />
+      </ResponsiveModal>
     </View>
   );
 }
@@ -510,11 +548,17 @@ const styles = StyleSheet.create({
     flexDirection: 'column',
   },
   logoBtn: {
-    height: 36,
-    paddingHorizontal: 12,
-    marginBottom: 8,
+    height: 40,
+    paddingHorizontal: 14,
+    marginBottom: 10,
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 10,
+  },
+  brandWordmark: {
+    fontSize: 16,
+    fontWeight: '800',
+    letterSpacing: -0.3,
   },
   sidebarSection: {
     gap: 4,
@@ -523,8 +567,10 @@ const styles = StyleSheet.create({
     height: 40,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
+    gap: 10,
+    marginHorizontal: 8,
+    paddingHorizontal: 10,
+    borderRadius: 10,
     position: 'relative',
   },
   sidebarIconSlot: {
@@ -535,42 +581,46 @@ const styles = StyleSheet.create({
   },
   sidebarItemCollapsed: {
     justifyContent: 'center',
+    marginHorizontal: 8,
     paddingHorizontal: 0,
-  },
-  activeBar: {
-    position: 'absolute',
-    left: 0,
-    top: 0,
-    bottom: 0,
-    width: 2,
-    backgroundColor: BRAND_ORANGE,
   },
   sidebarLabel: {
     fontSize: 14,
     lineHeight: 20,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   sidebarDivider: {
     height: 1,
-    marginVertical: 6,
+    marginVertical: 8,
+    marginHorizontal: 12,
   },
   sidebarAddIcon: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
+    width: 24,
+    height: 24,
+    borderRadius: 7,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  sidebarFooterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 10,
+  },
+  sidebarFooterCollapsed: {
+    flexDirection: 'column',
+    gap: 4,
+    paddingHorizontal: 0,
+  },
   collapseBtn: {
-    height: 40,
-    width: 40,
+    height: 36,
+    width: 36,
     alignItems: 'center',
     justifyContent: 'center',
-    alignSelf: 'flex-end',
-    marginRight: 4,
   },
   mainArea: {
     flex: 1,
+    minWidth: 0,
   },
   tabIconWrap: {
     alignItems: 'center',

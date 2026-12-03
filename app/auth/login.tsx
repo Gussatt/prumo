@@ -39,7 +39,10 @@ export default function LoginScreen() {
       const secs = code.split(':')[1];
       return `${t('auth.rate_limited')} (${secs}s)`;
     }
-    return t(code);
+    if (code.startsWith('auth.')) {
+      return t(code);
+    }
+    return t('auth.generic_error');
   };
 
   const handleLogin = async () => {

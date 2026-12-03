@@ -1,78 +1,49 @@
 import React from 'react';
-import { View, StyleProp, ViewStyle } from 'react-native';
+import { View, type StyleProp, type ViewStyle } from 'react-native';
+import {
+  Activity,
+  ArrowDownLeft,
+  ArrowUpRight,
+  BarChart3,
+  CheckCircle2,
+  Compass,
+  CreditCard,
+  Pencil,
+  PiggyBank,
+  PlusCircle,
+  Settings,
+  ShoppingBag,
+  SlidersHorizontal,
+  TableProperties,
+  Tag,
+  Tags,
+  Target,
+  Trash2,
+  User,
+} from 'lucide-react-native';
 import { useAppTheme } from '../styles/theme';
 
-import AddTags from '../assets/icons/add_tags.svg';
-import Adicao from '../assets/icons/adicao.svg';
-import AdicaoNight from '../assets/icons/adicao_night.svg';
-import Cartao from '../assets/icons/cartao.svg';
-import Checkin from '../assets/icons/checkin.svg';
-import CheckinNight from '../assets/icons/checkin_night.svg';
-import Config from '../assets/icons/config.svg';
-import DiarioTotais from '../assets/icons/diario_totais.svg';
-import Diario from '../assets/icons/diario.svg';
-import Economia from '../assets/icons/economia.svg';
-import Edit from '../assets/icons/edit.svg';
-import Entradas from '../assets/icons/entradas.svg';
-import Filtro from '../assets/icons/filtro.svg';
-import FiltroNight from '../assets/icons/filtro_night.svg';
-import GenericTag from '../assets/icons/generic_tag.svg';
-import Ledger from '../assets/icons/ledger.svg';
-import Navegacao from '../assets/icons/navegacao.svg';
-import NavegacaoNight from '../assets/icons/navegacao_night.svg';
-import PrevisaoDiario from '../assets/icons/previsao_diario.svg';
-import Saidas from '../assets/icons/saidas.svg';
-import Tags from '../assets/icons/tags.svg';
-import TagsNight from '../assets/icons/tags_night.svg';
-import Totais from '../assets/icons/totais.svg';
-import TotaisNight from '../assets/icons/totais_night.svg';
-import Trash from '../assets/icons/trash.svg';
-import User from '../assets/icons/user.svg';
-
-export type AppIconName = 
-  | 'add_tags' 
-  | 'adicao' 
-  | 'cartao' 
-  | 'checkin' 
-  | 'config' 
-  | 'diario_totais' 
-  | 'diario' 
-  | 'economia' 
-  | 'edit' 
-  | 'entradas' 
-  | 'filtro' 
-  | 'generic_tag' 
-  | 'ledger' 
-  | 'navegacao' 
-  | 'previsao_diario' 
-  | 'saidas' 
-  | 'tags' 
-  | 'totais' 
-  | 'trash' 
+export type AppIconName =
+  | 'add_tags'
+  | 'adicao'
+  | 'cartao'
+  | 'checkin'
+  | 'config'
+  | 'diario_totais'
+  | 'diario'
+  | 'economia'
+  | 'edit'
+  | 'entradas'
+  | 'filtro'
+  | 'generic_tag'
+  | 'ledger'
+  | 'navegacao'
+  | 'previsao_diario'
+  | 'saidas'
+  | 'tags'
+  | 'totais'
+  | 'trash'
   | 'user';
-
-const ICONS: Record<AppIconName, { default: React.FC<any>; dark?: React.FC<any> }> = {
-  add_tags: { default: AddTags },
-  adicao: { default: Adicao, dark: AdicaoNight },
-  cartao: { default: Cartao },
-  checkin: { default: Checkin, dark: CheckinNight },
-  config: { default: Config },
-  diario_totais: { default: DiarioTotais },
-  diario: { default: Diario },
-  economia: { default: Economia },
-  edit: { default: Edit },
-  entradas: { default: Entradas },
-  filtro: { default: Filtro, dark: FiltroNight },
-  generic_tag: { default: GenericTag },
-  ledger: { default: Ledger },
-  navegacao: { default: Navegacao, dark: NavegacaoNight },
-  previsao_diario: { default: PrevisaoDiario },
-  saidas: { default: Saidas },
-  tags: { default: Tags, dark: TagsNight },
-  totais: { default: Totais, dark: TotaisNight },
-  trash: { default: Trash },
-  user: { default: User },
-};
 
 export interface AppIconProps {
   name: AppIconName;
@@ -84,26 +55,111 @@ export interface AppIconProps {
   forceTheme?: 'light' | 'dark';
 }
 
+type ThemeColors = ReturnType<typeof useAppTheme>['colors'];
+
+interface MovementBadgeSpec {
+  Icon: React.ComponentType<any>;
+  pickColor: (c: ThemeColors, useDark: boolean) => string;
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return `rgba(128, 128, 128, ${alpha})`;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+const MOVEMENT_BADGES: Partial<Record<AppIconName, MovementBadgeSpec>> = {
+  entradas: {
+    Icon: ArrowDownLeft,
+    pickColor: (c, dark) => (dark ? c.greenDark : c.green),
+  },
+  saidas: {
+    Icon: ArrowUpRight,
+    pickColor: (c, dark) => (dark ? c.redDark : c.red),
+  },
+  diario: {
+    Icon: ShoppingBag,
+    pickColor: (c, dark) => (dark ? c.pinkDark : c.pink),
+  },
+  economia: {
+    Icon: PiggyBank,
+    pickColor: (c, dark) => (dark ? c.lightGreenDark : c.lightGreen),
+  },
+  cartao: {
+    Icon: CreditCard,
+    pickColor: (c, dark) => (dark ? c.purpleDark : c.purple),
+  },
+};
+
+const UTILITY_ICONS: Record<string, React.ComponentType<any>> = {
+  ledger: TableProperties,
+  totais: BarChart3,
+  tags: Tags,
+  previsao_diario: Target,
+  diario_totais: Activity,
+  checkin: CheckCircle2,
+  adicao: PlusCircle,
+  filtro: SlidersHorizontal,
+  navegacao: Compass,
+  generic_tag: Tag,
+  add_tags: Tag,
+  edit: Pencil,
+  trash: Trash2,
+  user: User,
+  config: Settings,
+};
+
 /**
- * A templated Icon component that automatically resolves to the correct SVG asset
- * based on the current theme (light vs dark mode).
+ * Original Prumo icon component built on Lucide glyphs and soft-tinted squircle movement badges.
  */
-export const AppIcon: React.FC<AppIconProps> = ({ 
-  name, size = 24, width, height, color, style, forceTheme 
+export const AppIcon: React.FC<AppIconProps> = ({
+  name,
+  size = 24,
+  width,
+  height,
+  color,
+  style,
+  forceTheme,
 }) => {
-  const { isDark } = useAppTheme();
-  const themeToUse = forceTheme || (isDark ? 'dark' : 'light');
-  
-  const iconSet = ICONS[name];
-  const IconComponent = (themeToUse === 'dark' && iconSet.dark) ? iconSet.dark : iconSet.default;
+  const { colors, isDark } = useAppTheme();
+  const useDark = forceTheme ? forceTheme === 'dark' : isDark;
+  const resolvedSize = width || height || size;
+
+  const badge = MOVEMENT_BADGES[name];
+  if (badge) {
+    const { Icon, pickColor } = badge;
+    const baseHex = pickColor(colors, useDark);
+    const fg = color ?? baseHex;
+    const bg = hexToRgba(baseHex, useDark ? 0.16 : 0.13);
+    const glyphSize = Math.max(10, Math.round(resolvedSize * 0.62));
+    return (
+      <View
+        style={[
+          {
+            width: resolvedSize,
+            height: resolvedSize,
+            borderRadius: Math.max(4, Math.round(resolvedSize * 0.28)),
+            backgroundColor: bg,
+            alignItems: 'center',
+            justifyContent: 'center',
+          },
+          style,
+        ]}
+      >
+        <Icon size={glyphSize} color={fg} strokeWidth={2.2} />
+      </View>
+    );
+  }
+
+  const UtilityIcon = UTILITY_ICONS[name] ?? Tag;
+  const fg = color ?? colors.textPrimary;
 
   return (
-    <View style={style}>
-      <IconComponent 
-        width={width || size} 
-        height={height || size} 
-        color={color} 
-      />
+    <View style={[{ alignItems: 'center', justifyContent: 'center' }, style]}>
+      <UtilityIcon size={resolvedSize} color={fg} strokeWidth={2} />
     </View>
   );
 };

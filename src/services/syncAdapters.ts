@@ -223,6 +223,8 @@ class SQLiteSyncStore implements LocalSyncStore {
 }
 
 class SupabaseRemoteStore implements RemoteSyncStore {
+  partialSchemaSkipped = false;
+
   async upsertBatch(table: SyncTableName, rows: SyncableRecord[]): Promise<void> {
     if (!supabase || rows.length === 0) return;
     const conflictTarget =
@@ -249,9 +251,11 @@ class SupabaseRemoteStore implements RemoteSyncStore {
     if (error) {
       // Graceful fallback if 0003_credit_cards.sql hasn't been applied on remote Supabase yet
       if (table === 'credit_cards' && /credit_cards|relation|schema cache/i.test(error.message)) {
+        this.partialSchemaSkipped = true;
         return;
       }
       if (table === 'transactions' && /card_id/i.test(error.message)) {
+        this.partialSchemaSkipped = true;
         const withoutCardId = cleanedRows.map(({ card_id: _omit, ...rest }) => rest);
         const retry = await supabase
           .from(table)
@@ -275,6 +279,7 @@ class SupabaseRemoteStore implements RemoteSyncStore {
     const { data, error } = await query;
     if (error) {
       if (table === 'credit_cards' && /credit_cards|relation|schema cache/i.test(error.message)) {
+        this.partialSchemaSkipped = true;
         return [];
       }
       throw new Error(`Sync pull failed on ${table}: ${error.message}`);

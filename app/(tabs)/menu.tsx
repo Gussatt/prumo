@@ -10,6 +10,7 @@ import {
   Share,
   Platform,
   useWindowDimensions,
+  type PressableStateCallbackType,
 } from 'react-native';
 import { appAlert } from '../../src/components/ui/AppAlertHost';
 import { useRouter } from 'expo-router';
@@ -30,7 +31,9 @@ import {
   Trash2,
   CreditCard as CardIcon,
   Sparkles,
+  Palette,
 } from 'lucide-react-native';
+import { ThemeSchemePicker } from '../../src/components/ui/ThemeSchemePicker';
 import Constants from 'expo-constants';
 import {
   useSQL,
@@ -39,6 +42,7 @@ import {
   type Transaction,
   type BudgetCategory,
   type Tag,
+  type CreditCard,
 } from '../../src/db/db';
 import { useAppTheme } from '../../src/styles/theme';
 import { useTheme } from '../../src/context/ThemeContext';
@@ -51,8 +55,10 @@ import { MOTION } from '../../src/utils/motionConfig';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { serializeBackup, transactionsToCsv } from '../../src/utils/dataExport';
 
+type SettingIconProps = { size?: number; color?: string };
+
 interface SettingItemProps {
-  icon: any;
+  icon: React.ComponentType<SettingIconProps>;
   label: string;
   value?: string;
   onClick?: () => void;
@@ -65,7 +71,7 @@ const SettingItem = ({ icon: Icon, label, value, onClick, color, isLast }: Setti
   return (
     <Pressable
       onPress={onClick}
-      style={({ pressed, hovered }: any) => [
+      style={({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
         styles.settingRow,
         {
           borderBottomColor: colors.border,
@@ -151,19 +157,27 @@ export default function MenuScreen() {
 
   const handleExportJson = async () => {
     try {
-      const [transactions, budgetCategories, tags, tagKeywords, dailyStatus, cfg] =
-        await Promise.all([
-          db.query<Transaction>('SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY date ASC'),
-          db.query<BudgetCategory>('SELECT * FROM budget_categories WHERE deleted_at IS NULL'),
-          db.query<Tag>('SELECT * FROM tags WHERE deleted_at IS NULL'),
-          db.query<{ id: string; tagId: string; keyword: string }>(
-            'SELECT * FROM tag_keywords WHERE deleted_at IS NULL'
-          ),
-          db.query<{ date: string; isChecked: boolean }>(
-            'SELECT * FROM daily_status WHERE deleted_at IS NULL'
-          ),
-          db.query<{ key: string; value: string }>('SELECT * FROM config WHERE deleted_at IS NULL'),
-        ]);
+      const [
+        transactions,
+        budgetCategories,
+        tags,
+        tagKeywords,
+        dailyStatus,
+        cfg,
+        creditCards,
+      ] = await Promise.all([
+        db.query<Transaction>('SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY date ASC'),
+        db.query<BudgetCategory>('SELECT * FROM budget_categories WHERE deleted_at IS NULL'),
+        db.query<Tag>('SELECT * FROM tags WHERE deleted_at IS NULL'),
+        db.query<{ id: string; tagId: string; keyword: string }>(
+          'SELECT * FROM tag_keywords WHERE deleted_at IS NULL'
+        ),
+        db.query<{ date: string; isChecked: boolean }>(
+          'SELECT * FROM daily_status WHERE deleted_at IS NULL'
+        ),
+        db.query<{ key: string; value: string }>('SELECT * FROM config WHERE deleted_at IS NULL'),
+        db.query<CreditCard>('SELECT * FROM credit_cards WHERE deleted_at IS NULL'),
+      ]);
 
       const json = serializeBackup({
         transactions,
@@ -172,6 +186,7 @@ export default function MenuScreen() {
         tagKeywords,
         dailyStatus,
         config: cfg,
+        creditCards,
       });
 
       if (Platform.OS === 'web') {
@@ -263,7 +278,7 @@ export default function MenuScreen() {
       {isDesktop && (
         <View style={[styles.desktopTopBar, { borderBottomColor: colors.border }]}>
           <Text style={[styles.desktopPageTitle, { color: colors.textPrimary }]}>
-            {t('menu.title').toLowerCase()}
+            {t('menu.title')}
           </Text>
         </View>
       )}
@@ -338,7 +353,7 @@ export default function MenuScreen() {
             ) : (
               <>
                 <SettingItem
-                  icon={(props: any) => (
+                  icon={(props: SettingIconProps) => (
                     <SpinningView spinning={syncState === 'syncing'}>
                       <RefreshCw {...props} />
                     </SpinningView>
@@ -375,17 +390,17 @@ export default function MenuScreen() {
             ]}
           >
             <SettingItem
-              icon={(props: any) => <AppIcon name="previsao_diario" {...props} />}
+              icon={(props: SettingIconProps) => <AppIcon name="previsao_diario" {...props} />}
               label={t('menu.daily_prediction')}
               onClick={() => router.push('/daily-calculation')}
             />
             <SettingItem
               icon={CardIcon}
-              label={language === 'pt' ? 'cartões de crédito' : 'credit cards'}
+              label={language === 'pt' ? 'Cartões de crédito' : 'Credit cards'}
               value={
                 language === 'pt'
-                  ? 'gerenciar cartões e vencimentos'
-                  : 'manage cards and due dates'
+                  ? 'Gerenciar cartões e vencimentos'
+                  : 'Manage cards and due dates'
               }
               onClick={() => router.push('/credit-cards')}
             />
@@ -395,6 +410,15 @@ export default function MenuScreen() {
               value={isDark ? t('menu.theme_dark') : t('menu.theme_light')}
               onClick={toggleTheme}
             />
+            <View style={{ borderBottomWidth: 1, borderBottomColor: colors.border }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingTop: 12 }}>
+                <Palette size={18} color={colors.brandText} />
+                <Text style={{ fontSize: 15, fontWeight: '600', color: colors.textPrimary }}>
+                  {language === 'pt' ? 'Paleta de cores' : 'Color palette'}
+                </Text>
+              </View>
+              <ThemeSchemePicker compact />
+            </View>
             <SettingItem
               icon={Globe}
               label={t('menu.language')}
@@ -403,13 +427,13 @@ export default function MenuScreen() {
             />
             <SettingItem
               icon={Sparkles}
-              label={language === 'pt' ? 'o que há de novo' : "what's new"}
+              label={language === 'pt' ? 'O que há de novo' : "What's new"}
               onClick={() =>
                 appAlert(
                   language === 'pt' ? 'O que há de novo' : "What's new",
                   language === 'pt'
-                    ? '• Grade multi-mês com colunas retráteis e gaveta lateral\n• Cartões de crédito e compras parceladas\n• Horizonte de 12 meses e semáforo de saldos claro/escuro\n• Sincronização em nuvem e modo PWA instalável'
-                    : '• Multi-month ledger with collapsible columns & side drawer\n• Credit cards & installment purchases\n• 12-month horizon & light/dark balance semaphore\n• Cloud sync & installable PWA',
+                    ? '• Grade multi-mês com colunas retráteis e gaveta lateral\n• Cartões de crédito e compras parceladas\n• Projeção de 12 meses e semáforo de saldos claro/escuro\n• Sincronização em nuvem e modo PWA instalável'
+                    : '• Multi-month ledger with collapsible columns & side drawer\n• Credit cards & installment purchases\n• 12-month forecast & light/dark balance semaphore\n• Cloud sync & installable PWA',
                 )
               }
               isLast
@@ -456,7 +480,7 @@ export default function MenuScreen() {
           </Text>
         </View>
         <Text style={[styles.versionText, { color: colors.textSecondary }]}>
-          prumo v{appVersion}
+          Prumo v{appVersion}
         </Text>
       </ScrollView>
 

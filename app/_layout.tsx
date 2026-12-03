@@ -1,42 +1,36 @@
 import { useEffect } from 'react';
 import { Stack, usePathname } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { ThemeProvider, useTheme } from '../src/context/ThemeContext';
+import { ThemeProvider, useTheme, type ColorSchemeId } from '../src/context/ThemeContext';
 import { LanguageProvider, useLanguage } from '../src/context/LanguageContext';
 import { AuthProvider } from '../src/context/AuthContext';
 import { Platform, UIManager } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { colors as themePalette } from '../src/styles/theme';
+import { COLOR_SCHEMES } from '../src/styles/theme';
 import { AppAlertHost } from '../src/components/ui/AppAlertHost';
+import { ErrorBoundary } from '../src/components/ui/ErrorBoundary';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
 }
 
-function WebGlobalPolish({ isDark }: { isDark: boolean }) {
+function WebGlobalPolish({ isDark, colorScheme }: { isDark: boolean; colorScheme: ColorSchemeId }) {
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof document === 'undefined') return;
-    const styleId = 'sheeting-web-polish';
-    let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
-    if (!styleEl) {
-      styleEl = document.createElement('style');
-      styleEl.id = styleId;
-      document.head.appendChild(styleEl);
-    }
-    const track = isDark ? themePalette.dark.bg : themePalette.light.bg;
-    const thumb = isDark ? '#32323A' : '#D1D5DB';
-    const thumbHover = isDark ? '#4B4B57' : '#9CA3AF';
+    const staticStyleId = 'sheeting-web-static';
+    if (document.getElementById(staticStyleId)) return;
 
-    styleEl.textContent = `
-      @import url('https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&display=swap');
+    const staticEl = document.createElement('style');
+    staticEl.id = staticStyleId;
+    staticEl.textContent = `
+      @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400..800&display=swap');
       html, body, #root {
-        background-color: ${track};
-        color-scheme: ${isDark ? 'dark' : 'light'};
-        font-family: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-family: "Outfit", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-variant-numeric: tabular-nums;
         transition: background-color 220ms ease, color 180ms ease, border-color 220ms ease;
       }
       body *, input, textarea, button {
-        font-family: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-family: "Outfit", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       }
       @media (prefers-reduced-motion: reduce) {
         *, *::before, *::after {
@@ -77,8 +71,8 @@ function WebGlobalPolish({ isDark }: { isDark: boolean }) {
         from { transform: rotate(0deg); }
         to { transform: rotate(360deg); }
       }
-      input:focus, textarea:focus, [tabindex]:focus {
-        outline: none !important;
+      *:focus:not(:focus-visible) {
+        outline: none;
       }
       *::-webkit-scrollbar {
         width: 7px;
@@ -87,6 +81,39 @@ function WebGlobalPolish({ isDark }: { isDark: boolean }) {
       *::-webkit-scrollbar-track {
         background: transparent;
       }
+      *::-webkit-scrollbar-button {
+        display: none;
+        width: 0;
+        height: 0;
+      }
+    `;
+    document.head.appendChild(staticEl);
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    const styleId = 'sheeting-web-polish';
+    let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = styleId;
+      document.head.appendChild(styleEl);
+    }
+    const scheme = COLOR_SCHEMES[colorScheme] ?? COLOR_SCHEMES.mango;
+    const tokens = isDark ? scheme.dark : scheme.light;
+    const track = tokens.bg;
+    const thumb = tokens.textGhost;
+    const thumbHover = tokens.textMuted;
+
+    styleEl.textContent = `
+      html, body, #root {
+        background-color: ${track};
+        color-scheme: ${isDark ? 'dark' : 'light'};
+      }
+      :focus-visible {
+        outline: 2px solid ${tokens.brand};
+        outline-offset: 2px;
+      }
       *::-webkit-scrollbar-thumb {
         background-color: ${thumb};
         border-radius: 999px;
@@ -94,13 +121,8 @@ function WebGlobalPolish({ isDark }: { isDark: boolean }) {
       *::-webkit-scrollbar-thumb:hover {
         background-color: ${thumbHover};
       }
-      *::-webkit-scrollbar-button {
-        display: none;
-        width: 0;
-        height: 0;
-      }
     `;
-  }, [isDark]);
+  }, [isDark, colorScheme]);
 
   return null;
 }
@@ -111,26 +133,31 @@ function WebDocumentTitle() {
 
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof document === 'undefined') return;
-    let section = t('tabs.ledger').toLowerCase();
-    if (pathname === '/performance') section = t('tabs.totals').toLowerCase();
-    else if (pathname === '/tags') section = t('tabs.tags').toLowerCase();
-    else if (pathname === '/menu') section = t('tabs.menu').toLowerCase();
-    else if (pathname === '/horizonte') section = t('horizonte.title').toLowerCase();
-    else if (pathname === '/diario-medio') section = t('diario_medio.title').toLowerCase();
-    else if (pathname === '/daily-calculation') section = t('daily_calc.title').toLowerCase();
-    else if (pathname === '/credit-cards') section = 'cartões';
-    document.title = `${section} · prumo`;
+    let section = t('tabs.ledger');
+    if (pathname === '/performance') section = t('tabs.totals');
+    else if (pathname === '/tags') section = t('tabs.tags');
+    else if (pathname === '/menu') section = t('tabs.menu');
+    else if (pathname === '/horizonte') section = t('horizonte.title');
+    else if (pathname === '/diario-medio') section = t('diario_medio.title');
+    else if (pathname === '/daily-calculation') section = t('daily_calc.title');
+    else if (pathname === '/credit-cards') section = t('routes.cards');
+    else if (pathname === '/transactions') section = t('routes.transactions');
+    else if (pathname === '/add') section = t('tx.new');
+    else if (pathname === '/add-budget-category') section = t('routes.add_budget_category');
+    else if (pathname === '/auth/signup') section = t('auth.signup_title');
+    else if (pathname === '/auth/login' || pathname.startsWith('/auth/')) section = t('auth.login_title');
+    document.title = `${section} · Prumo`;
   }, [pathname, t]);
 
   return null;
 }
 
 function RootNavigator() {
-  const { theme } = useTheme();
+  const { theme, colorScheme } = useTheme();
   const isDark = theme === 'dark';
   return (
     <>
-      <WebGlobalPolish isDark={isDark} />
+      <WebGlobalPolish isDark={isDark} colorScheme={colorScheme} />
       <WebDocumentTitle />
       <StatusBar style={isDark ? 'light' : 'dark'} />
       <Stack
@@ -164,7 +191,9 @@ export default function RootLayout() {
       <LanguageProvider>
         <ThemeProvider>
           <AuthProvider>
-            <RootNavigator />
+            <ErrorBoundary>
+              <RootNavigator />
+            </ErrorBoundary>
           </AuthProvider>
         </ThemeProvider>
       </LanguageProvider>

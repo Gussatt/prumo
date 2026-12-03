@@ -20,6 +20,7 @@ import { useFilteredTransactions } from '../src/hooks/useFilteredTransactions';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatCurrency, formatMonthLong } from '../src/utils/format';
 import { expandRecurringTransactions } from '../src/utils/recurrence';
+import { computeDailyAverage } from '../src/utils/ledgerEngine';
 
 export default function DiarioMedioScreen() {
   const router = useRouter();
@@ -37,6 +38,7 @@ export default function DiarioMedioScreen() {
   const filteredTransactions = useFilteredTransactions(allTransactions, 'calcDiarioMedio');
 
   const { monthData, annualAvg } = useMemo(() => {
+    const today = new Date();
     const months = Array.from({ length: 12 }, (_, i) => new Date(currentYear, i, 1));
     let totalYearDaily = 0;
     let totalYearDays = 0;
@@ -44,23 +46,33 @@ export default function DiarioMedioScreen() {
     const data = months.map((date) => {
       const monthStart = startOfMonth(date);
       const monthEnd = endOfMonth(date);
-      const daysCount = getDaysInMonth(date);
+      const daysInMonth = getDaysInMonth(date);
+      const isCurrentMonth =
+        date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth();
+      const isFutureMonth =
+        date.getFullYear() > today.getFullYear() ||
+        (date.getFullYear() === today.getFullYear() && date.getMonth() > today.getMonth());
+      const elapsedDays = isFutureMonth
+        ? 0
+        : isCurrentMonth
+          ? Math.min(daysInMonth, Math.max(1, today.getDate()))
+          : daysInMonth;
 
       const expanded = expandRecurringTransactions(filteredTransactions, monthStart, monthEnd);
       const dailyExpenses = expanded
         .filter((tx) => tx.type === 'daily')
         .reduce((sum, tx) => sum + Number(tx.amount), 0);
 
-      if (dailyExpenses > 0) {
+      if (dailyExpenses > 0 && elapsedDays > 0) {
         totalYearDaily += dailyExpenses;
-        totalYearDays += daysCount;
+        totalYearDays += elapsedDays;
       }
 
       return {
         name: formatMonthLong(date, language),
-        avg: dailyExpenses / daysCount,
+        avg: computeDailyAverage(dailyExpenses, date, today),
         total: dailyExpenses,
-        days: daysCount,
+        days: elapsedDays || daysInMonth,
       };
     });
 
@@ -82,7 +94,7 @@ export default function DiarioMedioScreen() {
             <ArrowLeft size={22} color={colors.textPrimary} />
           </Pressable>
           <Text style={[styles.title, { color: colors.textPrimary }]}>
-            {t('diario_medio.title').toLowerCase()}
+            {t('diario_medio.title')}
           </Text>
         </View>
       </View>

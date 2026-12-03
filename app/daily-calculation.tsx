@@ -63,7 +63,7 @@ export default function DailyCalculationScreen() {
             <ArrowLeft size={22} color={colors.textPrimary} />
           </Pressable>
           <Text style={[styles.title, { color: colors.textPrimary }]}>
-            {t('daily_calc.title').toLowerCase()}
+            {t('daily_calc.title')}
           </Text>
         </View>
         <Pressable
@@ -88,7 +88,7 @@ export default function DailyCalculationScreen() {
                 onPress={() => router.push('/add-budget-category')}
                 style={[styles.emptyAddBtn, { borderColor: colors.brand, backgroundColor: colors.bg }]}
               >
-                <Plus size={36} color={colors.brand} />
+                <Plus size={36} color={colors.brandText} />
               </Pressable>
               <Text style={[styles.emptyText, { color: colors.textSecondary }]}>
                 {t('daily_calc.empty')}
@@ -100,8 +100,10 @@ export default function DailyCalculationScreen() {
                   { backgroundColor: colors.brand, opacity: pressed ? 0.85 : 1 },
                 ]}
               >
-                <Plus size={16} color="#FFFFFF" />
-                <Text style={styles.emptyCtaText}>{t('daily_calc.add_cta')}</Text>
+                <Plus size={16} color={colors.brandOn} />
+                <Text style={[styles.emptyCtaText, { color: colors.brandOn }]}>
+                  {t('daily_calc.add_cta')}
+                </Text>
               </Pressable>
             </View>
           </View>
@@ -190,7 +192,7 @@ export default function DailyCalculationScreen() {
               <Text style={[styles.sheetOptionText, { color: colors.textPrimary }]}>
                 {opt} {t('daily_calc.days')}
               </Text>
-              {days === opt && <Check size={20} color={colors.brand} />}
+              {days === opt && <Check size={20} color={colors.brandText} />}
             </Pressable>
           ))}
         </View>
@@ -240,7 +242,7 @@ const styles = StyleSheet.create({
     paddingVertical: 11,
     borderRadius: 24,
   },
-  emptyCtaText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  emptyCtaText: { fontSize: 14, fontWeight: '700' },
   categoryItem: {
     flexDirection: 'row',
     alignItems: 'center',

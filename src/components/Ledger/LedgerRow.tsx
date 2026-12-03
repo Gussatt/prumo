@@ -1,6 +1,6 @@
 import React, { useRef } from 'react';
 import { View, Text, Pressable, StyleSheet } from 'react-native';
-import Svg, { Path, Polyline } from 'react-native-svg';
+import { Check } from 'lucide-react-native';
 import type { Transaction } from '../../db/db';
 import { isWeekend, isToday } from 'date-fns';
 import { useAppTheme } from '../../styles/theme';
@@ -37,7 +37,7 @@ const LedgerCell = React.memo<CellProps>(({ type, total, isVirtual, date, onClic
       ]}
     >
       <View style={styles.cellLeft}>
-        <TypeIcon type={type} />
+        <TypeIcon type={type} size={24} />
       </View>
       <Text
         style={{
@@ -81,11 +81,11 @@ export const LedgerRow = React.memo<LedgerRowProps>(
     onCellLongPress,
     onToggleCheckIn,
   }) => {
-    const { colors, isDark } = useAppTheme();
+    const { colors, isDark, colorScheme } = useAppTheme();
     const { language } = useLanguage();
     const initialCheckedRef = useRef(isCheckedIn);
     const shouldPopCheckIn = Boolean(isCheckedIn) && !initialCheckedRef.current;
-    const semaphore = getBalanceSemaphore(balance, isDark);
+    const semaphore = getBalanceSemaphore(balance, isDark, colorScheme);
 
     const activeTypes = filter === 'all' ? ALL_TYPES : [filter as TransactionType];
     const isWeekendRow = isWeekend(date);
@@ -108,7 +108,7 @@ export const LedgerRow = React.memo<LedgerRowProps>(
           style={[
             styles.dateCol,
             {
-              backgroundColor: isTodayRow ? colors.primary : 'transparent',
+              backgroundColor: isTodayRow ? colors.brand : 'transparent',
               borderRightColor: colors.border,
               justifyContent: isSingleFilter ? 'center' : 'flex-start',
               paddingTop: isSingleFilter ? 0 : 10,
@@ -119,7 +119,7 @@ export const LedgerRow = React.memo<LedgerRowProps>(
             style={[
               styles.dateText,
               {
-                color: isTodayRow ? colors.bg : colors.textPrimary,
+                color: isTodayRow ? colors.brandOn : colors.textPrimary,
               },
             ]}
           >
@@ -131,17 +131,9 @@ export const LedgerRow = React.memo<LedgerRowProps>(
               triggerKey={isCheckedIn}
               animateOnMount={shouldPopCheckIn}
             >
-              <Svg width={20} height={20} viewBox="0 0 20 20">
-                <Path d="M0,0 L20,0 L20,20 Z" fill={colors.balanceHealthy} />
-                <Polyline
-                  points="9,6 12,9.5 17,3.5"
-                  fill="none"
-                  stroke="#FFFFFF"
-                  strokeWidth={2}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </Svg>
+              <View style={[styles.checkDot, { backgroundColor: colors.green }]}>
+                <Check size={9} color="#FFFFFF" strokeWidth={3} />
+              </View>
             </AnimatedPop>
           )}
         </Pressable>
@@ -187,6 +179,8 @@ export const LedgerRow = React.memo<LedgerRowProps>(
             styles.balanceCol,
             {
               backgroundColor: semaphore.bg,
+              borderLeftWidth: 3,
+              borderLeftColor: semaphore.accent,
               justifyContent: isSingleFilter ? 'center' : 'flex-start',
               paddingTop: isSingleFilter ? 0 : 10,
             },
@@ -238,8 +232,15 @@ const styles = StyleSheet.create({
   },
   checkRibbon: {
     position: 'absolute',
-    top: 0,
-    right: 0,
+    top: 3,
+    right: 3,
+  },
+  checkDot: {
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   dataCol: {
     flex: 1,

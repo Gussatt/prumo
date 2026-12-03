@@ -7,7 +7,6 @@ import React, {
   useLayoutEffect,
 } from 'react';
 import { View, Text, StyleSheet, Pressable, ScrollView, Platform } from 'react-native';
-import Svg, { Path, Polyline } from 'react-native-svg';
 import {
   Check,
   ChevronDown,
@@ -21,13 +20,11 @@ import {
   addMonths,
   eachDayOfInterval,
   endOfMonth,
-  isAfter,
   isToday,
   isWeekend,
-  startOfDay,
   startOfMonth,
 } from 'date-fns';
-import type { Transaction } from '../../db/db';
+import { useSQL, type CreditCard, type Transaction } from '../../db/db';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
 import { TypeIcon, type TransactionType } from './TypeIcon';
@@ -36,14 +33,10 @@ import { MovementModal } from '../Forms/MovementModal';
 import { ResponsiveModal } from '../ui/ResponsiveModal';
 import { getBalanceSemaphore, type BalanceSemaphore } from '../../utils/balanceStatus';
 import { formatCurrency, formatMonthLong, formatMonthShort } from '../../utils/format';
-import { getDateKey, toDateKey } from '../../utils/dateKey';
+import { toDateKey } from '../../utils/dateKey';
 import { AnimatedPop, FadeSlideIn } from '../ui/Motion';
 import { computeHorizontalMonthStep, getDirectionOffset } from '../../utils/motionConfig';
-import {
-  calculateOpeningBalance,
-  expandRecurringTransactions,
-  transactionDelta,
-} from '../../utils/recurrence';
+import { computeDailyLedger } from '../../utils/ledgerEngine';
 
 export type PeriodPreset = 'current_plus_11' | 'prev_plus_11' | 'current_year';
 
@@ -64,11 +57,11 @@ interface DesktopLedgerGridProps {
 }
 
 const COLUMNS: { type: TransactionType; pt: string; en: string }[] = [
-  { type: 'income', pt: 'entradas', en: 'income' },
-  { type: 'expense', pt: 'saídas', en: 'expenses' },
-  { type: 'daily', pt: 'diários', en: 'daily' },
-  { type: 'savings', pt: 'economias', en: 'savings' },
-  { type: 'credit', pt: 'cartão', en: 'card' },
+  { type: 'income', pt: 'Entradas', en: 'Income' },
+  { type: 'expense', pt: 'Saídas', en: 'Expenses' },
+  { type: 'daily', pt: 'Diários', en: 'Daily' },
+  { type: 'savings', pt: 'Economias', en: 'Savings' },
+  { type: 'credit', pt: 'Cartão', en: 'Card' },
 ];
 
 interface MonthDayRow {
@@ -127,7 +120,7 @@ const DayCheckCell = React.memo<DayCheckCellProps>(
           {
             borderRightColor: colors.cellBorder,
             backgroundColor: isTodayRow
-              ? colors.textPrimary
+              ? colors.brand
               : isWeekendRow
                 ? colors.weekendBg
                 : 'transparent',
@@ -137,7 +130,7 @@ const DayCheckCell = React.memo<DayCheckCellProps>(
         <Text
           style={[
             styles.dayNum,
-            { color: isTodayRow ? colors.bg : colors.textPrimary },
+            { color: isTodayRow ? colors.brandOn : colors.textPrimary },
           ]}
         >
           {dayNumber}
@@ -148,17 +141,9 @@ const DayCheckCell = React.memo<DayCheckCellProps>(
             triggerKey={isChecked}
             style={styles.checkRibbon}
           >
-            <Svg width={22} height={22} viewBox="0 0 22 22">
-              <Path d="M0,0 L22,0 L22,22 Z" fill={colors.green} />
-              <Polyline
-                points="10,6 13.2,9.8 18.5,3.8"
-                fill="none"
-                stroke="#FFFFFF"
-                strokeWidth={2}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </Svg>
+            <View style={[styles.checkDot, { backgroundColor: colors.green }]}>
+              <Check size={9} color="#FFFFFF" strokeWidth={3} />
+            </View>
           </AnimatedPop>
         )}
       </Pressable>
@@ -171,6 +156,7 @@ interface GridTypeCellProps {
   val: number;
   isVirtual: boolean;
   isCollapsed: boolean;
+  colTypeW: number;
   date: Date;
   formattedValue: string;
   colors: ThemePalette;
@@ -184,6 +170,7 @@ const GridTypeCell = React.memo<GridTypeCellProps>(
     val,
     isVirtual,
     isCollapsed,
+    colTypeW,
     date,
     formattedValue,
     colors,
@@ -202,7 +189,7 @@ const GridTypeCell = React.memo<GridTypeCellProps>(
           ]}
         >
           {val > 0 ? (
-            <TypeIcon type={type} size={13} />
+            <TypeIcon type={type} size={20} />
           ) : (
             <View
               style={[
@@ -228,6 +215,7 @@ const GridTypeCell = React.memo<GridTypeCellProps>(
         style={[
           styles.typeCell,
           {
+            width: colTypeW,
             borderRightColor: colors.cellBorder,
             backgroundColor: hovered ? colors.surface : 'transparent',
           },
@@ -263,7 +251,7 @@ const GridTypeCell = React.memo<GridTypeCellProps>(
                 ]}
               />
             ) : (
-              <TypeIcon type={type} size={16} />
+              <TypeIcon type={type} size={24} />
             )}
           </View>
         )}
@@ -293,6 +281,8 @@ interface MonthCardProps {
   block: MonthBlock;
   isRendered: boolean;
   monthCardWidth: number;
+  colTypeW: number;
+  colBalW: number;
   collapsedCols: Set<TransactionType>;
   colors: ThemePalette;
   isPt: boolean;
@@ -312,6 +302,8 @@ const MonthCard = React.memo<MonthCardProps>(
     block,
     isRendered,
     monthCardWidth,
+    colTypeW,
+    colBalW,
     collapsedCols,
     colors,
     isPt,
@@ -367,11 +359,13 @@ const MonthCard = React.memo<MonthCardProps>(
                   }
                   onPress={() => onToggleColumnCollapse(col.type)}
                   style={[
-                    isCollapsed ? styles.collapsedHeaderCell : styles.typeHeaderCell,
+                    isCollapsed
+                      ? styles.collapsedHeaderCell
+                      : [styles.typeHeaderCell, { width: colTypeW }],
                     { borderRightColor: colors.cellBorder },
                   ]}
                 >
-                  <TypeIcon type={col.type} size={15} />
+                  <TypeIcon type={col.type} size={isCollapsed ? 20 : 22} />
                   {!isCollapsed && (
                     <Text style={[styles.headerLabel, { color: colors.textPrimary }]}>
                       {isPt ? col.pt : col.en}
@@ -381,7 +375,7 @@ const MonthCard = React.memo<MonthCardProps>(
               );
             })}
 
-            <View style={styles.balanceHeaderCell}>
+            <View style={[styles.balanceHeaderCell, { width: colBalW }]}>
               <Text style={[styles.headerLabel, { color: colors.textPrimary }]}>
                 {balancesHeaderLabel}
               </Text>
@@ -428,6 +422,7 @@ const MonthCard = React.memo<MonthCardProps>(
                         val={val}
                         isVirtual={isVirtual}
                         isCollapsed={collapsedCols.has(col.type)}
+                        colTypeW={colTypeW}
                         date={row.date}
                         formattedValue={row.formattedTotals[col.type]}
                         colors={colors}
@@ -441,7 +436,12 @@ const MonthCard = React.memo<MonthCardProps>(
                     onPress={() => onOpenBalanceDrawer(row.date)}
                     style={[
                       styles.balanceCell,
-                      { backgroundColor: row.semaphore.bg },
+                      {
+                        width: colBalW,
+                        backgroundColor: row.semaphore.bg,
+                        borderLeftWidth: 3,
+                        borderLeftColor: row.semaphore.accent,
+                      },
                     ]}
                   >
                     <Text
@@ -478,7 +478,7 @@ const MonthCard = React.memo<MonthCardProps>(
                       { borderRightColor: colors.cellBorder },
                     ]}
                   >
-                    <TypeIcon type={col.type} size={13} />
+                    <TypeIcon type={col.type} size={20} />
                   </Pressable>
                 );
               }
@@ -486,9 +486,12 @@ const MonthCard = React.memo<MonthCardProps>(
                 <Pressable
                   key={col.type}
                   onPress={() => onOpenMonthFooterDrawer(col.type, block.monthDate)}
-                  style={[styles.footerTypeCell, { borderRightColor: colors.cellBorder }]}
+                  style={[
+                    styles.footerTypeCell,
+                    { width: colTypeW, borderRightColor: colors.cellBorder },
+                  ]}
                 >
-                  <TypeIcon type={col.type} size={15} />
+                  <TypeIcon type={col.type} size={22} />
                   <Text
                     style={[styles.footerValue, { color: colors.textPrimary }]}
                     numberOfLines={1}
@@ -498,7 +501,7 @@ const MonthCard = React.memo<MonthCardProps>(
                 </Pressable>
               );
             })}
-            <View style={styles.balanceHeaderCell} />
+            <View style={[styles.balanceHeaderCell, { width: colBalW }]} />
           </View>
         </View>
       </View>
@@ -517,7 +520,7 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
   onSelectStartMonth,
   jumpTodayTick = 0,
 }) => {
-  const { colors, isDark } = useAppTheme();
+  const { colors, isDark, colorScheme } = useAppTheme();
   const { language, t } = useLanguage();
   const isPt = language === 'pt';
 
@@ -525,6 +528,9 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
   const [periodModalOpen, setPeriodModalOpen] = useState(false);
   const [periodPreset, setPeriodPreset] = useState<PeriodPreset>('current_plus_11');
   const [visibleMonthIdx, setVisibleMonthIdx] = useState(0);
+  const [viewportW, setViewportW] = useState(0);
+
+  const creditCards = useSQL<CreditCard>('SELECT * FROM credit_cards WHERE deleted_at IS NULL');
 
   const [hasOpenedDrawer, setHasOpenedDrawer] = useState(false);
   const [drawerState, setDrawerState] = useState<{
@@ -559,13 +565,26 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
     });
   }, []);
 
+  const { colTypeW, colBalW } = useMemo(() => {
+    if (viewportW <= 0 || viewportW >= 1074) {
+      return { colTypeW: COL_TYPE_W, colBalW: COL_BAL_W };
+    }
+    const available = Math.max(600, viewportW - 32) - COL_DAY_W - 2;
+    const defaultFlexTotal = COLUMNS.length * COL_TYPE_W + COL_BAL_W;
+    const scale = Math.min(1, available / defaultFlexTotal);
+    return {
+      colTypeW: Math.floor(COL_TYPE_W * scale),
+      colBalW: Math.floor(COL_BAL_W * scale),
+    };
+  }, [viewportW]);
+
   const monthCardWidth = useMemo(() => {
     let metricTotal = 0;
     for (const col of COLUMNS) {
-      metricTotal += collapsedCols.has(col.type) ? COL_TYPE_COLLAPSED_W : COL_TYPE_W;
+      metricTotal += collapsedCols.has(col.type) ? COL_TYPE_COLLAPSED_W : colTypeW;
     }
-    return COL_DAY_W + metricTotal + COL_BAL_W + 2;
-  }, [collapsedCols]);
+    return COL_DAY_W + metricTotal + colBalW + 2;
+  }, [collapsedCols, colTypeW, colBalW]);
 
   const monthStride = monthCardWidth + MONTH_GAP;
 
@@ -576,7 +595,6 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
   const contentWRef = useRef(0);
   const pendingScrollRef = useRef<{ instantX: number; targetX: number } | null>(null);
   const yearGlideDirRef = useRef<-1 | 0 | 1>(0);
-  const hasMountedRangeRef = useRef(false);
   const [yearGlideKey, setYearGlideKey] = useState(0);
 
   const rangeStart = useMemo(() => startOfMonth(startMonth), [startMonth]);
@@ -653,33 +671,6 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
     [onShiftMonths],
   );
 
-  useLayoutEffect(() => {
-    if (!hasMountedRangeRef.current) {
-      hasMountedRangeRef.current = true;
-      return;
-    }
-    const pending = pendingScrollRef.current;
-    if (pending) {
-      pendingScrollRef.current = null;
-      const targetIdx = Math.max(
-        0,
-        Math.min(monthsCount - 1, Math.floor(pending.targetX / monthStride)),
-      );
-      setVisibleMonthIdx(targetIdx);
-      scrollToX(pending.instantX, false);
-      scrollXRef.current = pending.targetX;
-      if (typeof requestAnimationFrame !== 'undefined') {
-        requestAnimationFrame(() => scrollToX(pending.targetX, true));
-      } else {
-        scrollToX(pending.targetX, true);
-      }
-    } else {
-      setVisibleMonthIdx(0);
-      scrollXRef.current = 0;
-      scrollToX(0, true);
-    }
-  }, [rangeStart, monthsCount, monthStride, scrollToX]);
-
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -704,19 +695,14 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
   const zeroCurrency = useMemo(() => formatCurrency(0, language), [language]);
 
   const monthBlocks = useMemo<MonthBlock[]>(() => {
-    const opening = calculateOpeningBalance(transactions, rangeStart);
-    const expanded = expandRecurringTransactions(transactions, rangeStart, rangeEnd);
-
-    const byDay = new Map<string, Transaction[]>();
-    for (const tx of expanded) {
-      const key = getDateKey(tx.date);
-      const list = byDay.get(key);
-      if (list) list.push(tx);
-      else byDay.set(key, [tx]);
-    }
-
-    let runningBalance = opening;
-    const today = startOfDay(new Date());
+    const ledger = computeDailyLedger({
+      transactions,
+      creditCards,
+      startDate: rangeStart,
+      endDate: rangeEnd,
+      dailyAllowance: dailyPredictionValue,
+    });
+    const dayByKey = new Map(ledger.days.map((d) => [d.dateKey, d]));
     const blocks: MonthBlock[] = [];
 
     for (let m = 0; m < monthsCount; m++) {
@@ -737,7 +723,8 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
 
       const rows: MonthDayRow[] = days.map((date, rowIdx) => {
         const dateKey = toDateKey(date);
-        const dayTxs = byDay.get(dateKey) ?? [];
+        const ledgerDay = dayByKey.get(dateKey);
+        const dayTxs = ledgerDay?.transactions ?? [];
         const isTodayRow = isToday(date);
         if (isTodayRow) todayRowIndex = rowIdx;
 
@@ -749,18 +736,13 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
           credit: 0,
         };
 
-        let hasRealDaily = false;
         for (const tx of dayTxs) {
           totals[tx.type] += Number(tx.amount) || 0;
-          if (tx.type === 'daily') hasRealDaily = true;
-          runningBalance += transactionDelta(tx);
         }
 
-        const isFuture = isAfter(startOfDay(date), today);
-        const isVirtualDaily = isFuture && !hasRealDaily && dailyPredictionValue > 0;
+        const isVirtualDaily = ledgerDay?.isVirtualDaily ?? false;
         if (isVirtualDaily) {
-          totals.daily = dailyPredictionValue;
-          runningBalance -= dailyPredictionValue;
+          totals.daily = ledgerDay?.virtualDailyAmount ?? dailyPredictionValue;
         }
 
         const formattedTotals: Record<TransactionType, string> = {
@@ -775,7 +757,7 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
           columnSums[col.type] += totals[col.type];
         }
 
-        const roundedBalance = Number(runningBalance.toFixed(2));
+        const roundedBalance = ledgerDay?.balance ?? ledger.openingBalance;
         const formattedBalance =
           roundedBalance === 0 ? zeroCurrency : formatCurrency(roundedBalance, language);
 
@@ -790,7 +772,7 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
           isVirtualDaily,
           balance: roundedBalance,
           formattedBalance,
-          semaphore: getBalanceSemaphore(roundedBalance, isDark),
+          semaphore: getBalanceSemaphore(roundedBalance, isDark, colorScheme),
           isChecked: checkedDates.has(dateKey),
         };
       });
@@ -807,7 +789,8 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
           columnSums.credit === 0 ? zeroCurrency : formatCurrency(columnSums.credit, language),
       };
 
-      const monthLong = formatMonthLong(mDate, language).toLowerCase();
+      const rawMonth = formatMonthLong(mDate, language);
+      const monthLong = rawMonth.charAt(0).toUpperCase() + rawMonth.slice(1);
       const title = isPt
         ? `${monthLong} de ${mDate.getFullYear()}`
         : `${monthLong} ${mDate.getFullYear()}`;
@@ -826,6 +809,7 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
     return blocks;
   }, [
     transactions,
+    creditCards,
     rangeStart,
     rangeEnd,
     monthsCount,
@@ -834,6 +818,7 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
     language,
     isPt,
     isDark,
+    colorScheme,
     zeroCurrency,
   ]);
 
@@ -853,23 +838,65 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
     }
   }, [todayMonthIndex, todayRowIdx, scrollVerticalToToday]);
 
-  // Smooth horizontal + vertical jump when `ir pra hoje` is clicked
-  useEffect(() => {
-    if (jumpTodayTick === 0) return;
-    setPeriodPreset('current_plus_11');
-    const targetMonthIdx = todayMonthIndex >= 0 ? todayMonthIndex : 0;
-    const targetX = targetMonthIdx * monthStride;
-    setVisibleMonthIdx(targetMonthIdx);
-    scrollXRef.current = targetX;
-    scrollToX(targetX, true);
-    if (todayRowIdx >= 0) {
-      if (typeof requestAnimationFrame !== 'undefined') {
-        requestAnimationFrame(() => scrollVerticalToToday(todayRowIdx, true));
-      } else {
-        scrollVerticalToToday(todayRowIdx, true);
+  // Coordinated horizontal + vertical scroll for rangeStart shifts and `ir pra hoje`
+  const prevRangeStartMsRef = useRef(rangeStart.getTime());
+  const prevJumpTodayTickRef = useRef(jumpTodayTick);
+  useLayoutEffect(() => {
+    const jumpChanged = jumpTodayTick !== prevJumpTodayTickRef.current;
+    const rangeChanged = rangeStart.getTime() !== prevRangeStartMsRef.current;
+    prevJumpTodayTickRef.current = jumpTodayTick;
+    prevRangeStartMsRef.current = rangeStart.getTime();
+
+    if (jumpChanged && jumpTodayTick > 0) {
+      pendingScrollRef.current = null;
+      setPeriodPreset('current_plus_11');
+      const targetMonthIdx = todayMonthIndex >= 0 ? todayMonthIndex : 0;
+      const targetX = targetMonthIdx * monthStride;
+      setVisibleMonthIdx(targetMonthIdx);
+      scrollXRef.current = targetX;
+      scrollToX(targetX, true);
+      if (todayRowIdx >= 0) {
+        if (typeof requestAnimationFrame !== 'undefined') {
+          requestAnimationFrame(() => scrollVerticalToToday(todayRowIdx, true));
+        } else {
+          scrollVerticalToToday(todayRowIdx, true);
+        }
       }
+      return;
     }
-  }, [jumpTodayTick, todayMonthIndex, todayRowIdx, monthStride, scrollToX, scrollVerticalToToday]);
+
+    if (!rangeChanged) return;
+
+    const pending = pendingScrollRef.current;
+    if (pending) {
+      pendingScrollRef.current = null;
+      const targetIdx = Math.max(
+        0,
+        Math.min(monthsCount - 1, Math.floor(pending.targetX / monthStride)),
+      );
+      setVisibleMonthIdx(targetIdx);
+      scrollToX(pending.instantX, false);
+      scrollXRef.current = pending.targetX;
+      if (typeof requestAnimationFrame !== 'undefined') {
+        requestAnimationFrame(() => scrollToX(pending.targetX, true));
+      } else {
+        scrollToX(pending.targetX, true);
+      }
+    } else {
+      setVisibleMonthIdx(0);
+      scrollXRef.current = 0;
+      scrollToX(0, true);
+    }
+  }, [
+    rangeStart,
+    jumpTodayTick,
+    monthsCount,
+    monthStride,
+    todayMonthIndex,
+    todayRowIdx,
+    scrollToX,
+    scrollVerticalToToday,
+  ]);
 
   const rangeLabel = useMemo(() => {
     const fmt = (d: Date) => {
@@ -942,15 +969,15 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
     }
   };
 
-  const dayHeaderLabel = t('ledger.day').toLowerCase();
-  const balancesHeaderLabel = t('ledger.balances').toLowerCase();
+  const dayHeaderLabel = t('ledger.day');
+  const balancesHeaderLabel = t('ledger.balances');
 
   return (
     <View style={[styles.root, { backgroundColor: colors.bg }]}>
       {/* Desktop Top Bar (56px) */}
       <View style={[styles.topBar, { borderBottomColor: colors.border }]}>
         <Text style={[styles.pageTitle, { color: colors.textPrimary }]}>
-          {t('tabs.ledger').toLowerCase()}
+          {t('tabs.ledger')}
         </Text>
 
         <View style={styles.rangeNav}>
@@ -1031,7 +1058,9 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
             setVisibleMonthIdx((prev) => (prev === nextIdx ? prev : nextIdx));
           }}
           onLayout={(e) => {
-            viewportWRef.current = e.nativeEvent.layout.width;
+            const w = e.nativeEvent.layout.width;
+            viewportWRef.current = w;
+            setViewportW((prev) => (Math.abs(prev - w) < 1 ? prev : w));
           }}
           onContentSizeChange={(w) => {
             contentWRef.current = w;
@@ -1047,6 +1076,8 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
                 block={block}
                 isRendered={isRendered}
                 monthCardWidth={monthCardWidth}
+                colTypeW={colTypeW}
+                colBalW={colBalW}
                 collapsedCols={collapsedCols}
                 colors={colors}
                 isPt={isPt}
@@ -1074,24 +1105,24 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
       >
         <View style={styles.periodBody}>
           <Text style={[styles.periodHeader, { color: colors.textMuted }]}>
-            {isPt ? 'mostrar' : 'show'}
+            {isPt ? 'Período' : 'Period'}
           </Text>
           {(
             [
               {
                 key: 'current_plus_11',
-                pt: 'mês atual + 11 meses',
-                en: 'current month + 11 months',
+                pt: 'Mês atual + 11 meses',
+                en: 'Current month + 11 months',
               },
               {
                 key: 'prev_plus_11',
-                pt: 'mês anterior + 11 meses',
-                en: 'previous month + 11 months',
+                pt: 'Mês anterior + 11 meses',
+                en: 'Previous month + 11 months',
               },
               {
                 key: 'current_year',
-                pt: 'ano atual',
-                en: 'current year',
+                pt: 'Ano atual',
+                en: 'Current year',
               },
             ] as { key: PeriodPreset; pt: string; en: string }[]
           ).map((opt) => (
@@ -1105,14 +1136,14 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
                   styles.periodOptionText,
                   {
                     color:
-                      periodPreset === opt.key ? colors.brand : colors.textPrimary,
+                      periodPreset === opt.key ? colors.brandText : colors.textPrimary,
                     fontWeight: periodPreset === opt.key ? '700' : '500',
                   },
                 ]}
               >
                 {isPt ? opt.pt : opt.en}
               </Text>
-              {periodPreset === opt.key && <Check size={16} color={colors.brand} />}
+              {periodPreset === opt.key && <Check size={16} color={colors.brandText} />}
             </Pressable>
           ))}
         </View>
@@ -1273,8 +1304,15 @@ const styles = StyleSheet.create({
   dayNum: { fontSize: 13, fontWeight: '700' },
   checkRibbon: {
     position: 'absolute',
-    top: 0,
-    right: 0,
+    top: 3,
+    right: 3,
+  },
+  checkDot: {
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   typeCell: {
     width: COL_TYPE_W,
@@ -1294,8 +1332,8 @@ const styles = StyleSheet.create({
     borderRightWidth: 1,
   },
   iconSlot: {
-    width: 24,
-    height: 24,
+    width: 26,
+    height: 26,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1307,16 +1345,16 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   placeholderCircle: {
-    width: 16,
-    height: 16,
-    borderRadius: 8,
+    width: 22,
+    height: 22,
+    borderRadius: 7,
   },
   placeholderCircleSmall: {
-    width: 10,
-    height: 10,
+    width: 14,
+    height: 14,
     borderRadius: 5,
   },
-  cellValue: { fontSize: 13, fontWeight: '600' },
+  cellValue: { fontSize: 13, fontWeight: '600', fontVariant: ['tabular-nums'] },
   balanceCell: {
     width: COL_BAL_W,
     height: '100%',
@@ -1324,7 +1362,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 12,
   },
-  balanceValue: { fontSize: 13, fontWeight: '700' },
+  balanceValue: { fontSize: 13, fontWeight: '700', fontVariant: ['tabular-nums'] },
   tableFooter: {
     flexDirection: 'row',
     height: 41,
@@ -1340,7 +1378,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     borderRightWidth: 1,
   },
-  footerValue: { fontSize: 13, fontWeight: '700' },
+  footerValue: { fontSize: 13, fontWeight: '700', fontVariant: ['tabular-nums'] },
   periodBody: {
     padding: 16,
     gap: 4,

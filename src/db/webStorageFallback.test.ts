@@ -57,4 +57,51 @@ describe('WebStorageSQLFallback', () => {
     );
     expect(store.query('SELECT * FROM daily_status WHERE date = ?', ['2026-11-30'])[0].is_checked).toBe(1);
   });
+
+  it('supports COALESCE(col, ?) in UPDATE SET while preserving ? parameter indexing', () => {
+    store.exec(
+      `INSERT INTO transactions (id, user_id, amount, type, date, updated_at, deleted_at)
+       VALUES (?, NULL, ?, ?, ?, ?, NULL)`,
+      ['tx-with-ts', 50, 'expense', '2026-11-30T12:00:00.000Z', '2026-11-01T10:00:00.000Z']
+    );
+    store.exec(
+      `INSERT INTO transactions (id, user_id, amount, type, date, updated_at, deleted_at)
+       VALUES (?, NULL, ?, ?, ?, NULL, NULL)`,
+      ['tx-null-ts', 75, 'expense', '2026-11-30T12:00:00.000Z']
+    );
+    // Force updated_at to null to simulate legacy unowned row without updated_at
+    store.exec('UPDATE transactions SET updated_at = NULL WHERE id = ?', ['tx-null-ts']);
+
+    const stampNow = '2026-12-01T00:00:00.000Z';
+    store.exec(
+      'UPDATE transactions SET user_id = ?, updated_at = COALESCE(updated_at, ?) WHERE user_id IS NULL',
+      ['user-123', stampNow]
+    );
+
+    const rows = store.query('SELECT * FROM transactions ORDER BY id ASC');
+    const withTs = rows.find((r) => r.id === 'tx-with-ts');
+    const nullTs = rows.find((r) => r.id === 'tx-null-ts');
+    expect(withTs?.user_id).toBe('user-123');
+    expect(withTs?.updated_at).toBe('2026-11-01T10:00:00.000Z');
+    expect(nullTs?.user_id).toBe('user-123');
+    expect(nullTs?.updated_at).toBe(stampNow);
+  });
+
+  it('supports atomic toggle via INSERT ... ON CONFLICT(date) DO UPDATE CASE WHEN', () => {
+    const toggleSql = `INSERT INTO daily_status (date, is_checked, updated_at, deleted_at)
+      VALUES (?, 1, ?, NULL)
+      ON CONFLICT(date) DO UPDATE SET
+        is_checked = CASE WHEN daily_status.is_checked = 1 THEN 0 ELSE 1 END,
+        updated_at = excluded.updated_at,
+        deleted_at = NULL`;
+
+    store.exec(toggleSql, ['2026-12-02', '2026-12-02T10:00:00.000Z']);
+    expect(store.query('SELECT * FROM daily_status WHERE date = ?', ['2026-12-02'])[0].is_checked).toBe(1);
+
+    store.exec(toggleSql, ['2026-12-02', '2026-12-02T10:01:00.000Z']);
+    expect(store.query('SELECT * FROM daily_status WHERE date = ?', ['2026-12-02'])[0].is_checked).toBe(0);
+
+    store.exec(toggleSql, ['2026-12-02', '2026-12-02T10:02:00.000Z']);
+    expect(store.query('SELECT * FROM daily_status WHERE date = ?', ['2026-12-02'])[0].is_checked).toBe(1);
+  });
 });

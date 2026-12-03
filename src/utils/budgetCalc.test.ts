@@ -20,4 +20,14 @@ describe('calculateDailyBudget', () => {
     const cats: BudgetCategory[] = [{ id: '1', userId: '', name: 'Test', monthlyAmount: 300 }];
     expect(calculateDailyBudget(cats, 0)).toEqual({ total: 300, daily: 0 });
   });
+
+  it('uses integer-cent precision and guards non-finite amounts/days', () => {
+    const cats: BudgetCategory[] = [
+      { id: '1', userId: '', name: 'A', monthlyAmount: 0.1 },
+      { id: '2', userId: '', name: 'B', monthlyAmount: 0.2 },
+      { id: '3', userId: '', name: 'Bad', monthlyAmount: Number.NaN },
+    ];
+    expect(calculateDailyBudget(cats, 3)).toEqual({ total: 0.3, daily: 0.1 });
+    expect(calculateDailyBudget(cats, Number.NaN)).toEqual({ total: 0.3, daily: 0 });
+  });
 });

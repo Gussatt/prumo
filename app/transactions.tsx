@@ -144,7 +144,11 @@ export default function TransactionsPage() {
   return (
     <View style={[styles.container, { backgroundColor: colors.bg, paddingTop: insets.top }]}>
       <View style={[styles.header, { borderBottomColor: colors.border }]}>
-        <Pressable onPress={() => router.back()} style={styles.backBtn} hitSlop={10}>
+        <Pressable
+          onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+          style={styles.backBtn}
+          hitSlop={10}
+        >
           <ChevronLeft size={24} color={colors.textSecondary} />
         </Pressable>
 

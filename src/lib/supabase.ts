@@ -40,13 +40,22 @@ const SecureStoreAdapter = {
       }
       return;
     }
-    await this.removeItem(key);
+    const oldCountStr = await SecureStore.getItemAsync(`${key}__chunks`);
+    const oldCount = oldCountStr ? parseInt(oldCountStr, 10) : 0;
+
     if (value.length <= CHUNK_SIZE) {
       await SecureStore.setItemAsync(key, value, {
         keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
       });
+      if (Number.isFinite(oldCount) && oldCount > 0) {
+        for (let i = 0; i < oldCount; i++) {
+          await SecureStore.deleteItemAsync(`${key}__chunk_${i}`).catch(() => {});
+        }
+      }
+      await SecureStore.deleteItemAsync(`${key}__chunks`).catch(() => {});
       return;
     }
+
     const chunks = Math.ceil(value.length / CHUNK_SIZE);
     for (let i = 0; i < chunks; i++) {
       const slice = value.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
@@ -57,6 +66,13 @@ const SecureStoreAdapter = {
     await SecureStore.setItemAsync(`${key}__chunks`, String(chunks), {
       keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
     });
+
+    await SecureStore.deleteItemAsync(key).catch(() => {});
+    if (Number.isFinite(oldCount) && oldCount > chunks) {
+      for (let i = chunks; i < oldCount; i++) {
+        await SecureStore.deleteItemAsync(`${key}__chunk_${i}`).catch(() => {});
+      }
+    }
   },
 
   async removeItem(key: string): Promise<void> {

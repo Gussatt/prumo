@@ -18,6 +18,15 @@ import { AuthRateLimiter, normalizeEmail, validateEmail, validatePassword } from
 
 export type SyncState = 'idle' | 'syncing' | 'synced' | 'error';
 
+function mapSupabaseAuthError(message?: string): string {
+  if (!message) return 'auth.generic_error';
+  if (/rate.?limit|too many requests/i.test(message)) return 'auth.rate_limited';
+  if (/invalid login|invalid credentials/i.test(message)) return 'auth.invalid_credentials';
+  if (/invalid email|unable to validate email/i.test(message)) return 'auth.invalid_email';
+  if (/password.*(weak|short|character|length|least)/i.test(message)) return 'auth.weak_password';
+  return 'auth.generic_error';
+}
+
 interface AuthActionResult {
   ok: boolean;
   error?: string;
@@ -52,24 +61,41 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const rateLimiter = useRef(new AuthRateLimiter());
   const isSyncingRef = useRef(false);
+  const authGenRef = useRef(0);
+  const pendingSyncUserRef = useRef<string | null>(null);
 
   const syncNowForUser = useCallback(async (userId: string): Promise<SyncResult | null> => {
-    if (!isSupabaseConfigured || isSyncingRef.current) return null;
-    isSyncingRef.current = true;
-    setSyncState('syncing');
-    setSyncError(null);
-    try {
-      const result = await runCloudSync(userId);
-      setLastSyncedAt(result.syncedAt);
-      setSyncState('synced');
-      return result;
-    } catch (err: any) {
-      setSyncError(err?.message || 'Sync failed');
-      setSyncState('error');
+    if (!isSupabaseConfigured) return null;
+    if (isSyncingRef.current) {
+      pendingSyncUserRef.current = userId;
       return null;
-    } finally {
-      isSyncingRef.current = false;
     }
+    const execute = async (targetUserId: string): Promise<SyncResult | null> => {
+      const gen = authGenRef.current;
+      isSyncingRef.current = true;
+      setSyncState('syncing');
+      setSyncError(null);
+      try {
+        const result = await runCloudSync(targetUserId);
+        if (gen !== authGenRef.current) return null;
+        setLastSyncedAt(result.syncedAt);
+        setSyncState('synced');
+        return result;
+      } catch (err: any) {
+        if (gen !== authGenRef.current) return null;
+        setSyncError(err?.message || 'Sync failed');
+        setSyncState('error');
+        return null;
+      } finally {
+        isSyncingRef.current = false;
+        const queuedUserId = pendingSyncUserRef.current;
+        pendingSyncUserRef.current = null;
+        if (queuedUserId && gen === authGenRef.current) {
+          void execute(queuedUserId);
+        }
+      }
+    };
+    return execute(userId);
   }, []);
 
   useEffect(() => {
@@ -99,6 +125,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (nextSession?.user?.id) {
         syncNowForUser(nextSession.user.id);
       } else {
+        authGenRef.current += 1;
+        pendingSyncUserRef.current = null;
         setSyncState('idle');
         setSyncError(null);
       }
@@ -163,7 +191,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
 
       if (error) {
-        return { ok: false, error: error.message };
+        return { ok: false, error: mapSupabaseAuthError(error.message) };
       }
 
       const needsEmailVerification = !data.session;
@@ -192,7 +220,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
 
       if (error) {
-        return { ok: false, error: error.message };
+        return { ok: false, error: mapSupabaseAuthError(error.message) };
       }
 
       if (Platform.OS !== 'web' && data?.url) {
@@ -212,12 +240,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     const { error } = await supabase.auth.resetPasswordForEmail(email);
     if (error) {
-      return { ok: false, error: error.message };
+      return { ok: false, error: mapSupabaseAuthError(error.message) };
     }
     return { ok: true };
   }, []);
 
   const signOut = useCallback(async () => {
+    authGenRef.current += 1;
+    pendingSyncUserRef.current = null;
     if (supabase) {
       await supabase.auth.signOut();
     }
@@ -239,16 +269,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const { error } = await supabase.rpc('delete_my_account');
       if (error) {
-        return { ok: false, error: error.message };
+        return { ok: false, error: mapSupabaseAuthError(error.message) };
       }
+      authGenRef.current += 1;
+      pendingSyncUserRef.current = null;
       await db.clearAllLocalData();
       await supabase.auth.signOut().catch(() => {});
       setSession(null);
       setSyncState('idle');
       setLastSyncedAt(null);
       return { ok: true };
-    } catch (err: any) {
-      return { ok: false, error: err?.message || 'Account deletion failed' };
+    } catch {
+      return { ok: false, error: 'auth.generic_error' };
     }
   }, [session]);
 

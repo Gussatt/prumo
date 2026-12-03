@@ -40,6 +40,18 @@ export default function SignUpScreen() {
   const strengthColor =
     pwCheck.score <= 1 ? colors.red : pwCheck.score <= 2 ? colors.yellow : colors.green;
 
+  const resolveError = (code?: string) => {
+    if (!code) return t('auth.generic_error');
+    if (code.startsWith('rate_limit:')) {
+      const secs = code.split(':')[1];
+      return `${t('auth.rate_limited')} (${secs}s)`;
+    }
+    if (code.startsWith('auth.')) {
+      return t(code);
+    }
+    return t('auth.generic_error');
+  };
+
   const handleSignUp = async () => {
     setErrorMsg(null);
     if (password !== confirmPassword) {
@@ -52,7 +64,7 @@ export default function SignUpScreen() {
     setSubmitting(false);
 
     if (!res.ok) {
-      setErrorMsg(res.error ? t(res.error) : t('auth.generic_error'));
+      setErrorMsg(resolveError(res.error));
       return;
     }
 
@@ -72,7 +84,7 @@ export default function SignUpScreen() {
     const res = await signInWithOAuth(provider);
     setSubmitting(false);
     if (!res.ok) {
-      setErrorMsg(res.error ? t(res.error) : t('auth.generic_error'));
+      setErrorMsg(resolveError(res.error));
     }
   };
 

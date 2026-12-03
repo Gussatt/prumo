@@ -23,42 +23,42 @@ const ADD_OPTIONS: {
 }[] = [
   {
     type: 'income',
-    ptLabel: 'entrada',
-    enLabel: 'income',
-    ptDesc: 'salário, comissão, vales',
-    enDesc: 'salary, bonus, allowances',
+    ptLabel: 'Entrada',
+    enLabel: 'Income',
+    ptDesc: 'Salário, comissão, vales',
+    enDesc: 'Salary, bonus, allowances',
     iconName: 'entradas',
   },
   {
     type: 'expense',
-    ptLabel: 'saída',
-    enLabel: 'expense',
-    ptDesc: 'gastos fixos, boletos, aluguel',
-    enDesc: 'fixed bills, rent, utilities',
+    ptLabel: 'Saída',
+    enLabel: 'Expense',
+    ptDesc: 'Gastos fixos, boletos, aluguel',
+    enDesc: 'Fixed bills, rent, utilities',
     iconName: 'saidas',
   },
   {
     type: 'daily',
-    ptLabel: 'diário',
-    enLabel: 'daily',
-    ptDesc: 'gastos variáveis, compras',
-    enDesc: 'day-to-day variable spending',
+    ptLabel: 'Diário',
+    enLabel: 'Daily',
+    ptDesc: 'Gastos variáveis, compras',
+    enDesc: 'Day-to-day variable spending',
     iconName: 'diario',
   },
   {
     type: 'savings',
-    ptLabel: 'economia',
-    enLabel: 'savings',
-    ptDesc: 'reservas, investimentos',
-    enDesc: 'reserves, investments',
+    ptLabel: 'Economia',
+    enLabel: 'Savings',
+    ptDesc: 'Reservas, investimentos',
+    enDesc: 'Reserves, investments',
     iconName: 'economia',
   },
   {
     type: 'credit',
-    ptLabel: 'gastos com cartão',
-    enLabel: 'credit card',
-    ptDesc: 'compras no crédito, parcelas',
-    enDesc: 'credit purchases, installments',
+    ptLabel: 'Gastos com cartão',
+    enLabel: 'Credit card',
+    ptDesc: 'Compras no crédito, parcelas',
+    enDesc: 'Credit purchases, installments',
     iconName: 'cartao',
   },
 ];
@@ -73,7 +73,7 @@ export const TransactionTypeModal: React.FC<Props> = ({ isOpen, onClose, onSelec
     <ResponsiveModal visible={isOpen} onClose={onClose} maxWidth={340}>
       <View style={[styles.header, { borderBottomColor: colors.border }]}>
         <Text style={[styles.title, { color: colors.textPrimary }]}>
-          {isPt ? 'adicionar' : 'add'}
+          {isPt ? 'Adicionar' : 'Add'}
         </Text>
         <Pressable
           onPress={onClose}

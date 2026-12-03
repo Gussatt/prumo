@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { View, Text, StyleSheet, Pressable, useWindowDimensions } from 'react-native';
 import { useSQL, useConfigValue } from '../src/db/db';
-import type { BudgetCategory, Transaction } from '../src/db/db';
+import type { BudgetCategory, CreditCard, Transaction } from '../src/db/db';
 import { calculateProjection } from '../src/utils/projection';
 import { HorizonteGrid } from '../src/components/Ledger/HorizonteGrid';
 import { BalanceMovementsDrawer } from '../src/components/Ledger/BalanceMovementsDrawer';
@@ -46,6 +46,9 @@ export default function HorizonteScreen() {
   const categories = useSQL<BudgetCategory>(
     'SELECT * FROM budget_categories WHERE deleted_at IS NULL',
   );
+  const creditCards = useSQL<CreditCard>(
+    'SELECT * FROM credit_cards WHERE deleted_at IS NULL',
+  );
   const allTransactions = useSQL<Transaction>(
     'SELECT * FROM transactions WHERE deleted_at IS NULL',
   );
@@ -73,8 +76,18 @@ export default function HorizonteScreen() {
         filteredTransactions,
         effectiveMonths,
         language,
+        undefined,
+        creditCards,
       ),
-    [now, balanceAtStartOfMonth, dailyPlanned, filteredTransactions, effectiveMonths, language],
+    [
+      now,
+      balanceAtStartOfMonth,
+      dailyPlanned,
+      filteredTransactions,
+      effectiveMonths,
+      language,
+      creditCards,
+    ],
   );
 
   const handleBack = () => {
@@ -96,8 +109,8 @@ export default function HorizonteScreen() {
           <Text style={[styles.title, { color: colors.textPrimary }]}>
             {isDesktop
               ? isPt
-                ? 'horizonte de saldos'
-                : 'balance horizon'
+                ? 'Projeção de saldos'
+                : 'Balance forecast'
               : t('horizonte.title')}
           </Text>
         </View>
@@ -129,7 +142,7 @@ export default function HorizonteScreen() {
                 <Text
                   style={[
                     styles.rangeText,
-                    { color: active ? (isDark ? '#1D1F23' : '#FFFFFF') : colors.textSecondary },
+                    { color: active ? colors.bg : colors.textSecondary },
                   ]}
                 >
                   {t(`horizonte.months_${m}`)}

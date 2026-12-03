@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import * as Crypto from 'expo-crypto';
 import { db, nowIso } from '../db/db';
 import type { Transaction } from '../db/db';
+import { supabase } from '../lib/supabase';
 import { findMatchingTagId } from '../utils/autoTag';
 import { parseDateKey, toLocalNoonDate } from '../utils/dateKey';
 import {
@@ -44,6 +45,8 @@ export const useTransaction = (
               ...rows[0],
               date: toLocalNoonDate(rows[0].date),
             });
+          } else {
+            setDbData(undefined);
           }
           setDbLoading(false);
         })
@@ -102,6 +105,11 @@ export const useTransaction = (
     const amount = Number(data.amount) || 0;
     const dateToStore = toLocalNoonDate(data.date ?? new Date());
     const now = nowIso();
+    let currentUserId: string | null = null;
+    if (supabase) {
+      const { data: sessionData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+      currentUserId = sessionData.session?.user?.id ?? null;
+    }
 
     // New installment purchase (Compra Parcelada): generate N monthly transactions atomically
     if (!id && installments && installments.count >= 2) {
@@ -122,16 +130,17 @@ export const useTransaction = (
         for (const tx of generated) {
           await db.exec(
             `INSERT INTO transactions (
-               id, amount, type, date, description, tag_id, card_id, is_recurring,
+               id, user_id, amount, type, date, description, tag_id, card_id, is_recurring,
                recurring_frequency, recurring_indefinite, recurring_count,
                installment_group_id, installment_index, installment_total,
                updated_at, deleted_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, 1, NULL, ?, ?, ?, ?, NULL)`,
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 1, NULL, ?, ?, ?, ?, NULL)`,
             [
               tx.id,
+              currentUserId,
               tx.amount,
               tx.type,
-              tx.date,
+              tx.date instanceof Date ? tx.date.toISOString() : tx.date,
               tx.description,
               tx.tagId || null,
               data.cardId || null,
@@ -163,20 +172,20 @@ export const useTransaction = (
     if (id) {
       await db.exec(
         `UPDATE transactions
-         SET amount = ?, type = ?, date = ?, description = ?, tag_id = ?, card_id = ?, is_recurring = ?,
+         SET user_id = COALESCE(?, user_id), amount = ?, type = ?, date = ?, description = ?, tag_id = ?, card_id = ?, is_recurring = ?,
              recurring_frequency = ?, recurring_indefinite = ?, recurring_count = ?,
              updated_at = ?, deleted_at = NULL
          WHERE id = ?`,
-        [...params, id]
+        [currentUserId, ...params, id]
       );
     } else {
       const newId = Crypto.randomUUID();
       await db.exec(
-        `INSERT INTO transactions (id, amount, type, date, description, tag_id, card_id, is_recurring,
+        `INSERT INTO transactions (id, user_id, amount, type, date, description, tag_id, card_id, is_recurring,
                                    recurring_frequency, recurring_indefinite, recurring_count,
                                    updated_at, deleted_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
-        [newId, ...params]
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+        [newId, currentUserId, ...params]
       );
     }
   };

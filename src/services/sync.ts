@@ -81,6 +81,7 @@ export interface LocalSyncStore {
 }
 
 export interface RemoteSyncStore {
+  partialSchemaSkipped?: boolean;
   upsertBatch(table: SyncTableName, rows: SyncableRecord[], serverNowIso?: string): Promise<void>;
   fetchModifiedAfter(
     table: SyncTableName,
@@ -97,6 +98,22 @@ export interface SyncResult {
 }
 
 const UPLOAD_BATCH_SIZE = 200;
+
+function getSyncRowKey(table: SyncTableName, row: SyncableRecord): string {
+  if (table === 'daily_status') return String(row.date ?? '');
+  if (table === 'user_config') return String(row.key ?? '');
+  return String(row.id ?? '');
+}
+
+function maxIsoTimestamp(a: string | null, b: string | null | undefined): string | null {
+  if (!b) return a;
+  const bTs = Date.parse(b);
+  if (!Number.isFinite(bTs)) return a;
+  if (!a) return b;
+  const aTs = Date.parse(a);
+  if (!Number.isFinite(aTs)) return b;
+  return bTs > aTs ? b : a;
+}
 
 async function pushInBatches(
   remote: RemoteSyncStore,
@@ -145,46 +162,66 @@ export async function syncWithCloud(
   const syncStartedAt = nowIsoFn();
   let pushedCount = 0;
   let pulledCount = 0;
+  let maxPulledSyncedAt: string | null = null;
+  const pulledWinnerKeys = new Map<SyncTableName, Set<string>>();
 
-  // 1. Push local changes (all rows on first migration, or rows updated since last_synced_at)
-  const pushSince = migratedUserId !== userId ? null : lastSyncedAt;
-  for (const table of SYNC_TABLES_ORDER) {
-    const localRows = await local.getRowsModifiedAfter(table, pushSince);
-    const sanitized = localRows
-      .filter((r) => !(table === 'user_config' && LOCAL_ONLY_CONFIG_KEYS.has(String(r.key))))
-      .map((r) => ({ ...r, user_id: userId }));
-
-    pushedCount += await pushInBatches(remote, table, sanitized, syncStartedAt);
-  }
-
-  // 2. Pull remote changes and merge using LWW + tombstone conflict resolution
+  // 1. Pull remote changes and merge BEFORE pushing so newer remote edits/tombstones
+  //    win locally and are not overwritten or redundantly re-pushed.
   for (const table of SYNC_TABLES_ORDER) {
     const remoteRows = await remote.fetchModifiedAfter(table, userId, lastSyncedAt);
     const winners: SyncableRecord[] = [];
+    const winnerKeys = new Set<string>();
     for (const remoteRow of remoteRows) {
+      maxPulledSyncedAt = maxIsoTimestamp(
+        maxPulledSyncedAt,
+        typeof remoteRow.synced_at === 'string' ? remoteRow.synced_at : null
+      );
       if (table === 'user_config' && LOCAL_ONLY_CONFIG_KEYS.has(String(remoteRow.key))) {
         continue;
       }
       const localRow = await local.getRowByKey(table, remoteRow);
       if (resolveSyncConflict(localRow, remoteRow) === 'remote') {
         winners.push(remoteRow);
+        winnerKeys.add(getSyncRowKey(table, remoteRow));
       }
     }
+    pulledWinnerKeys.set(table, winnerKeys);
     if (winners.length > 0) {
       await local.upsertRows(table, winners);
       pulledCount += winners.length;
     }
   }
 
-  // Persist sync checkpoints only after both push and pull succeeded cleanly
+  // 2. Push local changes (all rows on first migration, or rows updated since last_synced_at)
+  const pushSince = migratedUserId !== userId ? null : lastSyncedAt;
+  for (const table of SYNC_TABLES_ORDER) {
+    const localRows = await local.getRowsModifiedAfter(table, pushSince);
+    const winnerKeys = pulledWinnerKeys.get(table);
+    const sanitized = localRows
+      .filter((r) => !(table === 'user_config' && LOCAL_ONLY_CONFIG_KEYS.has(String(r.key))))
+      .filter((r) => !winnerKeys?.has(getSyncRowKey(table, r)))
+      .map((r) => ({ ...r, user_id: userId }));
+
+    pushedCount += await pushInBatches(remote, table, sanitized, syncStartedAt);
+  }
+
+  // Persist sync checkpoints only after both pull and push succeeded cleanly.
+  // Advance last_synced_at using server MAX(synced_at) from pulled rows (never an
+  // ahead-of-server client clock), and do not advance if partial-schema fallback
+  // skipped credit_cards/card_id data.
   await local.setConfig('last_signed_in_user_id', userId);
   await local.setConfig('cloud_migrated_user_id', userId);
-  await local.setConfig('last_synced_at', syncStartedAt);
+  const nextLastSyncedAt = remote.partialSchemaSkipped
+    ? lastSyncedAt
+    : (maxPulledSyncedAt ?? lastSyncedAt);
+  if (nextLastSyncedAt) {
+    await local.setConfig('last_synced_at', nextLastSyncedAt);
+  }
 
   return {
     migratedCount,
     pushedCount,
     pulledCount,
-    syncedAt: syncStartedAt,
+    syncedAt: nextLastSyncedAt ?? syncStartedAt,
   };
 }

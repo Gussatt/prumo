@@ -1,0 +1,241 @@
+import React from 'react';
+import { View, Text, Pressable, StyleSheet } from 'react-native';
+import { Check, Moon, Sun, X } from 'lucide-react-native';
+import { COLOR_SCHEME_LIST, useAppTheme } from '../../styles/theme';
+import { useLanguage } from '../../context/LanguageContext';
+
+interface ThemeSchemePickerProps {
+  onClose?: () => void;
+  compact?: boolean;
+}
+
+/**
+ * Reusable Light/Dark + 5-palette color scheme selector for Prumo.
+ */
+export const ThemeSchemePicker: React.FC<ThemeSchemePickerProps> = ({
+  onClose,
+  compact = false,
+}) => {
+  const { colors, isDark, colorScheme, setColorScheme, toggleTheme } = useAppTheme();
+  const { language } = useLanguage();
+  const isPt = language === 'pt';
+
+  return (
+    <View style={[styles.container, compact && styles.containerCompact]}>
+      {!compact && (
+        <View style={styles.header}>
+          <Text style={[styles.title, { color: colors.textPrimary }]}>
+            {isPt ? 'Aparência e cores' : 'Appearance & colors'}
+          </Text>
+          {onClose && (
+            <Pressable onPress={onClose} hitSlop={8} style={styles.closeBtn}>
+              <X size={20} color={colors.textPrimary} />
+            </Pressable>
+          )}
+        </View>
+      )}
+
+      {/* Light / Dark Segmented Toggle */}
+      {!compact && (
+        <View
+          style={[
+            styles.modeTrack,
+            { backgroundColor: colors.surface, borderColor: colors.border },
+          ]}
+        >
+          <Pressable
+            onPress={() => {
+              if (!isDark) toggleTheme();
+            }}
+            style={[
+              styles.modeBtn,
+              isDark && { backgroundColor: colors.cardBg, borderColor: colors.border, borderWidth: 1 },
+            ]}
+          >
+            <Moon size={14} color={isDark ? colors.brandText : colors.textSecondary} />
+            <Text
+              style={[
+                styles.modeLabel,
+                { color: isDark ? colors.textPrimary : colors.textSecondary },
+              ]}
+            >
+              {isPt ? 'Escuro' : 'Dark'}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => {
+              if (isDark) toggleTheme();
+            }}
+            style={[
+              styles.modeBtn,
+              !isDark && { backgroundColor: colors.cardBg, borderColor: colors.border, borderWidth: 1 },
+            ]}
+          >
+            <Sun size={14} color={!isDark ? colors.brandText : colors.textSecondary} />
+            <Text
+              style={[
+                styles.modeLabel,
+                { color: !isDark ? colors.textPrimary : colors.textSecondary },
+              ]}
+            >
+              {isPt ? 'Claro' : 'Light'}
+            </Text>
+          </Pressable>
+        </View>
+      )}
+
+      {/* 5 Color Scheme Cards */}
+      <View style={styles.list}>
+        {COLOR_SCHEME_LIST.map((scheme) => {
+          const selected = scheme.id === colorScheme;
+          const surfaceSet = isDark ? scheme.dark : scheme.light;
+          const sageHex = isDark ? scheme.status.greenDark : scheme.status.green;
+
+          return (
+            <Pressable
+              key={scheme.id}
+              accessibilityLabel={isPt ? scheme.ptName : scheme.enName}
+              onPress={() => setColorScheme(scheme.id)}
+              style={({ hovered, pressed }: any) => [
+                styles.schemeRow,
+                {
+                  borderColor: selected ? colors.brand : colors.border,
+                  backgroundColor: selected
+                    ? colors.brandSoft
+                    : hovered || pressed
+                      ? colors.surface
+                      : colors.cardBg,
+                },
+              ]}
+            >
+              <View style={styles.swatches}>
+                <View
+                  style={[
+                    styles.swatchDot,
+                    { backgroundColor: surfaceSet.bg, borderColor: colors.border, borderWidth: 1 },
+                  ]}
+                />
+                <View
+                  style={[
+                    styles.swatchDot,
+                    styles.swatchOverlap,
+                    { backgroundColor: surfaceSet.brand },
+                  ]}
+                />
+                <View
+                  style={[
+                    styles.swatchDot,
+                    styles.swatchOverlap,
+                    { backgroundColor: sageHex },
+                  ]}
+                />
+              </View>
+
+              <View style={styles.textCol}>
+                <Text style={[styles.schemeName, { color: colors.textPrimary }]}>
+                  {isPt ? scheme.ptName : scheme.enName}
+                </Text>
+                <Text style={[styles.schemeMood, { color: colors.textSecondary }]}>
+                  {isPt ? scheme.ptMood : scheme.enMood}
+                </Text>
+              </View>
+
+              {selected && (
+                <View style={[styles.checkCircle, { backgroundColor: colors.brand }]}>
+                  <Check size={13} color={colors.brandOn} strokeWidth={3} />
+                </View>
+              )}
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+};
+
+const styles = StyleSheet.create({
+  container: {
+    padding: 18,
+    gap: 14,
+  },
+  containerCompact: {
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    gap: 10,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  title: {
+    fontSize: 17,
+    fontWeight: '700',
+  },
+  closeBtn: {
+    padding: 4,
+  },
+  modeTrack: {
+    flexDirection: 'row',
+    padding: 4,
+    borderRadius: 12,
+    borderWidth: 1,
+    gap: 4,
+  },
+  modeBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 8,
+    borderRadius: 9,
+  },
+  modeLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  list: {
+    gap: 8,
+  },
+  schemeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1.5,
+  },
+  swatches: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  swatchDot: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+  },
+  swatchOverlap: {
+    marginLeft: -5,
+  },
+  textCol: {
+    flex: 1,
+    gap: 1,
+  },
+  schemeName: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  schemeMood: {
+    fontSize: 12,
+  },
+  checkCircle: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});

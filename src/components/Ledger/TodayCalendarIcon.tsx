@@ -8,110 +8,80 @@ interface TodayCalendarIconProps {
 }
 
 /**
- * Orange-topped calendar icon showing today's day number.
- * `size="sm"` fits cleanly in a 24x24 desktop sidebar icon slot; `size="md"` fits mobile headers.
+ * Prumo teal-accented Today badge displaying the current day of the month.
  */
 export const TodayCalendarIcon = React.memo<TodayCalendarIconProps>(({ day, size = 'md' }) => {
-  const { colors, isDark } = useAppTheme();
+  const { colors } = useAppTheme();
   const displayDay = day ?? new Date().getDate();
   const isSm = size === 'sm';
 
   return (
-    <View style={isSm ? styles.wrapperSm : styles.wrapper}>
-      <View style={isSm ? styles.pinsRowSm : styles.pinsRow}>
-        <View style={[isSm ? styles.pinSm : styles.pin, { backgroundColor: colors.textPrimary }]} />
-        <View style={[isSm ? styles.pinSm : styles.pin, { backgroundColor: colors.textPrimary }]} />
-      </View>
+    <View
+      style={[
+        isSm ? styles.badgeSm : styles.badgeMd,
+        {
+          borderColor: colors.brandText,
+          backgroundColor: colors.brandSoft,
+        },
+      ]}
+    >
       <View
         style={[
-          isSm ? styles.cardSm : styles.card,
-          { backgroundColor: isDark ? colors.surface : '#EDEDEE' },
+          isSm ? styles.dotPillSm : styles.dotPillMd,
+          { backgroundColor: colors.brandText },
+        ]}
+      />
+      <Text
+        style={[
+          isSm ? styles.dayTextSm : styles.dayTextMd,
+          { color: colors.brandText },
         ]}
       >
-        <View style={[isSm ? styles.topStripSm : styles.topStrip, { backgroundColor: colors.brand }]} />
-        <View style={styles.body}>
-          <Text style={[isSm ? styles.dayTextSm : styles.dayText, { color: colors.textPrimary }]}>
-            {displayDay}
-          </Text>
-        </View>
-      </View>
+        {displayDay}
+      </Text>
     </View>
   );
 });
 
 const styles = StyleSheet.create({
-  wrapper: {
-    width: 30,
-    height: 32,
-    alignItems: 'center',
-    justifyContent: 'flex-end',
-  },
-  wrapperSm: {
+  badgeSm: {
     width: 24,
     height: 24,
-    alignItems: 'center',
-    justifyContent: 'flex-end',
-    paddingBottom: 2,
-  },
-  pinsRow: {
-    position: 'absolute',
-    top: 1,
-    width: 18,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    zIndex: 2,
-  },
-  pinsRowSm: {
-    position: 'absolute',
-    top: 1,
-    width: 12,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    zIndex: 2,
-  },
-  pin: {
-    width: 3,
-    height: 6,
-    borderRadius: 1.5,
-  },
-  pinSm: {
-    width: 2,
-    height: 4,
-    borderRadius: 1,
-  },
-  card: {
-    width: 28,
-    height: 28,
-    borderRadius: 5,
-    overflow: 'hidden',
-  },
-  cardSm: {
-    width: 20,
-    height: 19,
-    borderRadius: 4,
-    overflow: 'hidden',
-  },
-  topStrip: {
-    height: 7,
-    width: '100%',
-  },
-  topStripSm: {
-    height: 5,
-    width: '100%',
-  },
-  body: {
-    flex: 1,
+    borderRadius: 7,
+    borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 1.5,
   },
-  dayText: {
-    fontSize: 13,
-    fontWeight: '800',
-    marginTop: -1,
+  badgeMd: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+  },
+  dotPillSm: {
+    width: 8,
+    height: 2.5,
+    borderRadius: 1.25,
+  },
+  dotPillMd: {
+    width: 10,
+    height: 3,
+    borderRadius: 1.5,
   },
   dayTextSm: {
     fontSize: 10.5,
-    lineHeight: 12,
+    lineHeight: 11.5,
     fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  dayTextMd: {
+    fontSize: 12.5,
+    lineHeight: 13.5,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
   },
 });

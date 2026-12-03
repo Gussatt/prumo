@@ -6,9 +6,10 @@ import type { Transaction, Tag } from '../db/db';
 export type MetricType = 'calcSaldos' | 'calcPerformance' | 'calcEconomizado' | 'calcCustoVida' | 'calcDiarioMedio';
 
 export const filterTransactionsByMetric = (transactions: Transaction[], tags: Tag[], metric: MetricType) => {
+  const tagMap = new Map<string, Tag>(tags.map(tag => [tag.id, tag]));
   return transactions.filter(t => {
     if (!t.tagId) return true;
-    const tag = tags.find(tag => tag.id === t.tagId);
+    const tag = tagMap.get(t.tagId);
     if (!tag) return true;
     return tag[metric];
   });

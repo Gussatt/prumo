@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Animated,
+  DimensionValue,
   Easing,
   Modal,
   Pressable,
@@ -9,6 +10,7 @@ import {
   useWindowDimensions,
   KeyboardAvoidingView,
   Platform,
+  type ViewProps,
   type ViewStyle,
   type StyleProp,
 } from 'react-native';
@@ -18,6 +20,20 @@ import { MOTION, SPRING } from '../../utils/motionConfig';
 
 const DESKTOP_BREAKPOINT = 900;
 const IS_WEB = Platform.OS === 'web';
+
+type WebViewStyle = ViewStyle & {
+  transition?: string;
+};
+
+type WebDialogProps = Partial<ViewProps> & {
+  role?: string;
+  'aria-modal'?: boolean;
+  tabIndex?: number;
+  onClick?: (e: { stopPropagation: () => void }) => void;
+};
+
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 interface ResponsiveModalProps {
   visible: boolean;
@@ -55,6 +71,8 @@ export const ResponsiveModal: React.FC<ResponsiveModalProps> = ({
   const raf1Ref = useRef<number | undefined>(undefined);
   const raf2Ref = useRef<number | undefined>(undefined);
   const animRef = useRef<Animated.CompositeAnimation | null>(null);
+  const dialogRef = useRef<View>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (exitTimerRef.current) clearTimeout(exitTimerRef.current);
@@ -141,28 +159,99 @@ export const ResponsiveModal: React.FC<ResponsiveModalProps> = ({
   }, [visible, backdropOpacity, cardProgress]);
 
   useEffect(() => {
-    if (!IS_WEB || !visible || typeof window === 'undefined') return;
+    if (!IS_WEB || typeof document === 'undefined' || typeof window === 'undefined') return;
+
+    if (!visible) {
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev && prev.isConnected && typeof prev.focus === 'function') {
+        prev.focus();
+      }
+      return;
+    }
+
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
+
+    const focusRaf = requestAnimationFrame(() => {
+      const dialogEl = dialogRef.current as unknown as HTMLElement | null;
+      if (!dialogEl) return;
+      if (dialogEl.contains(document.activeElement)) return;
+      const focusables = Array.from(
+        dialogEl.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+      ).filter((el) => el.getAttribute('aria-hidden') !== 'true');
+      if (focusables.length > 0) {
+        focusables[0].focus();
+      } else {
+        dialogEl.focus();
+      }
+    });
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
+        return;
+      }
+
+      if (e.key === 'Tab') {
+        const dialogEl = dialogRef.current as unknown as HTMLElement | null;
+        if (!dialogEl) return;
+        const focusables = Array.from(
+          dialogEl.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+        ).filter((el) => el.getAttribute('aria-hidden') !== 'true');
+
+        if (focusables.length === 0) {
+          e.preventDefault();
+          dialogEl.focus();
+          return;
+        }
+
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+
+        if (e.shiftKey) {
+          if (active === first || !dialogEl.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !dialogEl.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
+
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      cancelAnimationFrame(focusRaf);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [visible, onClose]);
 
-  const resolvedMaxHeight = isDesktop
+  const resolvedMaxHeight: DimensionValue | undefined = isDesktop
     ? IS_WEB
-      ? ('85vh' as any)
+      ? ('85vh' as unknown as DimensionValue)
       : maxHeight
     : IS_WEB
-      ? ('82vh' as any)
+      ? ('82vh' as unknown as DimensionValue)
       : maxHeight;
 
+  const webDialogProps: WebDialogProps = IS_WEB
+    ? {
+        role: 'dialog',
+        'aria-modal': true,
+        tabIndex: -1,
+        onClick: (e) => e.stopPropagation(),
+      }
+    : {};
+
   const cardInner = (
-    <Pressable
-      onPress={() => {}}
+    <View
+      ref={dialogRef}
+      accessibilityViewIsModal
+      onStartShouldSetResponder={() => true}
+      {...webDialogProps}
       style={[
         styles.baseCard,
         {
@@ -192,7 +281,7 @@ export const ResponsiveModal: React.FC<ResponsiveModalProps> = ({
         </View>
       )}
       {children}
-    </Pressable>
+    </View>
   );
 
   if (IS_WEB) {
@@ -210,7 +299,7 @@ export const ResponsiveModal: React.FC<ResponsiveModalProps> = ({
             {
               opacity: entered ? 1 : 0,
               transition: 'opacity 160ms ease-out',
-            } as any,
+            } as WebViewStyle,
           ]}
         >
           <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
@@ -228,7 +317,7 @@ export const ResponsiveModal: React.FC<ResponsiveModalProps> = ({
                     ]
                   : [{ translateY: entered ? 0 : 28 }],
                 transition: 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)',
-              } as any,
+              } as WebViewStyle,
             ]}
           >
             {cardInner}

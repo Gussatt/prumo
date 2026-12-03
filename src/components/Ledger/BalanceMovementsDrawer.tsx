@@ -34,12 +34,12 @@ interface BalanceMovementsDrawerProps {
 }
 
 const FILTERS: { key: DrawerFilterType; pt: string; en: string }[] = [
-  { key: 'all', pt: 'todas', en: 'all' },
-  { key: 'income', pt: 'entradas', en: 'income' },
-  { key: 'expense', pt: 'saídas', en: 'expenses' },
-  { key: 'daily', pt: 'diários', en: 'daily' },
-  { key: 'savings', pt: 'economias', en: 'savings' },
-  { key: 'credit', pt: 'cartão', en: 'card' },
+  { key: 'all', pt: 'Todas', en: 'All' },
+  { key: 'income', pt: 'Entradas', en: 'Income' },
+  { key: 'expense', pt: 'Saídas', en: 'Expenses' },
+  { key: 'daily', pt: 'Diários', en: 'Daily' },
+  { key: 'savings', pt: 'Economias', en: 'Savings' },
+  { key: 'credit', pt: 'Cartão', en: 'Card' },
 ];
 
 export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
@@ -192,7 +192,7 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
               </View>
             ) : (
               <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>
-                {formatMonthLong(currentDate, language).toLowerCase()}/{currentDate.getFullYear()}
+                {formatMonthLong(currentDate, language)}/{currentDate.getFullYear()}
               </Text>
             )}
 
@@ -248,7 +248,7 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                 <View style={styles.forecastHeader}>
                   <AppIcon name="previsao_diario" size={18} color={colors.pink} />
                   <Text style={[styles.forecastTitle, { color: colors.textPrimary }]}>
-                    {isPt ? 'previsão de diário' : 'daily forecast'}
+                    {isPt ? 'Meta diária' : 'Daily target'}
                   </Text>
                   <Text style={[styles.forecastAmount, { color: colors.pink }]}>
                     {formatCurrency(dailyPredictionValue, language)}
@@ -256,8 +256,8 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                 </View>
                 <Text style={[styles.forecastDesc, { color: colors.textSecondary }]}>
                   {isPt
-                    ? 'valor previsto automaticamente enquanto não houver gasto diário lançado neste dia.'
-                    : 'automatically projected until a real daily expense is recorded on this day.'}
+                    ? 'Valor projetado automaticamente enquanto não houver gasto diário lançado neste dia.'
+                    : 'Automatically projected until a real daily expense is recorded on this day.'}
                 </Text>
               </View>
             )}

@@ -18,7 +18,7 @@ import { useLanguage } from '../src/context/LanguageContext';
 import { ResponsiveModal } from '../src/components/ui/ResponsiveModal';
 import { appAlert } from '../src/components/ui/AppAlertHost';
 
-const CARD_COLORS = ['#7C3AED', '#FF5917', '#2563EB', '#16A34A', '#EC4899', '#1D1F23'];
+const CARD_COLORS = ['#F59E0B', '#9333EA', '#E11D48', '#16A34A', '#EA580C', '#57534E'];
 
 export default function CreditCardsScreen() {
   const router = useRouter();
@@ -130,7 +130,7 @@ export default function CreditCardsScreen() {
             <ArrowLeft size={22} color={colors.textPrimary} />
           </Pressable>
           <Text style={[styles.title, { color: colors.textPrimary }]}>
-            {isPt ? 'cartões de crédito' : 'credit cards'}
+            {isPt ? 'Cartões de crédito' : 'Credit cards'}
           </Text>
         </View>
         <Pressable onPress={openCreate} style={styles.iconBtn} hitSlop={10}>
@@ -151,21 +151,21 @@ export default function CreditCardsScreen() {
               { backgroundColor: colors.surface, borderColor: colors.border },
             ]}
           >
-            <CardIcon size={30} color={colors.purple} />
+            <CardIcon size={30} color={colors.brandText} />
             <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
-              {isPt ? 'nenhum cartão cadastrado' : 'no credit cards yet'}
+              {isPt ? 'Nenhum cartão cadastrado' : 'No credit cards yet'}
             </Text>
             <Text style={[styles.emptySub, { color: colors.textSecondary }]}>
               {isPt
-                ? 'adicione seus cartões para organizar seus gastos com cartão.'
-                : 'add your cards to organize credit card expenses.'}
+                ? 'Adicione seus cartões para organizar seus gastos no crédito.'
+                : 'Add your cards to organize credit card expenses.'}
             </Text>
             <Pressable
               onPress={openCreate}
-              style={[styles.primaryBtn, { backgroundColor: colors.purple }]}
+              style={[styles.primaryBtn, { backgroundColor: colors.brand }]}
             >
-              <Text style={styles.primaryBtnText}>
-                {isPt ? 'adicionar cartão' : 'add card'}
+              <Text style={[styles.primaryBtnText, { color: colors.brandOn }]}>
+                {isPt ? 'Adicionar cartão' : 'Add card'}
               </Text>
             </Pressable>
           </View>
@@ -307,7 +307,7 @@ export default function CreditCardsScreen() {
                   {
                     backgroundColor: c,
                     borderWidth: color === c ? 2.5 : 0,
-                    borderColor: isDark ? '#FFFFFF' : '#1D1F23',
+                    borderColor: colors.textPrimary,
                   },
                 ]}
               />
@@ -316,10 +316,10 @@ export default function CreditCardsScreen() {
 
           <Pressable
             onPress={handleSave}
-            style={[styles.submitBtn, { backgroundColor: colors.purple }]}
+            style={[styles.submitBtn, { backgroundColor: colors.brand }]}
           >
-            <Text style={styles.submitBtnText}>
-              {editingCard ? (isPt ? 'salvar' : 'save') : isPt ? 'criar cartão' : 'create card'}
+            <Text style={[styles.submitBtnText, { color: colors.brandOn }]}>
+              {editingCard ? (isPt ? 'Salvar' : 'Save') : isPt ? 'Criar cartão' : 'Create card'}
             </Text>
           </Pressable>
         </View>

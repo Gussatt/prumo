@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { db, useSQL, nowIso } from '../db/db';
 
 /** Build a `YYYY-MM-DD` key from year, 0-indexed month, and day. */
@@ -14,6 +14,22 @@ interface DailyStatusRow {
 }
 
 /**
+ * Atomic SQLite/WebStorageSQLFallback toggle helper for daily_status.
+ */
+export async function toggleDailyStatusDate(dateKey: string): Promise<void> {
+  const now = nowIso();
+  await db.exec(
+    `INSERT INTO daily_status (date, is_checked, updated_at, deleted_at)
+     VALUES (?, 1, ?, NULL)
+     ON CONFLICT(date) DO UPDATE SET
+       is_checked = CASE WHEN daily_status.is_checked = 1 THEN 0 ELSE 1 END,
+       updated_at = excluded.updated_at,
+       deleted_at = NULL`,
+    [dateKey, now]
+  );
+}
+
+/**
  * Reactive hook — reads all checked dates from `daily_status` and
  * returns a Set<string> of date keys plus a toggle function.
  */
@@ -21,27 +37,10 @@ export function useDailyStatus() {
   const rows = useSQL<DailyStatusRow>(
     'SELECT date, is_checked FROM daily_status WHERE is_checked = 1 AND deleted_at IS NULL'
   );
-  const checkedDates = new Set(rows.map(r => r.date));
+  const checkedDates = useMemo(() => new Set(rows.map(r => r.date)), [rows]);
 
   const toggleDate = useCallback(async (dateKey: string) => {
-    const now = nowIso();
-    const existing = await db.query<DailyStatusRow>(
-      'SELECT is_checked FROM daily_status WHERE date = ?',
-      [dateKey]
-    );
-
-    if (existing.length === 0) {
-      await db.exec(
-        'INSERT INTO daily_status (date, is_checked, updated_at, deleted_at) VALUES (?, 1, ?, NULL)',
-        [dateKey, now]
-      );
-    } else {
-      const newVal = existing[0].isChecked ? 0 : 1;
-      await db.exec(
-        'UPDATE daily_status SET is_checked = ?, updated_at = ?, deleted_at = NULL WHERE date = ?',
-        [newVal, now, dateKey]
-      );
-    }
+    await toggleDailyStatusDate(dateKey);
   }, []);
 
   return { checkedDates, toggleDate };

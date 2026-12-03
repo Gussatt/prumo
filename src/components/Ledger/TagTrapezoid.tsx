@@ -1,22 +1,50 @@
 import React from 'react';
-import { StyleSheet } from 'react-native';
-import Svg, { Polygon } from 'react-native-svg';
+import { View, StyleSheet } from 'react-native';
+import { useAppTheme } from '../../styles/theme';
 
 interface TagTrapezoidProps {
   color: string;
   size?: number;
 }
 
-const styles = StyleSheet.create({
-  svg: { flexShrink: 0 }
-});
-
+/**
+ * Prumo rounded color swatch pill with a crisp centered indicator dot.
+ */
 export const TagTrapezoid: React.FC<TagTrapezoidProps> = ({ color, size = 16 }) => {
-  const width = size * 1.33; // maintaining aspect ratio
-  
+  const { isDark } = useAppTheme();
+  const radius = Math.max(5, Math.round(size * 0.36));
+  const dotSize = Math.max(4, Math.round(size * 0.34));
+
   return (
-    <Svg width={width} height={size} viewBox="0 0 100 75" style={styles.svg}>
-      <Polygon points="0,0 75,0 100,37.5 75,75 0,75" fill={color} />
-    </Svg>
+    <View
+      style={[
+        styles.pill,
+        {
+          width: size,
+          height: size,
+          borderRadius: radius,
+          backgroundColor: color,
+          borderColor: isDark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(15, 23, 42, 0.14)',
+        },
+      ]}
+    >
+      <View
+        style={{
+          width: dotSize,
+          height: dotSize,
+          borderRadius: dotSize / 2,
+          backgroundColor: isDark ? 'rgba(255, 255, 255, 0.65)' : 'rgba(15, 23, 42, 0.35)',
+        }}
+      />
+    </View>
   );
 };
+
+const styles = StyleSheet.create({
+  pill: {
+    flexShrink: 0,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});

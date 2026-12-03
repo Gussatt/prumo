@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
 import * as SQLite from 'expo-sqlite';
-import { WebStorageSQLFallback } from './webStorageFallback';
+import { WebStorageSQLFallback, type SqlValue } from './webStorageFallback';
+
+export type SqlParam = SqlValue;
 
 export interface SyncMetadata {
   userId?: string | null;
@@ -82,31 +84,73 @@ const BOOLEAN_FIELDS = new Set([
   'isChecked',
 ]);
 
-export function mapKeys<T>(obj: any, mapper: (s: string) => string): T {
-  if (Array.isArray(obj)) return obj.map(v => mapKeys(v, mapper)) as any;
+export function mapKeys<T>(obj: unknown, mapper: (s: string) => string): T {
+  if (Array.isArray(obj)) return obj.map(v => mapKeys<unknown>(v, mapper)) as unknown as T;
   if (obj !== null && typeof obj === 'object' && obj.constructor === Object) {
-    return Object.keys(obj).reduce((acc, key) => ({
-      ...acc,
-      [mapper(key)]: mapKeys(obj[key], mapper),
-    }), {}) as T;
+    const record = obj as Record<string, unknown>;
+    return Object.keys(record).reduce<Record<string, unknown>>((acc, key) => {
+      acc[mapper(key)] = mapKeys<unknown>(record[key], mapper);
+      return acc;
+    }, {}) as T;
   }
-  return obj;
+  return obj as T;
 }
 
-type Listener = () => void;
-const listeners: Set<Listener> = new Set();
-const dbEvents = {
-  subscribe: (listener: Listener) => {
-    listeners.add(listener);
-    return { unsubscribe: () => listeners.delete(listener) };
+type Listener = (changedTables?: ReadonlySet<string>) => void;
+interface SubscriptionEntry {
+  listener: Listener;
+  tables?: ReadonlySet<string>;
+}
+const listeners: Set<SubscriptionEntry> = new Set();
+export const dbEvents = {
+  subscribe: (listener: Listener, watchedTables?: Iterable<string>) => {
+    const tables = watchedTables ? new Set(watchedTables) : undefined;
+    const entry: SubscriptionEntry = {
+      listener,
+      tables: tables && tables.size > 0 ? tables : undefined,
+    };
+    listeners.add(entry);
+    return { unsubscribe: () => listeners.delete(entry) };
   },
-  next: () => {
-    listeners.forEach(l => l());
+  next: (changedTables?: Iterable<string>) => {
+    const changedSet = changedTables ? new Set(changedTables) : undefined;
+    const hasScopedChanges = Boolean(changedSet && changedSet.size > 0);
+    listeners.forEach(({ listener, tables }) => {
+      if (!hasScopedChanges || !tables) {
+        listener(changedSet);
+        return;
+      }
+      for (const tbl of changedSet!) {
+        if (tables.has(tbl)) {
+          listener(changedSet);
+          return;
+        }
+      }
+    });
   },
 };
 
-function normalizeParams(params: any[]): any[] {
-  return params.map(p => (typeof p === 'boolean' ? (p ? 1 : 0) : p));
+function extractMutatedTable(sql: string): string | null {
+  const match = sql.match(/^\s*(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM)\s+([a-zA-Z0-9_]+)/i);
+  return match ? match[1].toLowerCase() : null;
+}
+
+function extractQueriedTables(sql: string): string[] {
+  const found = new Set<string>();
+  const regex = /\b(?:FROM|JOIN)\s+([a-zA-Z0-9_]+)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(sql)) !== null) {
+    found.add(match[1].toLowerCase());
+  }
+  return Array.from(found);
+}
+
+function normalizeParams(params: SqlParam[]): (string | number | null)[] {
+  return params.map(p => {
+    if (typeof p === 'boolean') return p ? 1 : 0;
+    if (p === undefined) return null;
+    return p;
+  });
 }
 
 export function nowIso(): string {
@@ -128,6 +172,7 @@ class SheetingSQLiteDB {
   private webFallback: WebStorageSQLFallback | null = null;
   private initPromise: Promise<void> | null = null;
   private suppressEvents = false;
+  private pendingChangedTables: Set<string> | null = null;
   private webLockFallback = false;
 
   private async ensureSyncColumns(table: string) {
@@ -156,13 +201,16 @@ class SheetingSQLiteDB {
       } catch (err) {
         if (Platform.OS === 'web') {
           try {
+            if (typeof globalThis === 'undefined' || !('localStorage' in globalThis) || !globalThis.localStorage) {
+              throw new Error('localStorage unavailable', { cause: err });
+            }
+            this.webFallback = new WebStorageSQLFallback();
+            this.db = null;
+            this.webLockFallback = false;
+            return;
+          } catch {
             this.db = await SQLite.openDatabaseAsync(':memory:');
             this.webLockFallback = true;
-          } catch {
-            this.webLockFallback = true;
-            this.db = null;
-            this.webFallback = new WebStorageSQLFallback();
-            return;
           }
         } else {
           throw err;
@@ -288,7 +336,7 @@ class SheetingSQLiteDB {
     return sql.replace(/\$[0-9]+/g, '?');
   }
 
-  async query<T>(sql: string, params: any[] = []): Promise<T[]> {
+  async query<T>(sql: string, params: SqlParam[] = []): Promise<T[]> {
     await this.init();
     const sqliteQuery = this.convertSql(sql);
     const normalized = normalizeParams(params);
@@ -297,20 +345,20 @@ class SheetingSQLiteDB {
       : this.webFallback
         ? this.webFallback.query(sqliteQuery, normalized)
         : [];
-    const mapped = mapKeys<any[]>(result, toCamel);
+    const mapped = mapKeys<Record<string, unknown>[]>(result, toCamel);
 
     return mapped.map(row => {
-      const fixedRow = { ...row };
+      const fixedRow: Record<string, unknown> = { ...row };
       for (const field of BOOLEAN_FIELDS) {
         if (field in fixedRow) {
           fixedRow[field] = !!fixedRow[field];
         }
       }
-      return fixedRow;
-    }) as T[];
+      return fixedRow as T;
+    });
   }
 
-  async exec(sql: string, params: any[] = []): Promise<void> {
+  async exec(sql: string, params: SqlParam[] = []): Promise<void> {
     await this.init();
     const sqliteQuery = this.convertSql(sql);
     const normalized = normalizeParams(params);
@@ -322,8 +370,16 @@ class SheetingSQLiteDB {
       return;
     }
 
+    const mutatedTable = extractMutatedTable(sqliteQuery);
     if (!this.suppressEvents) {
-      dbEvents.next();
+      dbEvents.next(mutatedTable ? [mutatedTable] : undefined);
+    } else if (this.pendingChangedTables) {
+      if (mutatedTable) {
+        this.pendingChangedTables.add(mutatedTable);
+      } else {
+        // Unknown table mutation inside transaction -> invalidate all listeners
+        this.pendingChangedTables = null;
+      }
     }
   }
 
@@ -331,17 +387,22 @@ class SheetingSQLiteDB {
     await this.init();
     if (!this.db && !this.webFallback) return;
     const previous = this.suppressEvents;
+    const previousPending = this.pendingChangedTables;
     this.suppressEvents = true;
+    this.pendingChangedTables = new Set<string>();
+    let changedTables: Set<string> | null;
     try {
       if (this.db) {
         await this.db.withTransactionAsync(task);
       } else if (this.webFallback) {
         await this.webFallback.withTransaction(task);
       }
+      changedTables = this.pendingChangedTables;
     } finally {
       this.suppressEvents = previous;
+      this.pendingChangedTables = previousPending;
     }
-    dbEvents.next();
+    dbEvents.next(changedTables && changedTables.size > 0 ? changedTables : undefined);
   }
 
   isWebMemoryFallback(): boolean {
@@ -367,23 +428,26 @@ class SheetingSQLiteDB {
 
 export const db = new SheetingSQLiteDB();
 
-export function useSQL<T>(query: string, params?: any[]): T[] {
+export function useSQL<T>(query: string, params?: SqlParam[]): T[] {
   const [results, setResults] = useState<T[]>([]);
   const paramsStr = JSON.stringify(params ?? []);
   const paramsRef = useRef(params);
   paramsRef.current = params;
+  const requestIdRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
+    const watchedTables = extractQueriedTables(query);
 
     const fetchResults = async () => {
+      const reqId = ++requestIdRef.current;
       try {
         const res = await db.query<T>(query, paramsRef.current);
-        if (!cancelled) {
+        if (!cancelled && reqId === requestIdRef.current) {
           setResults(res);
         }
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && reqId === requestIdRef.current) {
           console.error('useSQL Error:', err);
         }
       }
@@ -393,7 +457,7 @@ export function useSQL<T>(query: string, params?: any[]): T[] {
 
     const subscription = dbEvents.subscribe(() => {
       fetchResults();
-    });
+    }, watchedTables);
 
     return () => {
       cancelled = true;

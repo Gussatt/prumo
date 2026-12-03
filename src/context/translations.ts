@@ -30,32 +30,32 @@ export const translations = {
     // Ledger
     'ledger.day': 'Dia',
     'ledger.balances': 'Saldos',
-    'ledger.virtual_daily': 'Previsão de diário',
+    'ledger.virtual_daily': 'Meta diária',
     'ledger.opening_balance': 'Saldo anterior',
     'ledger.welcome_title': 'Comece seu controle financeiro',
-    'ledger.welcome_sub': 'Adicione sua primeira movimentação ou configure sua previsão de diário.',
-    'ledger.welcome_add': 'Nova transação',
-    'ledger.welcome_daily': 'Previsão de diário',
+    'ledger.welcome_sub': 'Adicione sua primeira movimentação ou configure sua meta diária.',
+    'ledger.welcome_add': 'Nova movimentação',
+    'ledger.welcome_daily': 'Meta diária',
 
     // Performance
-    'perf.calculations_title': 'Cálculos do mês',
+    'perf.calculations_title': 'Resumo do mês',
     'perf.performance': 'Performance',
-    'perf.shortfall': 'Faltou dinheiro',
-    'perf.on_target': 'Sobrou dinheiro',
+    'perf.shortfall': 'Saldo negativo',
+    'perf.on_target': 'Saldo positivo',
     'perf.no_activity': 'Sem movimentações',
     'perf.saved': 'Economizado',
-    'perf.saved_great': 'Dentro do ideal',
+    'perf.saved_great': 'Meta atingida',
     'perf.saved_ok': 'No caminho (10%–19%)',
     'perf.saved_low': 'Abaixo do ideal (< 10%)',
     'perf.cost_of_living': 'Custo de vida',
     'perf.above_income': 'Acima da renda',
     'perf.within_income': 'Dentro da renda',
-    'perf.avg_daily': 'Diário médio',
+    'perf.avg_daily': 'Média diária',
     'perf.movements': 'Movimentações do mês',
     'perf.view_all': 'Ver todas',
 
-    // Horizonte
-    'horizonte.title': 'Horizonte',
+    // Horizonte / Projeção
+    'horizonte.title': 'Projeção',
     'horizonte.months_4': '4 meses',
     'horizonte.months_6': '6 meses',
     'horizonte.months_12': '12 meses',
@@ -88,7 +88,7 @@ export const translations = {
     'form.repeat_every_day': 'Repete todo dia',
     'form.repeat_every_year': 'Repete todo ano',
     'form.until_title': 'Duração da repetição',
-    'form.indefinite': 'A perder de vista',
+    'form.indefinite': 'Sem data final',
     'form.fixed_count': 'Número de repetições',
     'form.repetitions': 'Repetições',
     'form.tags': 'Tags',
@@ -99,8 +99,8 @@ export const translations = {
     'form.delete': 'Excluir',
 
     // Daily calculation
-    'daily_calc.title': 'Previsão de diário',
-    'daily_calc.empty': 'Adicione seus gastos mensais aproximados para calcular a previsão de diário.',
+    'daily_calc.title': 'Meta diária',
+    'daily_calc.empty': 'Adicione seus gastos mensais aproximados para calcular a meta diária.',
     'daily_calc.monthly_total': 'Total mensal',
     'daily_calc.divided_by': 'Dividido por',
     'daily_calc.days': 'dias',
@@ -110,8 +110,8 @@ export const translations = {
     'daily_calc.divisor_title': 'Dividir por quantos dias?',
 
     // Diario Medio
-    'diario_medio.title': 'Diário médio',
-    'diario_medio.how_title': 'Como funciona o diário médio?',
+    'diario_medio.title': 'Média diária',
+    'diario_medio.how_title': 'Como funciona a média diária?',
     'diario_medio.how_body':
       'É a soma de todos os gastos diários (sem considerar previsão futura) dividida pelo número de dias do mês. Assim você sabe, em média, quanto gasta por dia no seu estilo de vida.',
     'diario_medio.annual_avg': 'Média anual',
@@ -150,7 +150,7 @@ export const translations = {
     'menu.edit_profile': 'Editar Perfil',
     'menu.edit_profile_sub': 'Nome e e-mail',
     'menu.settings_section': 'Configurações',
-    'menu.daily_prediction': 'Previsão de diário',
+    'menu.daily_prediction': 'Meta diária',
     'menu.theme': 'Tema',
     'menu.theme_dark': 'Escuro',
     'menu.theme_light': 'Claro',
@@ -223,7 +223,7 @@ export const translations = {
     'cloud.delete_success': 'Conta e dados excluídos permanentemente.',
 
     // Desktop & Installments (Compra Parcelada)
-    'desktop.go_today': 'ir pra hoje',
+    'desktop.go_today': 'Hoje',
     'installment.toggle': 'Compra parcelada',
     'installment.off': 'À vista',
     'installment.mode_total': 'Valor total',
@@ -232,6 +232,17 @@ export const translations = {
     'installment.delete_prompt': 'Esta transação faz parte de uma compra parcelada. O que deseja excluir?',
     'installment.delete_single': 'Apenas esta parcela',
     'installment.delete_all': 'Todas as parcelas',
+
+    // Route titles & Error Boundary & Calendar
+    'routes.transactions': 'Movimentações',
+    'routes.cards': 'Cartões',
+    'routes.add_budget_category': 'Nova Categoria',
+    'error_boundary.title': 'Algo deu errado',
+    'error_boundary.subtitle': 'Ocorreu um erro inesperado. Seus dados locais continuam salvos.',
+    'error_boundary.retry': 'Tentar novamente',
+    'error_boundary.reload': 'Recarregar página',
+    'calendar.prev_month': 'Mês anterior',
+    'calendar.next_month': 'Próximo mês',
   },
   en: {
     // Tabs
@@ -262,21 +273,21 @@ export const translations = {
     // Ledger
     'ledger.day': 'Day',
     'ledger.balances': 'Balances',
-    'ledger.virtual_daily': 'Daily forecast',
+    'ledger.virtual_daily': 'Daily target',
     'ledger.opening_balance': 'Previous balance',
     'ledger.welcome_title': 'Start tracking your finances',
-    'ledger.welcome_sub': 'Add your first transaction or set up your daily budget forecast.',
-    'ledger.welcome_add': 'New transaction',
-    'ledger.welcome_daily': 'Daily forecast',
+    'ledger.welcome_sub': 'Add your first entry or set up your daily spending target.',
+    'ledger.welcome_add': 'New entry',
+    'ledger.welcome_daily': 'Daily target',
 
     // Performance
-    'perf.calculations_title': 'Monthly calculations',
+    'perf.calculations_title': 'Monthly summary',
     'perf.performance': 'Performance',
-    'perf.shortfall': 'Shortfall',
-    'perf.on_target': 'Money left over',
+    'perf.shortfall': 'Deficit',
+    'perf.on_target': 'Surplus',
     'perf.no_activity': 'No entries yet',
     'perf.saved': 'Saved',
-    'perf.saved_great': 'On target',
+    'perf.saved_great': 'Target met',
     'perf.saved_ok': 'On track (10%–19%)',
     'perf.saved_low': 'Below ideal (< 10%)',
     'perf.cost_of_living': 'Cost of living',
@@ -286,8 +297,8 @@ export const translations = {
     'perf.movements': 'Monthly movements',
     'perf.view_all': 'View all',
 
-    // Horizonte
-    'horizonte.title': 'Horizon',
+    // Horizonte / Forecast
+    'horizonte.title': 'Forecast',
     'horizonte.months_4': '4 months',
     'horizonte.months_6': '6 months',
     'horizonte.months_12': '12 months',
@@ -320,7 +331,7 @@ export const translations = {
     'form.repeat_every_day': 'Repeats every day',
     'form.repeat_every_year': 'Repeats every year',
     'form.until_title': 'Repeat duration',
-    'form.indefinite': 'Indefinitely',
+    'form.indefinite': 'Ongoing',
     'form.fixed_count': 'Fixed number of times',
     'form.repetitions': 'Repetitions',
     'form.tags': 'Tags',
@@ -331,8 +342,8 @@ export const translations = {
     'form.delete': 'Delete',
 
     // Daily calculation
-    'daily_calc.title': 'Daily Forecast',
-    'daily_calc.empty': 'Add your approximate monthly variable expenses to calculate your daily allowance.',
+    'daily_calc.title': 'Daily Target',
+    'daily_calc.empty': 'Add your approximate monthly variable expenses to calculate your daily target.',
     'daily_calc.monthly_total': 'Monthly total',
     'daily_calc.divided_by': 'Divided by',
     'daily_calc.days': 'days',
@@ -382,7 +393,7 @@ export const translations = {
     'menu.edit_profile': 'Edit Profile',
     'menu.edit_profile_sub': 'Name and email',
     'menu.settings_section': 'Settings',
-    'menu.daily_prediction': 'Daily forecast',
+    'menu.daily_prediction': 'Daily target',
     'menu.theme': 'Theme',
     'menu.theme_dark': 'Dark',
     'menu.theme_light': 'Light',
@@ -455,7 +466,7 @@ export const translations = {
     'cloud.delete_success': 'Account and all data permanently deleted.',
 
     // Desktop & Installments
-    'desktop.go_today': 'go to today',
+    'desktop.go_today': 'Today',
     'installment.toggle': 'Installment purchase',
     'installment.off': 'Single',
     'installment.mode_total': 'Total amount',
@@ -464,6 +475,17 @@ export const translations = {
     'installment.delete_prompt': 'This entry is part of an installment purchase. What would you like to delete?',
     'installment.delete_single': 'This installment only',
     'installment.delete_all': 'All installments',
+
+    // Route titles & Error Boundary & Calendar
+    'routes.transactions': 'Transactions',
+    'routes.cards': 'Cards',
+    'routes.add_budget_category': 'New Category',
+    'error_boundary.title': 'Something went wrong',
+    'error_boundary.subtitle': 'An unexpected error occurred. Your local data is still safe.',
+    'error_boundary.retry': 'Try again',
+    'error_boundary.reload': 'Reload page',
+    'calendar.prev_month': 'Previous month',
+    'calendar.next_month': 'Next month',
   },
 } as const;
 

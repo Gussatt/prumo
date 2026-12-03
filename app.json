@@ -10,7 +10,7 @@
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#1D1F23"
+      "backgroundColor": "#171412"
     },
     "ios": {
       "supportsTablet": true,
@@ -22,7 +22,7 @@
     "android": {
       "package": "com.gussatt.prumo",
       "adaptiveIcon": {
-        "backgroundColor": "#1D1F23",
+        "backgroundColor": "#221C18",
         "foregroundImage": "./assets/android-icon-foreground.png"
       },
       "predictiveBackGestureEnabled": false

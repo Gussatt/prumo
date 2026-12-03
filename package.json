@@ -9,7 +9,6 @@
     "expo": "~56.0.11",
     "expo-constants": "~56.0.18",
     "expo-crypto": "^56.0.4",
-    "expo-image": "~56.0.11",
     "expo-linking": "~56.0.14",
     "expo-router": "^56.2.10",
     "expo-secure-store": "~56.0.4",
@@ -25,9 +24,13 @@
     "react-native-web": "^0.21.2"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/react": "~19.2.2",
-    "react-native-svg-transformer": "^1.5.3",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
     "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0",
     "vitest": "^4.1.9"
   },
   "scripts": {
@@ -36,9 +39,10 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
-    "build:web": "expo export --platform web",
+    "build:web": "expo export --platform web && node scripts/patch-web-html.mjs",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint ."
   },
   "private": true
 }

@@ -44,4 +44,32 @@ describe('installments', () => {
     expect(txs.every((t) => t.installmentGroupId === 'grp-1' && t.installmentTotal === 3)).toBe(true);
     expect(txs.map((t) => t.installmentIndex)).toEqual([1, 2, 3]);
   });
+
+  it('handles count <= 1 cleanly without silently splitting into 2', () => {
+    const p1 = calculateInstallmentPreview(150, 1, 'total');
+    expect(p1).toEqual({
+      perInstallment: 150,
+      firstInstallment: 150,
+      totalAmount: 150,
+      count: 1,
+    });
+
+    const p0 = calculateInstallmentPreview(150, 0, 'total');
+    expect(p0.count).toBe(1);
+    expect(p0.totalAmount).toBe(150);
+
+    const txs = generateInstallmentTransactions({
+      amount: 150,
+      count: 1,
+      mode: 'total',
+      startDate: '2026-03-15T00:00:00.000Z',
+      type: 'expense',
+      description: 'Single',
+      groupId: 'grp-single',
+      idGenerator: (idx) => `s-${idx}`,
+    });
+    expect(txs).toHaveLength(1);
+    expect(txs[0].amount).toBe(150);
+    expect(txs[0].date).toBe('2026-03-15T12:00:00.000Z');
+  });
 });

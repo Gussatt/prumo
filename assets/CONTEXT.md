@@ -1,17 +1,12 @@
-# Visual Assets Context
+# Visual Assets Context — Prumo
 
-This workspace manages the visual identity of **prumo**, including icons, screenshots, and design references.
+This workspace manages the original visual identity of **Prumo** (Spirit-Level Bubble emblem).
 
-## Asset Categories
-- **Icons:** SVGs in `/assets/extracted_svgs/` and `/assets/new_svgs/`.
-- **Screenshots:** Design reference images for high-fidelity UI validation.
-- **Public:** Static assets used in the PWA and index.html.
+## Asset Set
+- **App & Store Icons:** `assets/icon.png`, `assets/splash-icon.png`, `assets/android-icon-foreground.png`, `assets/favicon.png`
+- **Web & PWA Icons:** `public/favicon.svg`, `public/icon-192.png`, `public/icon-512.png`, `public/apple-touch-icon.png`
+- **In-App Iconography:** Rendered programmatically via `lucide-react-native` and custom geometric `react-native-svg` Prumo Spirit-Level Bubble marks in `src/components/AppIcon.tsx` and `app/(tabs)/_layout.tsx`.
 
 ## Design Standards
-- **Theme Support:** Assets must support both Light and Dark themes.
-- **Status Colors:** Strictly use the HEX codes defined in `GEMINI.md`.
-- **Fidelity:** Refer to `assets/drive-download-...` for the source of truth on layout and spacing.
-
-## Guidelines
-- **SVG Optimization:** Keep SVGs clean and use CSS variables for coloring where possible.
-- **Versioning:** Preserve original assets; create new versions for modifications.
+- **Brand Palette:** Mango & Warm Espresso (`#171412` / `#221C18` dark, `#FFFDF8` / `#F5EFE6` cream light, sunny Mango `#F59E0B` / `#FBBF24` accent).
+- **Theme Support:** Full Light and Dark theme parity.

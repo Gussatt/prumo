@@ -7,8 +7,14 @@ export function getDateLocale(language: Language) {
   return language === 'en' ? enUS : ptBR;
 }
 
+function normalizeDisplayNumber(value: number): number {
+  const raw = Number(value);
+  const finite = Number.isFinite(raw) ? raw : 0;
+  return Math.abs(finite) < 0.005 ? 0 : finite;
+}
+
 export function formatCurrency(value: number, language: Language = 'pt'): string {
-  const num = Number(value) || 0;
+  const num = normalizeDisplayNumber(value);
   const locale = language === 'en' ? 'en-US' : 'pt-BR';
   const formatted = Math.abs(num).toLocaleString(locale, {
     minimumFractionDigits: 2,
@@ -19,7 +25,7 @@ export function formatCurrency(value: number, language: Language = 'pt'): string
 }
 
 export function formatAmountDigits(value: number, language: Language = 'pt'): string {
-  const num = Number(value) || 0;
+  const num = normalizeDisplayNumber(value);
   const locale = language === 'en' ? 'en-US' : 'pt-BR';
   return num.toLocaleString(locale, {
     minimumFractionDigits: 2,
@@ -28,7 +34,7 @@ export function formatAmountDigits(value: number, language: Language = 'pt'): st
 }
 
 export function formatCompactBalance(value: number, language: Language = 'pt'): string {
-  const num = Number(value) || 0;
+  const num = normalizeDisplayNumber(value);
   const locale = language === 'en' ? 'en-US' : 'pt-BR';
   if (Math.abs(num) >= 1000) {
     const k = num / 1000;

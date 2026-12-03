@@ -1,4 +1,4 @@
-import type { Transaction } from '../db/db';
+import type { CreditCard, Transaction } from '../db/db';
 import {
   addDays,
   startOfMonth,
@@ -11,7 +11,8 @@ import {
 import type { Language } from '../context/translations';
 import { formatMonthShort } from './format';
 import { getDateKey, toDateKey } from './dateKey';
-import { expandRecurringTransactions, transactionDelta } from './recurrence';
+import { expandRecurringTransactions, transactionDeltaCents } from './recurrence';
+import { applyCreditCardCycles } from './creditCardCycle';
 
 export interface DayProjection {
   day: number;
@@ -42,29 +43,37 @@ export const calculateProjection = (
   transactions: Transaction[],
   monthsToProject: number = 4,
   language: Language = 'pt',
-  todayOverride?: Date
+  todayOverride?: Date,
+  creditCards: CreditCard[] = []
 ): MonthProjection[] => {
+  const safeMonths = Number.isFinite(monthsToProject) ? Math.max(1, Math.floor(monthsToProject)) : 1;
   const firstMonthStart = startOfMonth(startDate);
-  const lastMonthEnd = endOfMonth(addMonths(firstMonthStart, Math.max(1, monthsToProject) - 1));
+  const lastMonthEnd = endOfMonth(addMonths(firstMonthStart, safeMonths - 1));
   const today = startOfDay(todayOverride ?? new Date());
 
+  const shiftedTransactions = applyCreditCardCycles(transactions, creditCards);
   // Expand all recurring transactions once for the entire projection window
-  const expanded = expandRecurringTransactions(transactions, firstMonthStart, lastMonthEnd);
+  const expanded = expandRecurringTransactions(shiftedTransactions, firstMonthStart, lastMonthEnd);
 
   // Group expanded transactions by YYYY-MM-DD for O(1) lookup per day
   const byDay = new Map<string, Transaction[]>();
   for (const tx of expanded) {
     const key = getDateKey(tx.date);
+    if (!key) continue;
     const list = byDay.get(key);
     if (list) list.push(tx);
     else byDay.set(key, [tx]);
   }
 
-  let currentBalance = initialBalance;
+  const safeInitial = Number.isFinite(Number(initialBalance)) ? Number(initialBalance) : 0;
+  let currentBalanceCents = Math.round(safeInitial * 100);
+  const safeDaily = Number.isFinite(Number(dailyAllowance)) ? Math.max(0, Number(dailyAllowance)) : 0;
+  const dailyAllowanceCents = Math.round(safeDaily * 100);
+
   const projections: MonthProjection[] = [];
   let currentDate = firstMonthStart;
 
-  for (let m = 0; m < monthsToProject; m++) {
+  for (let m = 0; m < safeMonths; m++) {
     const monthStart = startOfMonth(currentDate);
     const monthEnd = endOfMonth(currentDate);
     const daysInMonth = eachDayOfInterval({ start: monthStart, end: monthEnd });
@@ -77,20 +86,20 @@ export const calculateProjection = (
 
       const isFuture = isAfter(startOfDay(date), today);
       const hasRealDaily = dayTransactions.some(t => t.type === 'daily');
-      const applyVirtualDaily = isFuture && !hasRealDaily && dailyAllowance > 0;
+      const applyVirtualDaily = isFuture && !hasRealDaily && dailyAllowanceCents > 0;
 
       if (applyVirtualDaily) {
-        currentBalance -= Number(dailyAllowance);
+        currentBalanceCents -= dailyAllowanceCents;
       }
 
       for (const tx of dayTransactions) {
-        currentBalance += transactionDelta(tx);
+        currentBalanceCents += transactionDeltaCents(tx);
       }
 
       dayProjections.push({
         day: date.getDate(),
         dateKey: key,
-        balance: Number(currentBalance.toFixed(2)),
+        balance: currentBalanceCents === 0 ? 0 : currentBalanceCents / 100,
         isVirtualDaily: applyVirtualDaily,
       });
     }

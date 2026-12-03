@@ -86,4 +86,19 @@ describe('calculateOpeningBalance', () => {
     // Before March 1: Jan (+2000) + Feb (+2000) = 4000
     expect(calculateOpeningBalance(txs, new Date(2026, 2, 1))).toBe(4000);
   });
+
+  it('skips malformed dates and non-finite amounts safely without NaN or RangeError', () => {
+    const txs = [
+      makeTx({ id: 'bad-date', amount: 500, date: 'invalid-date' }),
+      makeTx({ id: 'bad-empty', amount: 500, date: '' }),
+      makeTx({ id: 'nan-amt', amount: Number.NaN, date: '2026-01-10' }),
+      makeTx({ id: 'inf-amt', amount: Number.POSITIVE_INFINITY, date: '2026-01-10' }),
+      makeTx({ id: 'ok-1', type: 'income', amount: 0.1, date: '2026-01-10' }),
+      makeTx({ id: 'ok-2', type: 'income', amount: 0.2, date: '2026-01-11' }),
+    ];
+
+    const expanded = expandRecurringTransactions(txs, new Date(2026, 0, 1), new Date(2026, 0, 31));
+    expect(expanded.map(t => t.sourceId)).toEqual(['nan-amt', 'inf-amt', 'ok-1', 'ok-2']);
+    expect(calculateOpeningBalance(txs, new Date(2026, 1, 1))).toBe(0.3);
+  });
 });

@@ -19,28 +19,20 @@ import {
   Square,
   Plus,
   Minus,
-  ChevronLeft,
-  ChevronRight,
   Calendar,
   Check,
+  CreditCard as CardIcon,
   Layers,
 } from 'lucide-react-native';
-import type { Transaction, Tag } from '../../db/db';
-import {
-  format,
-  subMonths,
-  addMonths,
-  startOfMonth,
-  endOfMonth,
-  eachDayOfInterval,
-  isSameDay,
-} from 'date-fns';
+import { useSQL, type Transaction, type Tag, type CreditCard } from '../../db/db';
+import { format } from 'date-fns';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
 import { AppIcon, AppIconName } from '../AppIcon';
 import { TagTrapezoid } from '../Ledger/TagTrapezoid';
 import { ResponsiveModal } from '../ui/ResponsiveModal';
-import { formatAmountDigits, formatCurrency, getDateLocale } from '../../utils/format';
+import { CalendarPicker } from './CalendarPicker';
+import { formatAmountDigits, formatCurrency } from '../../utils/format';
 import { toLocalNoonDate } from '../../utils/dateKey';
 import {
   calculateInstallmentPreview,
@@ -77,118 +69,13 @@ const ModalHeader = ({ title, onClose }: { title: string; onClose: () => void })
   );
 };
 
-const DayCell = React.memo(({ date, isSelected, isToday, isDark, colors, onPress }: any) => {
-  return (
-    <Pressable
-      onPress={() => onPress(date)}
-      style={[styles.dayCell, isSelected && { backgroundColor: colors.primary }]}
-    >
-      <Text
-        style={[
-          styles.dayText,
-          { color: colors.textPrimary },
-          isSelected && { color: isDark ? '#000' : '#fff', fontWeight: 'bold' },
-          !isSelected && isToday && { color: colors.primary, fontWeight: 'bold' },
-        ]}
-      >
-        {format(date, 'd')}
-      </Text>
-    </Pressable>
-  );
-});
-
-const CalendarModal = React.memo(
-  ({
-    visible,
-    onClose,
-    pickerDate,
-    onSelect,
-  }: {
-    visible: boolean;
-    onClose: () => void;
-    pickerDate: Date;
-    onSelect: (date: Date) => void;
-  }) => {
-    const { colors, isDark } = useAppTheme();
-    const { language, t } = useLanguage();
-    const [currentMonth, setCurrentMonth] = useState(new Date(pickerDate));
-
-    useEffect(() => {
-      if (visible) setCurrentMonth(new Date(pickerDate));
-    }, [visible, pickerDate]);
-
-    const daysInMonth = useMemo(() => {
-      const start = startOfMonth(currentMonth);
-      const end = endOfMonth(currentMonth);
-      return eachDayOfInterval({ start, end });
-    }, [currentMonth]);
-
-    const paddingDays = useMemo(() => {
-      const startDay = startOfMonth(currentMonth).getDay();
-      return Array(startDay).fill(null);
-    }, [currentMonth]);
-
-    const weekDays = useMemo(
-      () => (language === 'en' ? ['S', 'M', 'T', 'W', 'T', 'F', 'S'] : ['D', 'S', 'T', 'Q', 'Q', 'S', 'S']),
-      [language]
-    );
-
-    return (
-      <ResponsiveModal visible={visible} onClose={onClose} maxWidth={420}>
-        <View style={styles.modalBody}>
-          <ModalHeader title={t('form.date')} onClose={onClose} />
-
-          <View style={styles.calendarHeader}>
-            <Pressable
-              onPress={() => setCurrentMonth(subMonths(currentMonth, 1))}
-              style={styles.chevronBtn}
-            >
-              <ChevronLeft size={24} color={colors.textPrimary} />
-            </Pressable>
-            <Text style={[styles.calendarMonth, { color: colors.textPrimary }]}>
-              {format(currentMonth, 'MMMM yyyy', { locale: getDateLocale(language) })}
-            </Text>
-            <Pressable
-              onPress={() => setCurrentMonth(addMonths(currentMonth, 1))}
-              style={styles.chevronBtn}
-            >
-              <ChevronRight size={24} color={colors.textPrimary} />
-            </Pressable>
-          </View>
-
-          <View style={styles.weekDays}>
-            {weekDays.map((day, i) => (
-              <Text key={i} style={[styles.weekDay, { color: colors.textSecondary }]}>
-                {day}
-              </Text>
-            ))}
-          </View>
-
-          <View style={styles.daysGrid}>
-            {paddingDays.map((_, i) => (
-              <View key={`pad-${i}`} style={styles.dayCell} />
-            ))}
-            {daysInMonth.map((date) => (
-              <DayCell
-                key={date.toISOString()}
-                date={date}
-                isSelected={isSameDay(date, pickerDate)}
-                isToday={isSameDay(date, new Date())}
-                isDark={isDark}
-                colors={colors}
-                onPress={onSelect}
-              />
-            ))}
-          </View>
-        </View>
-      </ResponsiveModal>
-    );
-  }
-);
-
 export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, onDelete }) => {
-  const { colors, isDark } = useAppTheme();
+  const { colors } = useAppTheme();
   const { language, t } = useLanguage();
+
+  const cards = useSQL<CreditCard>(
+    'SELECT * FROM credit_cards WHERE deleted_at IS NULL ORDER BY name ASC'
+  );
 
   const [formData, setFormData] = useState<Partial<Transaction>>({
     type: 'expense',
@@ -202,10 +89,11 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
     tagId: '',
     ...initialData,
   });
+  const [cardId, setCardId] = useState<string>(initialData?.cardId || '');
 
-  const [activeModal, setActiveModal] = useState<'type' | 'date' | 'repeat' | 'tags' | 'until' | null>(
-    null
-  );
+  const [activeModal, setActiveModal] = useState<
+    'type' | 'card' | 'date' | 'repeat' | 'tags' | 'until' | null
+  >(null);
   const [pickerDate, setPickerDate] = useState(() =>
     initialData?.date ? toLocalNoonDate(initialData.date) : toLocalNoonDate(new Date())
   );
@@ -222,13 +110,15 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
   );
 
   useEffect(() => {
-    if (initialData) {
+    if (initialData?.id) {
       setFormData((prev) => ({ ...prev, ...initialData }));
+      setCardId(initialData.cardId || '');
       if (initialData.date) {
         setPickerDate(toLocalNoonDate(initialData.date));
       }
     }
-  }, [initialData]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialData?.id]);
 
   const handleSubmit = useCallback(() => {
     if (!formData.amount || formData.amount <= 0) {
@@ -239,9 +129,17 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
       canUseInstallments && isInstallment
         ? { count: installmentCount, mode: installmentMode }
         : undefined;
-    onSubmit({ ...formData, date: pickerDate.toISOString() }, installments);
+    onSubmit(
+      {
+        ...formData,
+        cardId: formData.type === 'credit' ? cardId || null : null,
+        date: pickerDate.toISOString(),
+      },
+      installments
+    );
   }, [
     formData,
+    cardId,
     pickerDate,
     onSubmit,
     t,
@@ -285,6 +183,11 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
   const selectedTag = useMemo(
     () => (formData.tagId ? tags.find((tag) => tag.id === formData.tagId) : undefined),
     [formData.tagId, tags]
+  );
+
+  const selectedCard = useMemo(
+    () => (cardId ? cards.find((c) => c.id === cardId) : undefined),
+    [cardId, cards]
   );
 
   const handleDateSelect = useCallback((date: Date) => {
@@ -350,6 +253,23 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
             />
           </View>
 
+          {formData.type === 'credit' && (
+            <Pressable
+              onPress={() => setActiveModal('card')}
+              style={[styles.row, { borderBottomColor: colors.border }]}
+            >
+              <CardIcon size={24} color={selectedCard?.color || colors.purple} />
+              <Text style={[styles.rowLabel, { color: colors.textPrimary }]}>
+                {selectedCard
+                  ? selectedCard.name
+                  : language === 'pt'
+                    ? 'Escolha um cartão'
+                    : 'Choose a card'}
+              </Text>
+              <ChevronDown size={20} color={colors.textSecondary} />
+            </Pressable>
+          )}
+
           <Pressable
             onPress={() => setActiveModal('date')}
             style={[styles.row, { borderBottomColor: colors.border }]}
@@ -392,7 +312,7 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
                     style={{
                       fontSize: 12,
                       fontWeight: '700',
-                      color: isInstallment ? '#fff' : colors.textSecondary,
+                      color: isInstallment ? '#FFFFFF' : colors.textSecondary,
                     }}
                   >
                     {isInstallment ? `${installmentCount}x` : t('installment.off')}
@@ -411,7 +331,7 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
                           styles.presetChip,
                           {
                             backgroundColor:
-                              installmentCount === preset ? colors.primary : colors.surface,
+                              installmentCount === preset ? colors.brand : colors.surface,
                             borderColor: colors.border,
                           },
                         ]}
@@ -422,9 +342,7 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
                             fontWeight: '700',
                             color:
                               installmentCount === preset
-                                ? isDark
-                                  ? '#000'
-                                  : '#fff'
+                                ? colors.brandOn
                                 : colors.textPrimary,
                           }}
                         >
@@ -444,7 +362,7 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
                       </Text>
                       <Pressable
                         hitSlop={6}
-                        onPress={() => setInstallmentCount((c) => Math.min(48, c + 1))}
+                        onPress={() => setInstallmentCount((c) => Math.min(60, c + 1))}
                       >
                         <Plus size={16} color={colors.textPrimary} />
                       </Pressable>
@@ -461,7 +379,7 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
                           style={[
                             styles.modeChip,
                             {
-                              backgroundColor: active ? colors.primary : colors.surface,
+                              backgroundColor: active ? colors.brand : colors.surface,
                               borderColor: colors.border,
                             },
                           ]}
@@ -470,7 +388,7 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
                             style={{
                               fontSize: 13,
                               fontWeight: '600',
-                              color: active ? (isDark ? '#000' : '#fff') : colors.textSecondary,
+                              color: active ? colors.brandOn : colors.textSecondary,
                             }}
                           >
                             {mode === 'total'
@@ -574,7 +492,7 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
             style={({ pressed }) => [
               styles.submitBtn,
               {
-                backgroundColor: isAmountValid ? colors.primary : colors.surface,
+                backgroundColor: isAmountValid ? colors.brand : colors.surface,
                 borderWidth: isAmountValid ? 0 : 1,
                 borderColor: colors.border,
                 opacity: pressed ? 0.85 : 1,
@@ -584,7 +502,7 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
             <Text
               style={[
                 styles.submitText,
-                { color: isAmountValid ? (isDark ? '#000' : '#fff') : colors.textPrimary },
+                { color: isAmountValid ? colors.brandOn : colors.textPrimary },
               ]}
             >
               {initialData?.id
@@ -621,19 +539,69 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
               <Text style={[styles.modalOptionText, { color: colors.textPrimary, flex: 1 }]}>
                 {t(opt.labelKey)}
               </Text>
-              {formData.type === opt.type && <Check size={20} color={colors.brand} />}
+              {formData.type === opt.type && <Check size={20} color={colors.brandText} />}
             </Pressable>
           ))}
         </View>
       </ResponsiveModal>
 
+      {/* CARD MODAL */}
+      <ResponsiveModal
+        visible={activeModal === 'card'}
+        onClose={() => setActiveModal(null)}
+        maxWidth={440}
+        maxHeight="70%"
+      >
+        <View style={styles.modalBody}>
+          <ModalHeader
+            title={language === 'pt' ? 'Cartão de crédito' : 'Credit card'}
+            onClose={() => setActiveModal(null)}
+          />
+          <ScrollView>
+            <Pressable
+              style={styles.modalOption}
+              onPress={() => {
+                setCardId('');
+                setActiveModal(null);
+              }}
+            >
+              <CardIcon size={20} color={colors.textSecondary} />
+              <Text style={[styles.modalOptionText, { color: colors.textSecondary, flex: 1 }]}>
+                {language === 'pt' ? 'Sem cartão' : 'No card'}
+              </Text>
+              {!cardId && <Check size={20} color={colors.brandText} />}
+            </Pressable>
+            {cards.map((c) => (
+              <Pressable
+                key={c.id}
+                style={styles.modalOption}
+                onPress={() => {
+                  setCardId(c.id);
+                  setActiveModal(null);
+                }}
+              >
+                <View style={[styles.cardDot, { backgroundColor: c.color || colors.purple }]} />
+                <Text style={[styles.modalOptionText, { color: colors.textPrimary, flex: 1 }]}>
+                  {c.name}
+                </Text>
+                {cardId === c.id && <Check size={20} color={colors.brandText} />}
+              </Pressable>
+            ))}
+          </ScrollView>
+        </View>
+      </ResponsiveModal>
+
       {/* DATE MODAL */}
-      <CalendarModal
+      <ResponsiveModal
         visible={activeModal === 'date'}
         onClose={() => setActiveModal(null)}
-        pickerDate={pickerDate}
-        onSelect={handleDateSelect}
-      />
+        maxWidth={420}
+      >
+        <View style={styles.modalBody}>
+          <ModalHeader title={t('form.date')} onClose={() => setActiveModal(null)} />
+          <CalendarPicker selectedDate={pickerDate} onSelectDate={handleDateSelect} />
+        </View>
+      </ResponsiveModal>
 
       {/* REPEAT MODAL */}
       <ResponsiveModal
@@ -675,7 +643,7 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
                 <Text style={[styles.modalOptionText, { color: colors.textPrimary, flex: 1 }]}>
                   {opt.label}
                 </Text>
-                {isSelected && <Check size={20} color={colors.brand} />}
+                {isSelected && <Check size={20} color={colors.brandText} />}
               </Pressable>
             );
           })}
@@ -701,7 +669,7 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
             <Text style={[styles.modalOptionText, { color: colors.textPrimary, flex: 1 }]}>
               {t('form.indefinite')}
             </Text>
-            {formData.recurringIndefinite !== false && <Check size={20} color={colors.brand} />}
+            {formData.recurringIndefinite !== false && <Check size={20} color={colors.brandText} />}
           </Pressable>
           <Pressable
             style={styles.modalOption}
@@ -718,7 +686,7 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
             <Text style={[styles.modalOptionText, { color: colors.textPrimary, flex: 1 }]}>
               {t('form.fixed_count')}
             </Text>
-            {formData.recurringIndefinite === false && <Check size={20} color={colors.brand} />}
+            {formData.recurringIndefinite === false && <Check size={20} color={colors.brandText} />}
           </Pressable>
         </View>
       </ResponsiveModal>
@@ -744,7 +712,7 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
               <Text style={[styles.modalOptionText, { color: colors.textSecondary, flex: 1 }]}>
                 {t('form.no_tag')}
               </Text>
-              {!formData.tagId && <Check size={20} color={colors.brand} />}
+              {!formData.tagId && <Check size={20} color={colors.brandText} />}
             </Pressable>
             {tags.map((tag) => (
               <Pressable
@@ -759,7 +727,7 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
                 <Text style={[styles.modalOptionText, { color: colors.textPrimary, flex: 1 }]}>
                   {tag.name}
                 </Text>
-                {formData.tagId === tag.id && <Check size={20} color={colors.brand} />}
+                {formData.tagId === tag.id && <Check size={20} color={colors.brandText} />}
               </Pressable>
             ))}
           </ScrollView>
@@ -834,25 +802,7 @@ const styles = StyleSheet.create({
   modalCloseBtn: { padding: 4 },
   modalOption: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingVertical: 14 },
   modalOptionText: { fontSize: 17 },
-  calendarHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 16,
-  },
-  chevronBtn: { padding: 8 },
-  calendarMonth: { fontSize: 18, fontWeight: 'bold', textTransform: 'capitalize' },
-  weekDays: { flexDirection: 'row', marginBottom: 8 },
-  weekDay: { flex: 1, textAlign: 'center', fontWeight: '600' },
-  daysGrid: { flexDirection: 'row', flexWrap: 'wrap' },
-  dayCell: {
-    width: `${100 / 7}%`,
-    aspectRatio: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderRadius: 20,
-  },
-  dayText: { fontSize: 16 },
+  cardDot: { width: 12, height: 12, borderRadius: 6 },
   installmentBlock: { borderBottomWidth: 1, paddingVertical: 14 },
   installmentHeader: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingVertical: 4 },
   pillToggle: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 16, borderWidth: 1 },

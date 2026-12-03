@@ -3,15 +3,30 @@ export interface KeywordEntry {
   keyword: string;
 }
 
+function normalizeText(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
 export function findMatchingTagId(
   description: string,
   keywords: KeywordEntry[]
 ): string | null {
-  const lower = description.toLowerCase();
-  for (const entry of keywords) {
-    const kw = entry.keyword.trim().toLowerCase();
-    if (!kw) continue;
-    if (lower.includes(kw)) {
+  const safeDesc = normalizeText(description || '');
+  if (!safeDesc || !keywords || keywords.length === 0) return null;
+
+  const sorted = [...keywords]
+    .map((entry) => ({
+      tagId: entry.tagId,
+      kw: normalizeText((entry.keyword || '').trim()),
+    }))
+    .filter((entry) => entry.kw.length > 0)
+    .sort((a, b) => b.kw.length - a.kw.length);
+
+  for (const entry of sorted) {
+    if (safeDesc.includes(entry.kw)) {
       return entry.tagId;
     }
   }

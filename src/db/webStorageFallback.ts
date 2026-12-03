@@ -17,7 +17,8 @@ const TABLES = [
 ] as const;
 
 type TableName = (typeof TABLES)[number];
-type Row = Record<string, any>;
+export type SqlValue = string | number | boolean | null | undefined;
+type Row = Record<string, SqlValue>;
 
 function isTableName(name: string): name is TableName {
   return (TABLES as readonly string[]).includes(name);
@@ -62,7 +63,7 @@ function splitTopLevelCommas(input: string): string[] {
   return parts;
 }
 
-function parseLiteral(expr: string, params: any[], paramCursor: { idx: number }): any {
+function parseLiteral(expr: string, params: SqlValue[], paramCursor: { idx: number }): SqlValue {
   const trimmed = expr.trim();
   if (trimmed === '?') {
     const val = params[paramCursor.idx];
@@ -79,7 +80,39 @@ function parseLiteral(expr: string, params: any[], paramCursor: { idx: number })
   return trimmed;
 }
 
-function matchesWhere(row: Row, whereClause: string | undefined, params: any[], paramCursor: { idx: number }): boolean {
+type CoalesceArg = { kind: 'col'; col: string } | { kind: 'val'; val: SqlValue };
+type UpdateAssignment =
+  | { kind: 'static'; col: string; val: SqlValue }
+  | { kind: 'coalesce'; col: string; args: CoalesceArg[] };
+
+function parseUpdateAssignment(
+  col: string,
+  expr: string,
+  params: SqlValue[],
+  cursor: { idx: number },
+): UpdateAssignment {
+  const coalesceMatch = expr.match(/^COALESCE\((.+)\)$/i);
+  if (coalesceMatch) {
+    const rawArgs = splitTopLevelCommas(coalesceMatch[1]);
+    const args: CoalesceArg[] = rawArgs.map((argRaw) => {
+      const trimmed = argRaw.trim();
+      if (
+        trimmed !== '?' &&
+        !/^(NULL|TRUE|FALSE)$/i.test(trimmed) &&
+        !/^-?\d+(\.\d+)?$/.test(trimmed) &&
+        !(trimmed.startsWith("'") && trimmed.endsWith("'")) &&
+        /^[a-zA-Z_][a-zA-Z0-9_.]*$/.test(trimmed)
+      ) {
+        return { kind: 'col', col: trimmed.split('.').pop()! };
+      }
+      return { kind: 'val', val: parseLiteral(trimmed, params, cursor) };
+    });
+    return { kind: 'coalesce', col, args };
+  }
+  return { kind: 'static', col, val: parseLiteral(expr, params, cursor) };
+}
+
+function matchesWhere(row: Row, whereClause: string | undefined, params: SqlValue[], paramCursor: { idx: number }): boolean {
   if (!whereClause || !whereClause.trim()) return true;
   const conditions = whereClause.split(/\s+AND\s+/i);
 
@@ -112,6 +145,8 @@ function matchesWhere(row: Row, whereClause: string | undefined, params: any[], 
         if (lhs !== rhs) return false;
       } else if (op === '!=' || op === '<>') {
         if (lhs === rhs) return false;
+      } else if (lhs == null || rhs == null) {
+        return false;
       } else if (op === '>') {
         if (!(lhs > rhs)) return false;
       } else if (op === '>=') {
@@ -187,7 +222,7 @@ export class WebStorageSQLFallback {
     }
   }
 
-  query(sql: string, params: any[] = []): Row[] {
+  query(sql: string, params: SqlValue[] = []): Row[] {
     const normalized = sql.replace(/\s+/g, ' ').trim();
 
     // Special JOIN query for auto-tagging in useTransaction.ts
@@ -263,7 +298,7 @@ export class WebStorageSQLFallback {
     });
   }
 
-  exec(sql: string, params: any[] = []): void {
+  exec(sql: string, params: SqlValue[] = []): void {
     const normalized = sql.replace(/\s+/g, ' ').trim();
 
     // DELETE
@@ -298,16 +333,27 @@ export class WebStorageSQLFallback {
       });
 
       const cursor = { idx: 0 };
-      const evaluatedValues = assignments.map(({ col, expr }) => ({
-        col,
-        val: parseLiteral(expr, params, cursor),
-      }));
+      const evaluatedAssignments = assignments.map(({ col, expr }) =>
+        parseUpdateAssignment(col, expr, params, cursor),
+      );
       const whereStartIdx = cursor.idx;
 
       for (const row of this.tables[tableName]) {
         if (matchesWhere(row, whereClause, params, { idx: whereStartIdx })) {
-          for (const { col, val } of evaluatedValues) {
-            row[col] = val;
+          for (const assignment of evaluatedAssignments) {
+            if (assignment.kind === 'static') {
+              row[assignment.col] = assignment.val;
+            } else {
+              let resolved: SqlValue = null;
+              for (const arg of assignment.args) {
+                const candidate = arg.kind === 'col' ? row[arg.col] : arg.val;
+                if (candidate !== null && candidate !== undefined) {
+                  resolved = candidate;
+                  break;
+                }
+              }
+              row[assignment.col] = resolved;
+            }
           }
         }
       }
@@ -353,10 +399,16 @@ export class WebStorageSQLFallback {
             const coalesceMatch = expr.match(
               /^COALESCE\(\s*excluded\.([a-zA-Z0-9_]+)\s*,\s*[a-zA-Z0-9_]+\.([a-zA-Z0-9_]+)\s*\)$/i,
             );
+            const caseToggleMatch = expr.match(
+              /^CASE\s+WHEN\s+(?:[a-zA-Z0-9_]+\.)?([a-zA-Z0-9_]+)\s*=\s*1\s+THEN\s+0\s+ELSE\s+1\s+END$/i,
+            );
             if (coalesceMatch) {
               const exCol = coalesceMatch[1];
               const tblCol = coalesceMatch[2];
               existing[col] = newRow[exCol] ?? existing[tblCol] ?? null;
+            } else if (caseToggleMatch) {
+              const tblCol = caseToggleMatch[1];
+              existing[col] = existing[tblCol] === 1 || existing[tblCol] === true ? 0 : 1;
             } else if (/^excluded\.([a-zA-Z0-9_]+)$/i.test(expr)) {
               const exCol = expr.split('.')[1];
               existing[col] = newRow[exCol];
