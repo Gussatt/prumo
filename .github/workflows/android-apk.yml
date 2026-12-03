@@ -1,0 +1,144 @@
+name: Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_variant:
+        description: 'Android build variant to assemble'
+        required: true
+        default: 'release'
+        type: choice
+        options:
+          - release
+          - debug
+  push:
+    tags:
+      - 'v*'
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CI: 'true'
+      EXPO_NO_TELEMETRY: '1'
+      EXPO_PUBLIC_SUPABASE_URL: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL || vars.EXPO_PUBLIC_SUPABASE_URL || '' }}
+      EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_ANON_KEY || vars.EXPO_PUBLIC_SUPABASE_ANON_KEY || '' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Verify TypeScript & unit tests before native build
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Generate native Android project (Expo Prebuild)
+        run: npx expo prebuild --platform android --clean --no-install
+
+      - name: Configure optional release keystore signing
+        if: ${{ env.KEYSTORE_B64 != '' }}
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 --decode > android/app/release.keystore
+          node << 'EOF'
+          const fs = require('node:fs');
+          const p = 'android/app/build.gradle';
+          let g = fs.readFileSync(p, 'utf8');
+          const releaseConfig = `
+              releaseUpload {
+                  storeFile file('release.keystore')
+                  storePassword System.getenv('STORE_PASSWORD')
+                  keyAlias System.getenv('KEY_ALIAS')
+                  keyPassword System.getenv('KEY_PASSWORD')
+              }`;
+          g = g.replace(/signingConfigs\s*\{/, 'signingConfigs {' + releaseConfig);
+          g = g.replace(/signingConfig\s+signingConfigs\.debug/g, 'signingConfig signingConfigs.releaseUpload');
+          fs.writeFileSync(p, g);
+          console.log('Configured custom release keystore in android/app/build.gradle');
+          EOF
+
+      - name: Assemble Android APK via Gradle
+        working-directory: android
+        env:
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VARIANT: ${{ inputs.build_variant || 'release' }}
+        run: |
+          chmod +x gradlew
+          if [ "$VARIANT" = "debug" ]; then
+            ./gradlew assembleDebug --no-daemon -x lint
+          else
+            ./gradlew assembleRelease --no-daemon -x lint
+          fi
+
+      - name: Prepare versioned APK artifact
+        id: artifact
+        env:
+          VARIANT: ${{ inputs.build_variant || 'release' }}
+        run: |
+          RAW_APK=$(find "android/app/build/outputs/apk/$VARIANT" -name "*.apk" | head -n 1)
+          if [ -z "$RAW_APK" ]; then
+            echo "No APK found under android/app/build/outputs/apk/$VARIANT" >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            LABEL="${GITHUB_REF_NAME}"
+          else
+            VERSION=$(node -p "require('./package.json').version")
+            LABEL="v${VERSION}-${GITHUB_SHA::7}"
+          fi
+          OUT_NAME="prumo-${LABEL}-${VARIANT}.apk"
+          cp "$RAW_APK" "$OUT_NAME"
+          echo "apk_name=$OUT_NAME" >> "$GITHUB_OUTPUT"
+          ls -lh "$OUT_NAME"
+
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.artifact.outputs.apk_name }}
+          path: ${{ steps.artifact.outputs.apk_name }}
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish APK to GitHub Release (on v* tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.artifact.outputs.apk_name }}
+          generate_release_notes: true

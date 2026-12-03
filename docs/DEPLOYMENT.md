@@ -1,70 +1,56 @@
-# Sheeting — Deployment & App Store Readiness Guide
+# Prumo — CI/CD & Deployment Guide
 
-This guide covers what is already configured, what is still required before public store submission, and the recommended deployment path for **Sheeting** (Expo SDK 56 + React Native + `expo-sqlite`).
-
-## 1. Recommended Deployment Strategy: EAS Build + EAS Submit
-
-Because Sheeting uses native modules (`expo-sqlite`, `react-native-svg`, `expo-crypto`, `AsyncStorage`), **Expo Application Services (EAS)** is the cleanest and most reliable path to ship to both stores without maintaining local Xcode/Android Studio toolchains:
-
-1. **Install EAS CLI & log in:**
-   ```bash
-   npm install -g eas-cli
-   eas login
-   eas init
-   ```
-   `eas init` will automatically add your `extra.eas.projectId` to `app.json`.
-
-2. **Internal Testing (Preview builds):**
-   - **Android APK (direct install):**
-     ```bash
-     eas build --platform android --profile preview
-     ```
-   - **iOS TestFlight / Ad-hoc:**
-     ```bash
-     eas build --platform ios --profile preview
-     ```
-
-3. **Production Store Builds:**
-   ```bash
-   eas build --platform all --profile production
-   ```
-   - Produces a signed `.aab` (Android App Bundle) for Google Play and `.ipa` for Apple App Store.
-   - `eas.json` is pre-configured with `"autoIncrement": true` for build numbers.
-
-4. **Automated Store Submission:**
-   ```bash
-   eas submit --platform android --profile production
-   eas submit --platform ios --profile production
-   ```
-
-5. **Over-the-Air JS Updates (Optional, post-launch):**
-   Install `expo-updates` and run `eas update --branch production` to ship JS/UI bugfixes instantly without waiting for store review.
+This guide covers how **Prumo** (Expo SDK 56 + React Native + Web PWA + Supabase) is tested, built, and deployed across Web (Vercel) and Android (GitHub Actions APK / EAS).
 
 ---
 
-## 2. Store Accounts & Prerequisites
+## 1. Automated CI/CD Architecture
 
-| Store | Account Needed | Cost | Notes |
-|-------|---------------|------|-------|
-| **Google Play Store** | Google Play Console Developer Account | \$25 one-time | New personal accounts require **12 testers opted-in for 14 continuous days** in Closed Testing before Production access is unlocked. |
-| **Apple App Store** | Apple Developer Program | \$99 / year | Requires App Store Connect app record matching `ios.bundleIdentifier` (`com.gussatt.sheeting`). |
+### A. Web Quality Gate + Vercel Git Auto-Deploy
+- **GitHub Actions Workflow:** `.github/workflows/ci.yml` (`CI`)
+  - Runs automatically on every `push` to `main`, every `pull_request` targeting `main`, and via manual `workflow_dispatch`.
+  - Executes in order on Node `22`:
+    1. `npm ci` (with `.npmrc` `legacy-peer-deps=true`)
+    2. `npm run lint` (ESLint)
+    3. `npm run typecheck` (`tsc --noEmit`)
+    4. `npm test` (Vitest unit & stress suites)
+    5. `npm run build:web` (`expo export --platform web && node scripts/patch-web-html.mjs`)
+    6. Verifies `dist/index.html`, `dist/manifest.json`, `dist/sw.js`, and PWA icons exist and contain the expected PWA head tags.
+- **Vercel Deployment:**
+  - Linked to `Gussatt/prumo` (`main` → Production, feature branches/PRs → Preview).
+  - Protected behind **Vercel Authentication (`ssoProtection: "all"`)** so all preview and production URLs are accessible only to authorized Vercel account members.
+  - To strictly block production domain promotion until GitHub Actions passes, go to **Vercel Dashboard → prumo → Settings → Build and Deployment → Deployment Checks** and add the **`Lint, Typecheck, Test & Web Build`** GitHub check.
+
+### B. Android APK Pipeline (Zero External Build Quota Required)
+- **GitHub Actions Workflow:** `.github/workflows/android-apk.yml` (`Android APK`)
+  - **Triggers:**
+    1. **Manual (`Actions → Android APK → Run workflow`):** Pick `release` (default) or `debug` to build an installable `.apk` uploaded to the workflow run's **Artifacts** (retained for 30 days).
+    2. **Git Tag (`v*`):** Pushing a version tag creates a **GitHub Release** with auto-generated release notes and attaches the built `prumo-vX.Y.Z-release.apk`:
+       ```bash
+       git tag v1.0.0
+       git push origin v1.0.0
+       ```
+  - **GitHub Secrets / Variables (Recommended for Cloud Sync in APK):**
+    Add these under **GitHub → Settings → Secrets and variables → Actions** so Android APK builds embed your Supabase configuration:
+    - `EXPO_PUBLIC_SUPABASE_URL`
+    - `EXPO_PUBLIC_SUPABASE_ANON_KEY`
+  - **Optional Custom Release Keystore Secrets:**
+    Out of the box, the workflow produces an installable APK with zero keystore secrets required. For Play Store or upgrade-compatible custom release signing, add these 4 repository secrets:
+    - `ANDROID_KEYSTORE_BASE64` (`base64 -w 0 my-release-key.keystore`)
+    - `ANDROID_STORE_PASSWORD`
+    - `ANDROID_KEY_ALIAS`
+    - `ANDROID_KEY_PASSWORD`
 
 ---
 
-## 3. Pre-Submission Checklist (What's Still Needed Before Clicking Submit)
+## 2. Optional Store Builds via EAS (iOS App Store & Google Play AAB)
 
-### App Store & Play Store Compliance
-- [ ] **Privacy Policy URL (Required by both stores):** Even though Sheeting is 100% local-first and collects zero data, both Apple and Google require a public HTTPS Privacy Policy URL (can be hosted free on GitHub Pages in this repo).
-- [ ] **Store Listing Assets:**
-  - App icon: 1024×1024 PNG without transparency (iOS) and 512×512 PNG (Google Play). Verify `assets/icon.png` is 1024×1024 opaque before submission.
-  - Feature graphic (Google Play): 1024×500 PNG.
-  - Screenshots: iPhone 6.9" / 6.7" & iPad (if `supportsTablet: true`), plus Android phone screenshots.
-- [ ] **Data Safety / App Privacy Declarations:** Declare **"No data collected"** on both Google Play Data Safety and Apple App Privacy Nutrition Labels.
-- [ ] **EAS Project Link:** Run `eas init` once to bind `extra.eas.projectId` in `app.json` and confirm your final `bundleIdentifier` / `android.package`.
+If you also want cloud iOS builds (`.ipa` / TestFlight) or Google Play App Bundles (`.aab`) via Expo Application Services (`eas.json` is pre-configured):
 
-### Recommended Post-MVP Polish Before v1.0 Public Launch
-- [ ] **JSON Backup Restore (Import):** JSON export is implemented; adding a file-picker import (`expo-document-picker` + `expo-file-system`) lets users migrate devices seamlessly.
-- [ ] **Haptic Feedback:** Add `expo-haptics` on FAB press, check-in toggle, and delete confirmation for native tactile polish.
-- [ ] **Biometric App Lock (Optional):** `expo-local-authentication` (FaceID / TouchID / Fingerprint) is a high-value trust feature for personal finance apps.
-- [ ] **Crash Reporting:** Add Sentry (`@sentry/react-native`) or similar opt-in crash telemetry for production builds (without sending financial transaction payloads).
-- [ ] **Physical Device QA:** Run a `preview` build on at least one iOS device and one Android device to verify keyboard behavior, safe areas, dark/light contrast, and SQLite persistence across app restarts.
+```bash
+npm install -g eas-cli
+eas login
+eas init
+eas build --platform android --profile preview      # Internal APK
+eas build --platform all --profile production       # Store .aab + .ipa
+```
