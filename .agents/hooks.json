@@ -1,0 +1,12 @@
+{
+  "response-audit": {
+    "enabled": true,
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./hooks/response-audit.mjs",
+        "timeout": 10
+      }
+    ]
+  }
+}
