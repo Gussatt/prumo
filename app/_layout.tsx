@@ -8,6 +8,7 @@ import { Platform, UIManager } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { COLOR_SCHEMES } from '../src/styles/theme';
 import { AppAlertHost } from '../src/components/ui/AppAlertHost';
+import { ResetPasswordModal } from '../src/components/Auth/ResetPasswordModal';
 import { ErrorBoundary } from '../src/components/ui/ErrorBoundary';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -172,6 +173,7 @@ function RootNavigator() {
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="auth/login" options={{ animation: 'slide_from_bottom' }} />
         <Stack.Screen name="auth/signup" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="auth/callback" options={{ animation: 'fade' }} />
         <Stack.Screen name="transactions" options={{ animation: 'slide_from_left' }} />
         <Stack.Screen name="add" options={{ animation: 'slide_from_bottom' }} />
         <Stack.Screen name="add-budget-category" options={{ animation: 'slide_from_bottom' }} />
@@ -180,6 +182,7 @@ function RootNavigator() {
         <Stack.Screen name="daily-calculation" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="credit-cards" options={{ animation: 'slide_from_right' }} />
       </Stack>
+      <ResetPasswordModal />
       <AppAlertHost />
     </>
   );

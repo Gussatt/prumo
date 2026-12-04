@@ -81,6 +81,10 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          if [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "ERROR: ANDROID_KEYSTORE_BASE64 is set, but ANDROID_STORE_PASSWORD, ANDROID_KEY_ALIAS, or ANDROID_KEY_PASSWORD is missing." >&2
+            exit 1
+          fi
           echo "$KEYSTORE_B64" | base64 --decode > android/app/release.keystore
           node << 'EOF'
           const fs = require('node:fs');
@@ -93,9 +97,19 @@ jobs:
                   keyAlias System.getenv('KEY_ALIAS')
                   keyPassword System.getenv('KEY_PASSWORD')
               }`;
-          g = g.replace(/signingConfigs\s*\{/, 'signingConfigs {' + releaseConfig);
-          g = g.replace(/signingConfig\s+signingConfigs\.debug/g, 'signingConfig signingConfigs.releaseUpload');
-          fs.writeFileSync(p, g);
+          const withSigning = g.replace(/signingConfigs\s*\{/, 'signingConfigs {' + releaseConfig);
+          if (withSigning === g) {
+            throw new Error('Failed to inject releaseUpload into signingConfigs block');
+          }
+          g = withSigning;
+          const updated = g.replace(
+            /(release\s*\{[\s\S]*?)signingConfig\s+signingConfigs\.debug/,
+            '$1signingConfig signingConfigs.releaseUpload'
+          );
+          if (updated === g) {
+            throw new Error('Failed to wire releaseUpload signingConfig into release buildType');
+          }
+          fs.writeFileSync(p, updated);
           console.log('Configured custom release keystore in android/app/build.gradle');
           EOF
 
@@ -135,6 +149,25 @@ jobs:
           cp "$RAW_APK" "$OUT_NAME"
           echo "apk_name=$OUT_NAME" >> "$GITHUB_OUTPUT"
           ls -lh "$OUT_NAME"
+
+      - name: Verify APK cryptographic signature
+        env:
+          VARIANT: ${{ inputs.build_variant || 'release' }}
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "ERROR: apksigner not found under $ANDROID_HOME/build-tools" >&2
+            exit 1
+          fi
+          CERT_OUTPUT=$("$APKSIGNER" verify --verbose --print-certs "${{ steps.artifact.outputs.apk_name }}")
+          echo "$CERT_OUTPUT"
+          if [ "$VARIANT" = "release" ] && [ -n "$KEYSTORE_B64" ]; then
+            if grep -qi "CN=Android Debug" <<< "$CERT_OUTPUT"; then
+              echo "ERROR: Release APK is signed with CN=Android Debug instead of the custom release keystore!" >&2
+              exit 1
+            fi
+            echo "Verified custom release certificate signature on ${{ steps.artifact.outputs.apk_name }}"
+          fi
 
       - name: Upload APK build artifact
         uses: actions/upload-artifact@v4

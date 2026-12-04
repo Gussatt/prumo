@@ -15,6 +15,11 @@ import { db } from '../db/db';
 import { runCloudSync } from '../services/syncAdapters';
 import type { SyncResult } from '../services/sync';
 import {
+  claimAuthRedirectUrl,
+  isRecoveryRedirectUrl,
+  parseAuthRedirectUrl,
+} from '../utils/authRecovery';
+import {
   AUTH_RATE_LIMIT_STORAGE_KEY,
   SIGNUP_RATE_LIMIT_STORAGE_KEY,
   getSharedAuthRateLimiter,
@@ -25,16 +30,33 @@ import {
 
 export type SyncState = 'idle' | 'syncing' | 'synced' | 'error';
 
+// Capture initial web URL synchronously at module load before Supabase's async
+// URL session detector strips `window.location.hash` / `window.location.search`.
+const INITIAL_WEB_RECOVERY =
+  Platform.OS === 'web' && typeof window !== 'undefined'
+    ? isRecoveryRedirectUrl(window.location.href) ||
+      isRecoveryRedirectUrl(window.location.hash)
+    : false;
+
+function hasLiveWebRecoveryUrl(): boolean {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return false;
+  return (
+    isRecoveryRedirectUrl(window.location.href) ||
+    isRecoveryRedirectUrl(window.location.hash)
+  );
+}
+
 function mapSupabaseAuthError(message?: string): string {
   if (!message) return 'auth.generic_error';
   if (/rate.?limit|too many requests/i.test(message)) return 'auth.rate_limited';
   if (/invalid login|invalid credentials/i.test(message)) return 'auth.invalid_credentials';
   if (/invalid email|unable to validate email/i.test(message)) return 'auth.invalid_email';
+  if (/same.*password|different.*old password/i.test(message)) return 'auth.same_password';
   if (/password.*(weak|short|character|length|least)/i.test(message)) return 'auth.weak_password';
   return 'auth.generic_error';
 }
 
-interface AuthActionResult {
+export interface AuthActionResult {
   ok: boolean;
   error?: string;
   needsEmailVerification?: boolean;
@@ -45,6 +67,7 @@ interface AuthContextType {
   session: Session | null;
   loading: boolean;
   isConfigured: boolean;
+  isPasswordRecovery: boolean;
   syncState: SyncState;
   lastSyncedAt: string | null;
   syncError: string | null;
@@ -52,6 +75,8 @@ interface AuthContextType {
   signUpWithEmail: (email: string, password: string, fullName?: string) => Promise<AuthActionResult>;
   signInWithOAuth: (provider: 'google' | 'apple') => Promise<AuthActionResult>;
   sendPasswordReset: (email: string) => Promise<AuthActionResult>;
+  updatePassword: (newPassword: string) => Promise<AuthActionResult>;
+  dismissPasswordRecovery: () => void;
   signOut: () => Promise<void>;
   deleteAccountAndData: () => Promise<AuthActionResult>;
   syncNow: () => Promise<SyncResult | null>;
@@ -61,7 +86,9 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [session, setSession] = useState<Session | null>(null);
-  const [loading, setLoading] = useState<boolean>(() => Boolean(supabase));
+  const [sessionLoading, setSessionLoading] = useState<boolean>(() => Boolean(supabase));
+  const [redirectLoading, setRedirectLoading] = useState<boolean>(false);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(false);
   const [syncState, setSyncState] = useState<SyncState>('idle');
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -71,6 +98,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const isSyncingRef = useRef(false);
   const authGenRef = useRef(0);
   const pendingSyncUserRef = useRef<string | null>(null);
+  const processedUrlsRef = useRef<Set<string>>(new Set());
+  const activeRedirectsRef = useRef(0);
+  const pendingWebRecoveryRef = useRef<boolean>(
+    INITIAL_WEB_RECOVERY || hasLiveWebRecoveryUrl()
+  );
+
+  const loading = sessionLoading || redirectLoading;
 
   const syncNowForUser = useCallback(async (userId: string): Promise<SyncResult | null> => {
     if (!isSupabaseConfigured) return null;
@@ -115,26 +149,80 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
+    const client = supabase;
     let mounted = true;
-    supabase.auth
-      .getSession()
-      .then(({ data }) => {
-        if (!mounted) return;
-        setSession(data.session ?? null);
-        setLoading(false);
-        if (data.session?.user?.id) {
-          syncNowForUser(data.session.user.id);
-        }
-      })
-      .catch(() => {
-        if (mounted) setLoading(false);
-      });
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const handleNativeRedirectUrl = async (rawUrl: string | null | undefined): Promise<void> => {
+      if (!rawUrl || !claimAuthRedirectUrl(processedUrlsRef.current, rawUrl)) {
+        return;
+      }
+
+      const parsed = parseAuthRedirectUrl(rawUrl);
+      if (parsed.error || parsed.errorDescription) {
+        return;
+      }
+
+      const hasSessionPair = Boolean(parsed.accessToken && parsed.refreshToken);
+      const hasPkceCode = Boolean(parsed.code);
+      if (!hasSessionPair && !hasPkceCode) {
+        return;
+      }
+
+      activeRedirectsRef.current += 1;
+      if (mounted) {
+        setRedirectLoading(true);
+      }
+
+      try {
+        if (parsed.accessToken && parsed.refreshToken) {
+          const { data, error } = await client.auth.setSession({
+            access_token: parsed.accessToken,
+            refresh_token: parsed.refreshToken,
+          });
+          if (!error && data.session && mounted) {
+            setSession(data.session);
+            if (parsed.isRecovery) {
+              setIsPasswordRecovery(true);
+            }
+          }
+        } else if (parsed.code) {
+          const { data, error } = await client.auth.exchangeCodeForSession(
+            parsed.code,
+            parsed.flowId ? { flowId: parsed.flowId } : undefined
+          );
+          if (!error && data.session && mounted) {
+            setSession(data.session);
+            if (parsed.isRecovery) {
+              setIsPasswordRecovery(true);
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed/expired deep-link token exchange errors; UI stays safe
+      } finally {
+        activeRedirectsRef.current = Math.max(0, activeRedirectsRef.current - 1);
+        if (mounted && activeRedirectsRef.current === 0) {
+          setRedirectLoading(false);
+        }
+      }
+    };
+
+    const { data: listener } = client.auth.onAuthStateChange((event, nextSession) => {
       if (!mounted) return;
       setSession(nextSession);
+
+      if (event === 'PASSWORD_RECOVERY') {
+        pendingWebRecoveryRef.current = false;
+        setIsPasswordRecovery(true);
+      } else if (nextSession && (pendingWebRecoveryRef.current || hasLiveWebRecoveryUrl())) {
+        pendingWebRecoveryRef.current = false;
+        setIsPasswordRecovery(true);
+      } else if (!nextSession) {
+        setIsPasswordRecovery(false);
+      }
+
       if (nextSession?.user?.id) {
-        syncNowForUser(nextSession.user.id);
+        void syncNowForUser(nextSession.user.id);
       } else {
         authGenRef.current += 1;
         pendingSyncUserRef.current = null;
@@ -143,9 +231,45 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     });
 
+    const sessionPromise = client.auth
+      .getSession()
+      .then(({ data }) => {
+        if (!mounted) return;
+        setSession(data.session ?? null);
+        if (data.session && (pendingWebRecoveryRef.current || hasLiveWebRecoveryUrl())) {
+          pendingWebRecoveryRef.current = false;
+          setIsPasswordRecovery(true);
+        }
+        if (data.session?.user?.id) {
+          void syncNowForUser(data.session.user.id);
+        }
+      })
+      .catch(() => {});
+
+    const initialUrlPromise =
+      Platform.OS !== 'web'
+        ? Linking.getInitialURL()
+            .then((initialUrl) => handleNativeRedirectUrl(initialUrl))
+            .catch(() => {})
+        : Promise.resolve();
+
+    void Promise.all([sessionPromise, initialUrlPromise]).finally(() => {
+      if (mounted) {
+        setSessionLoading(false);
+      }
+    });
+
+    const urlSubscription =
+      Platform.OS !== 'web'
+        ? Linking.addEventListener('url', ({ url }) => {
+            void handleNativeRedirectUrl(url);
+          })
+        : null;
+
     return () => {
       mounted = false;
       listener.subscription.unsubscribe();
+      urlSubscription?.remove();
     };
   }, [syncNowForUser]);
 
@@ -271,7 +395,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ? typeof window !== 'undefined'
           ? window.location.origin
           : undefined
-        : ExpoLinking.createURL('auth/login');
+        : ExpoLinking.createURL('auth/callback');
     const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo });
     if (error) {
       return { ok: false, error: mapSupabaseAuthError(error.message) };
@@ -279,9 +403,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { ok: true };
   }, []);
 
+  const updatePassword = useCallback(async (newPassword: string): Promise<AuthActionResult> => {
+    if (!supabase) return { ok: false, error: 'auth.not_configured' };
+    if (!validatePassword(newPassword).valid) {
+      return { ok: false, error: 'auth.weak_password' };
+    }
+
+    const { error } = await supabase.auth.updateUser({ password: newPassword });
+    if (error) {
+      return { ok: false, error: mapSupabaseAuthError(error.message) };
+    }
+
+    pendingWebRecoveryRef.current = false;
+    setIsPasswordRecovery(false);
+    return { ok: true };
+  }, []);
+
+  const dismissPasswordRecovery = useCallback(() => {
+    pendingWebRecoveryRef.current = false;
+    setIsPasswordRecovery(false);
+  }, []);
+
   const signOut = useCallback(async () => {
     authGenRef.current += 1;
     pendingSyncUserRef.current = null;
+    pendingWebRecoveryRef.current = false;
+    setIsPasswordRecovery(false);
     if (supabase) {
       await supabase.auth.signOut();
     }
@@ -307,6 +454,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       authGenRef.current += 1;
       pendingSyncUserRef.current = null;
+      pendingWebRecoveryRef.current = false;
+      setIsPasswordRecovery(false);
       await db.clearAllLocalData();
       await supabase.auth.signOut().catch(() => {});
       setSession(null);
@@ -329,6 +478,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       session,
       loading,
       isConfigured: isSupabaseConfigured,
+      isPasswordRecovery,
       syncState,
       lastSyncedAt,
       syncError,
@@ -336,6 +486,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       signUpWithEmail,
       signInWithOAuth,
       sendPasswordReset,
+      updatePassword,
+      dismissPasswordRecovery,
       signOut,
       deleteAccountAndData,
       syncNow,
@@ -343,6 +495,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [
       session,
       loading,
+      isPasswordRecovery,
       syncState,
       lastSyncedAt,
       syncError,
@@ -350,6 +503,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       signUpWithEmail,
       signInWithOAuth,
       sendPasswordReset,
+      updatePassword,
+      dismissPasswordRecovery,
       signOut,
       deleteAccountAndData,
       syncNow,

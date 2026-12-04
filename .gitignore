@@ -43,3 +43,8 @@ expo-env.d.ts
 .vercel/
 /android/
 /ios/
+
+# Signing credentials & local secrets
+*.keystore
+*.jks
+.secrets/
