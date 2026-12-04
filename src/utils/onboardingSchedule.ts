@@ -240,3 +240,22 @@ export function consumePendingOnboardingStep(): OnboardingStep | null {
   pendingOnboardingStep = null;
   return step;
 }
+
+export function getNudgeTargetStep(kind: Exclude<OnboardingNudgeKind, null>): OnboardingStep {
+  return kind === 'daily' ? 3 : 1;
+}
+
+export function parseCurrencyDigits(text: string): number {
+  const digits = String(text || '').replace(/\D/g, '');
+  if (!digits) return 0;
+  const parsed = parseInt(digits, 10) / 100;
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export function parseDayOfMonthInput(text: string): number {
+  const digits = String(text || '').replace(/\D/g, '');
+  if (!digits) return 1;
+  const num = parseInt(digits, 10);
+  if (!Number.isFinite(num)) return 1;
+  return Math.min(31, Math.max(1, num));
+}

@@ -6,6 +6,9 @@ import {
   consumePendingOnboardingStep,
   decideOnboardingVisibility,
   emitOpenOnboarding,
+  getNudgeTargetStep,
+  parseCurrencyDigits,
+  parseDayOfMonthInput,
   resolveNextOccurrenceDate,
   subscribeOpenOnboarding,
 } from './onboardingSchedule';
@@ -157,5 +160,18 @@ describe('onboardingSchedule', () => {
     emitOpenOnboarding(2);
     expect(received).toBe(2);
     unsub();
+  });
+
+  it('maps nudge kinds to target steps and parses currency digits & day-of-month inputs safely', () => {
+    expect(getNudgeTargetStep('both')).toBe(1);
+    expect(getNudgeTargetStep('transactions')).toBe(1);
+    expect(getNudgeTargetStep('daily')).toBe(3);
+
+    expect(parseCurrencyDigits('R$ 2.400,50')).toBe(2400.5);
+    expect(parseCurrencyDigits('')).toBe(0);
+
+    expect(parseDayOfMonthInput('45')).toBe(31);
+    expect(parseDayOfMonthInput('0')).toBe(1);
+    expect(parseDayOfMonthInput('15')).toBe(15);
   });
 });

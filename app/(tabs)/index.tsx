@@ -23,7 +23,9 @@ import {
 import { LedgerRow, type TransactionType } from '../../src/components/Ledger/LedgerRow';
 import { DesktopLedgerGrid } from '../../src/components/Ledger/DesktopLedgerGrid';
 import { FilterSheet, type FilterType } from '../../src/components/Ledger/FilterSheet';
-import { ChevronLeft, ChevronRight, ChevronDown, Plus, X } from 'lucide-react-native';
+import { OnboardingModal } from '../../src/components/Onboarding/OnboardingModal';
+import { OnboardingNudgeBanner } from '../../src/components/Onboarding/OnboardingNudgeBanner';
+import { ChevronLeft, ChevronRight, ChevronDown } from 'lucide-react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FadeSlideIn } from '../../src/components/ui/Motion';
@@ -33,6 +35,12 @@ import {
   isSameYearMonth,
   subscribeJumpToToday,
 } from '../../src/utils/jumpTodayBus';
+import {
+  consumePendingOnboardingStep,
+  subscribeOpenOnboarding,
+  type OnboardingStep,
+} from '../../src/utils/onboardingSchedule';
+import { useOnboardingState } from '../../src/hooks/useOnboardingState';
 import { HorizonteGridButton } from '../../src/components/Ledger/HorizonteGridButton';
 import { TodayCalendarIcon } from '../../src/components/Ledger/TodayCalendarIcon';
 import { useFilteredTransactions } from '../../src/hooks/useFilteredTransactions';
@@ -68,8 +76,29 @@ export default function LedgerScreen() {
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [shouldScrollToToday, setShouldScrollToToday] = useState(false);
   const [jumpTodayTick, setJumpTodayTick] = useState(0);
-  const [dismissedWelcome, setDismissedWelcome] = useState(false);
+  const [initialPendingStep] = useState<OnboardingStep | null>(() =>
+    consumePendingOnboardingStep()
+  );
+  const [manualWizardOpen, setManualWizardOpen] = useState<boolean>(initialPendingStep !== null);
+  const [wizardInitialStep, setWizardInitialStep] = useState<OnboardingStep>(
+    initialPendingStep ?? 1
+  );
+  const [wizardSessionKey, setWizardSessionKey] = useState(0);
+  const [dismissedAutoOpenSession, setDismissedAutoOpenSession] = useState(false);
   const listRef = useRef<FlatList<DailyEntry>>(null);
+
+  const { shouldAutoOpenWizard, nudgeKind, markSeen, dismissNudge } =
+    useOnboardingState(manualWizardOpen);
+  const effectiveWizardOpen =
+    manualWizardOpen || (shouldAutoOpenWizard && !dismissedAutoOpenSession);
+
+  useEffect(() => {
+    return subscribeOpenOnboarding((step) => {
+      setWizardInitialStep(step);
+      setWizardSessionKey((k) => k + 1);
+      setManualWizardOpen(true);
+    });
+  }, []);
 
   const jumpToToday = useCallback(() => {
     const todayMonth = startOfMonth(new Date());
@@ -250,56 +279,56 @@ export default function LedgerScreen() {
   );
 
   const keyExtractor = useCallback((item: DailyEntry) => item.dateKey, []);
-  const showWelcome =
-    !dismissedWelcome && allTransactions.length === 0 && categories.length === 0;
 
-  const welcomeBanner = showWelcome ? (
-    <View
-      style={[
-        styles.welcomeBanner,
-        { backgroundColor: colors.surface, borderColor: colors.border },
-      ]}
-    >
-      <View style={styles.welcomeTextCol}>
-        <Text style={[styles.welcomeTitle, { color: colors.textPrimary }]}>
-          {t('ledger.welcome_title')}
-        </Text>
-        <Text style={[styles.welcomeSub, { color: colors.textSecondary }]}>
-          {t('ledger.welcome_sub')}
-        </Text>
-      </View>
-      <View style={styles.welcomeActions}>
-        <Pressable
-          onPress={() => router.push('/add?type=expense')}
-          style={[styles.welcomePrimaryBtn, { backgroundColor: colors.brand }]}
-        >
-          <Plus size={14} color={colors.brandOn} />
-          <Text style={[styles.welcomePrimaryText, { color: colors.brandOn }]}>
-            {t('ledger.welcome_add')}
-          </Text>
-        </Pressable>
-        <Pressable
-          onPress={() => router.push('/daily-calculation')}
-          style={[
-            styles.welcomeSecondaryBtn,
-            { borderColor: colors.border, backgroundColor: colors.bg },
-          ]}
-        >
-          <Text style={[styles.welcomeSecondaryText, { color: colors.textPrimary }]}>
-            {t('ledger.welcome_daily')}
-          </Text>
-        </Pressable>
-        <Pressable onPress={() => setDismissedWelcome(true)} hitSlop={8} style={{ padding: 4 }}>
-          <X size={16} color={colors.textSecondary} />
-        </Pressable>
-      </View>
-    </View>
+  const handleOpenWizardAtStep = useCallback((step: OnboardingStep) => {
+    setWizardInitialStep(step);
+    setWizardSessionKey((k) => k + 1);
+    setManualWizardOpen(true);
+  }, []);
+
+  const handleCloseWizard = useCallback(() => {
+    setDismissedAutoOpenSession(true);
+    setManualWizardOpen(false);
+    void markSeen();
+  }, [markSeen]);
+
+  const handleOnboardingCompleted = useCallback(() => {
+    setDismissedAutoOpenSession(true);
+    setManualWizardOpen(false);
+    jumpToToday();
+  }, [jumpToToday]);
+
+  const handleDismissNudge = useCallback(() => {
+    void dismissNudge();
+  }, [dismissNudge]);
+
+  const onboardingBanner =
+    !effectiveWizardOpen && nudgeKind ? (
+      <OnboardingNudgeBanner
+        kind={nudgeKind}
+        onAction={handleOpenWizardAtStep}
+        onDismiss={handleDismissNudge}
+      />
+    ) : null;
+
+  const onboardingModal = effectiveWizardOpen ? (
+    <OnboardingModal
+      key={wizardSessionKey}
+      visible={effectiveWizardOpen}
+      initialStep={manualWizardOpen ? wizardInitialStep : 1}
+      existingTransactions={filteredAllTransactions}
+      existingCategories={categories}
+      creditCards={creditCards}
+      defaultDivisor={dailyDivisor}
+      onClose={handleCloseWizard}
+      onCompleted={handleOnboardingCompleted}
+    />
   ) : null;
 
   if (isDesktop) {
     return (
       <View style={{ flex: 1, backgroundColor: colors.bg }}>
-        {welcomeBanner}
+        {onboardingBanner}
         <DesktopLedgerGrid
           startMonth={currentDate}
           monthsCount={12}
@@ -313,6 +342,7 @@ export default function LedgerScreen() {
           onSelectStartMonth={(nextDate) => setCurrentDate(startOfMonth(nextDate))}
           jumpTodayTick={jumpTodayTick}
         />
+        {onboardingModal}
       </View>
     );
   }
@@ -425,7 +455,7 @@ export default function LedgerScreen() {
         }}
         ListHeaderComponent={
           <>
-            {welcomeBanner}
+            {onboardingBanner}
             {openingBalance !== 0 ? (
               <View
                 style={[
@@ -457,6 +487,7 @@ export default function LedgerScreen() {
         onSelect={handleSelectFilter}
         onClose={() => setIsFilterOpen(false)}
       />
+      {onboardingModal}
     </View>
   );
 }
@@ -579,37 +610,4 @@ const styles = StyleSheet.create({
   ledgerList: {
     flex: 1,
   },
-  welcomeBanner: {
-    marginHorizontal: 16,
-    marginTop: 12,
-    marginBottom: 4,
-    padding: 14,
-    borderRadius: 14,
-    borderWidth: 1,
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  welcomeTextCol: { flex: 1, minWidth: 200, gap: 2 },
-  welcomeTitle: { fontSize: 15, fontWeight: '700' },
-  welcomeSub: { fontSize: 13 },
-  welcomeActions: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
-  welcomePrimaryBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 18,
-  },
-  welcomePrimaryText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
-  welcomeSecondaryBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 18,
-    borderWidth: 1,
-  },
-  welcomeSecondaryText: { fontSize: 13, fontWeight: '600' },
 });

@@ -1,0 +1,1223 @@
+import React, { useMemo, useState } from 'react';
+import {
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { useRouter } from 'expo-router';
+import { format, getDaysInMonth } from 'date-fns';
+import { ptBR, enUS } from 'date-fns/locale';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  LogIn,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react-native';
+import { useAuth } from '../../context/AuthContext';
+import { useLanguage } from '../../context/LanguageContext';
+import type { BudgetCategory, CreditCard, Transaction } from '../../db/db';
+import { commitOnboardingSetup } from '../../hooks/useOnboardingState';
+import { useAppTheme } from '../../styles/theme';
+import { getBalanceSemaphore } from '../../utils/balanceStatus';
+import { formatAmountDigits, formatCurrency } from '../../utils/format';
+import {
+  buildOnboardingDraftPreview,
+  parseCurrencyDigits,
+  parseDayOfMonthInput,
+  resolveNextOccurrenceDate,
+  type BudgetDraftItem,
+  type OnboardingStep,
+  type RecurringDraftItem,
+} from '../../utils/onboardingSchedule';
+import { appAlert } from '../ui/AppAlertHost';
+import { ResponsiveModal } from '../ui/ResponsiveModal';
+
+export interface OnboardingModalProps {
+  visible: boolean;
+  initialStep?: OnboardingStep;
+  existingTransactions: Transaction[];
+  existingCategories: BudgetCategory[];
+  creditCards: CreditCard[];
+  defaultDivisor: number;
+  onClose: () => void;
+  onCompleted: () => void;
+}
+
+interface FixedPreset {
+  key: string;
+  labelKey:
+    | 'onboarding.preset.salary'
+    | 'onboarding.preset.extra_income'
+    | 'onboarding.preset.rent'
+    | 'onboarding.preset.condo'
+    | 'onboarding.preset.utilities'
+    | 'onboarding.preset.internet'
+    | 'onboarding.preset.subscriptions';
+  type: 'income' | 'expense';
+  defaultDay: number;
+}
+
+const FIXED_PRESETS: FixedPreset[] = [
+  { key: 'salary', labelKey: 'onboarding.preset.salary', type: 'income', defaultDay: 5 },
+  { key: 'extra', labelKey: 'onboarding.preset.extra_income', type: 'income', defaultDay: 20 },
+  { key: 'rent', labelKey: 'onboarding.preset.rent', type: 'expense', defaultDay: 10 },
+  { key: 'condo', labelKey: 'onboarding.preset.condo', type: 'expense', defaultDay: 10 },
+  { key: 'utilities', labelKey: 'onboarding.preset.utilities', type: 'expense', defaultDay: 15 },
+  { key: 'internet', labelKey: 'onboarding.preset.internet', type: 'expense', defaultDay: 15 },
+  {
+    key: 'subscriptions',
+    labelKey: 'onboarding.preset.subscriptions',
+    type: 'expense',
+    defaultDay: 20,
+  },
+];
+
+const BUDGET_PRESETS = [
+  { key: 'groceries', labelKey: 'onboarding.preset.groceries' },
+  { key: 'dining', labelKey: 'onboarding.preset.dining' },
+  { key: 'transport', labelKey: 'onboarding.preset.transport' },
+  { key: 'pharmacy', labelKey: 'onboarding.preset.pharmacy' },
+  { key: 'leisure', labelKey: 'onboarding.preset.leisure' },
+] as const;
+
+const DIVISOR_OPTIONS = [28, 30, 31] as const;
+
+let draftCounter = 0;
+function nextDraftId(): string {
+  draftCounter += 1;
+  return `ob-${draftCounter}`;
+}
+
+export function OnboardingModal({
+  visible,
+  initialStep = 1,
+  existingTransactions,
+  existingCategories,
+  creditCards,
+  defaultDivisor,
+  onClose,
+  onCompleted,
+}: OnboardingModalProps) {
+  const { colors, isDark, colorScheme } = useAppTheme();
+  const { language, t } = useLanguage();
+  const { user } = useAuth();
+  const router = useRouter();
+
+  const hasExistingTx = existingTransactions.length > 0;
+  const [step, setStep] = useState<OnboardingStep>(initialStep);
+  const [openingMagnitude, setOpeningMagnitude] = useState(0);
+  const [isNegativeBalance, setIsNegativeBalance] = useState(false);
+  const [keepCurrentBalance, setKeepCurrentBalance] = useState(hasExistingTx);
+
+  const [recurringDrafts, setRecurringDrafts] = useState<RecurringDraftItem[]>([]);
+  const [budgetDrafts, setBudgetDrafts] = useState<BudgetDraftItem[]>([]);
+  const [divisor, setDivisor] = useState<number>(() =>
+    DIVISOR_OPTIONS.includes(defaultDivisor as 28 | 30 | 31) ? defaultDivisor : 30
+  );
+  const [isSaving, setIsSaving] = useState(false);
+
+  const today = useMemo(() => new Date(), []);
+  const dateLocale = language === 'pt' ? ptBR : enUS;
+
+  const signedOpeningBalance = isNegativeBalance ? -openingMagnitude : openingMagnitude;
+  const includeOpeningBalance = !keepCurrentBalance && openingMagnitude > 0;
+
+  const preview = useMemo(
+    () =>
+      buildOnboardingDraftPreview({
+        existingTransactions,
+        existingCategories,
+        creditCards,
+        openingBalance: signedOpeningBalance,
+        includeOpeningBalance,
+        recurringDrafts,
+        budgetDrafts,
+        dailyDivisor: divisor,
+        today,
+      }),
+    [
+      existingTransactions,
+      existingCategories,
+      creditCards,
+      signedOpeningBalance,
+      includeOpeningBalance,
+      recurringDrafts,
+      budgetDrafts,
+      divisor,
+      today,
+    ]
+  );
+
+  const todaySemaphore = getBalanceSemaphore(preview.todayBalance, isDark, colorScheme);
+  const eomSemaphore = getBalanceSemaphore(preview.endOfMonthBalance, isDark, colorScheme);
+  const isEomNegative = preview.endOfMonthBalance < 0;
+
+  const handleOpeningDigitsChange = (text: string) => {
+    const val = parseCurrencyDigits(text);
+    setOpeningMagnitude(val);
+    if (val > 0 && keepCurrentBalance) {
+      setKeepCurrentBalance(false);
+    }
+  };
+
+  const addFixedRow = (type: 'income' | 'expense', description: string, dayOfMonth: number) => {
+    setRecurringDrafts((prev) => [
+      ...prev,
+      {
+        id: nextDraftId(),
+        type,
+        description,
+        amount: 0,
+        dayOfMonth,
+      },
+    ]);
+  };
+
+  const updateFixedRow = (id: string, patch: Partial<RecurringDraftItem>) => {
+    setRecurringDrafts((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  };
+
+  const removeFixedRow = (id: string) => {
+    setRecurringDrafts((prev) => prev.filter((r) => r.id !== id));
+  };
+
+  const addBudgetRow = (name: string) => {
+    setBudgetDrafts((prev) => [
+      ...prev,
+      {
+        id: nextDraftId(),
+        name,
+        monthlyAmount: 0,
+      },
+    ]);
+  };
+
+  const updateBudgetRow = (id: string, patch: Partial<BudgetDraftItem>) => {
+    setBudgetDrafts((prev) => prev.map((b) => (b.id === id ? { ...b, ...patch } : b)));
+  };
+
+  const removeBudgetRow = (id: string) => {
+    setBudgetDrafts((prev) => prev.filter((b) => b.id !== id));
+  };
+
+  const handleSignInPress = () => {
+    onClose();
+    router.push('/auth/login');
+  };
+
+  const handleFinish = async () => {
+    if (isSaving) return;
+    setIsSaving(true);
+    try {
+      await commitOnboardingSetup({
+        openingBalance: signedOpeningBalance,
+        includeOpeningBalance,
+        openingDescription: t('onboarding.opening_balance_desc'),
+        recurringDrafts,
+        budgetDrafts,
+        dailyDivisor: divisor,
+        userId: user?.id ?? null,
+        today,
+      });
+      onCompleted();
+    } catch (err) {
+      console.error('Onboarding save failed:', err);
+      appAlert(t('common.error'), String(err));
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const stepIndicator = t('onboarding.step_of')
+    .replace('{current}', String(step))
+    .replace('{total}', '3');
+
+  return (
+    <ResponsiveModal visible={visible} onClose={onClose} maxWidth={540}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        style={styles.wrapper}
+      >
+        <View style={[styles.header, { borderBottomColor: colors.border }]}>
+          <View style={styles.progressCol}>
+            <Text style={[styles.stepLabel, { color: colors.brandText }]}>{stepIndicator}</Text>
+            <View style={styles.dotsRow}>
+              {([1, 2, 3] as const).map((idx) => (
+                <Pressable
+                  key={idx}
+                  onPress={() => setStep(idx)}
+                  style={[
+                    styles.dot,
+                    {
+                      backgroundColor: idx <= step ? colors.brand : colors.border,
+                      width: idx === step ? 24 : 10,
+                    },
+                  ]}
+                />
+              ))}
+            </View>
+          </View>
+
+          <View style={styles.headerRight}>
+            <Pressable onPress={onClose} style={styles.skipBtn} hitSlop={8}>
+              <Text style={[styles.skipText, { color: colors.textSecondary }]}>
+                {t('onboarding.skip')}
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={onClose}
+              hitSlop={8}
+              accessibilityLabel={t('common.close')}
+              style={styles.closeIconBtn}
+            >
+              <X size={20} color={colors.textSecondary} />
+            </Pressable>
+          </View>
+        </View>
+
+        <ScrollView
+          style={styles.body}
+          contentContainerStyle={styles.bodyContent}
+          keyboardShouldPersistTaps="handled"
+        >
+          {step === 1 && (
+            <View style={styles.stepSection}>
+              <Text style={[styles.title, { color: colors.textPrimary }]}>
+                {t('onboarding.step1_title')}
+              </Text>
+              <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
+                {t('onboarding.step1_sub')}
+              </Text>
+
+              {hasExistingTx && (
+                <Pressable
+                  onPress={() => setKeepCurrentBalance((prev) => !prev)}
+                  style={[
+                    styles.keepExistingRow,
+                    {
+                      backgroundColor: keepCurrentBalance ? `${colors.brand}18` : colors.bg,
+                      borderColor: keepCurrentBalance ? colors.brand : colors.border,
+                    },
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.checkbox,
+                      {
+                        backgroundColor: keepCurrentBalance ? colors.brand : 'transparent',
+                        borderColor: keepCurrentBalance ? colors.brand : colors.border,
+                      },
+                    ]}
+                  >
+                    {keepCurrentBalance && <Check size={13} color={colors.brandOn} />}
+                  </View>
+                  <Text style={[styles.keepExistingText, { color: colors.textPrimary }]}>
+                    {t('onboarding.keep_current_balance')}
+                  </Text>
+                </Pressable>
+              )}
+
+              <View
+                style={[
+                  styles.amountCard,
+                  {
+                    backgroundColor: colors.bg,
+                    borderColor: colors.border,
+                    opacity: keepCurrentBalance ? 0.55 : 1,
+                  },
+                ]}
+              >
+                <View style={styles.signToggleRow}>
+                  <Pressable
+                    onPress={() => {
+                      setIsNegativeBalance(false);
+                      setKeepCurrentBalance(false);
+                    }}
+                    style={[
+                      styles.signPill,
+                      {
+                        backgroundColor: !isNegativeBalance ? `${colors.green}22` : 'transparent',
+                        borderColor: !isNegativeBalance ? colors.green : colors.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.signPillText,
+                        { color: !isNegativeBalance ? colors.green : colors.textSecondary },
+                      ]}
+                    >
+                      + {t('onboarding.positive')}
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => {
+                      setIsNegativeBalance(true);
+                      setKeepCurrentBalance(false);
+                    }}
+                    style={[
+                      styles.signPill,
+                      {
+                        backgroundColor: isNegativeBalance ? `${colors.red}22` : 'transparent',
+                        borderColor: isNegativeBalance ? colors.red : colors.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.signPillText,
+                        { color: isNegativeBalance ? colors.red : colors.textSecondary },
+                      ]}
+                    >
+                      − {t('onboarding.negative')}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                <View style={styles.bigAmountRow}>
+                  <Text
+                    style={[
+                      styles.currencyPrefix,
+                      { color: isNegativeBalance ? colors.red : colors.textSecondary },
+                    ]}
+                  >
+                    {isNegativeBalance ? '-R$' : 'R$'}
+                  </Text>
+                  <TextInput
+                    keyboardType="numeric"
+                    value={formatAmountDigits(openingMagnitude, language)}
+                    onChangeText={handleOpeningDigitsChange}
+                    style={[
+                      styles.bigAmountInput,
+                      {
+                        color:
+                          openingMagnitude === 0
+                            ? colors.textMuted
+                            : isNegativeBalance
+                              ? colors.red
+                              : colors.textPrimary,
+                      },
+                    ]}
+                  />
+                </View>
+              </View>
+
+              {!user && (
+                <Pressable onPress={handleSignInPress} style={styles.signInBtn}>
+                  <LogIn size={16} color={colors.brandText} />
+                  <Text style={[styles.signInText, { color: colors.brandText }]}>
+                    {t('onboarding.sign_in_prompt')}
+                  </Text>
+                </Pressable>
+              )}
+            </View>
+          )}
+
+          {step === 2 && (
+            <View style={styles.stepSection}>
+              <Text style={[styles.title, { color: colors.textPrimary }]}>
+                {t('onboarding.step2_title')}
+              </Text>
+              <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
+                {t('onboarding.step2_sub')}
+              </Text>
+
+              <View style={styles.chipsWrap}>
+                {FIXED_PRESETS.map((preset) => {
+                  const label = t(preset.labelKey);
+                  const isIncome = preset.type === 'income';
+                  const accent = isIncome ? colors.green : colors.red;
+                  return (
+                    <Pressable
+                      key={preset.key}
+                      onPress={() => addFixedRow(preset.type, label, preset.defaultDay)}
+                      style={({ pressed }) => [
+                        styles.presetChip,
+                        {
+                          backgroundColor: colors.bg,
+                          borderColor: colors.border,
+                          opacity: pressed ? 0.75 : 1,
+                        },
+                      ]}
+                    >
+                      <Plus size={13} color={accent} />
+                      <Text style={[styles.presetChipText, { color: colors.textPrimary }]}>
+                        {label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+                <Pressable
+                  onPress={() => addFixedRow('income', '', 5)}
+                  style={[
+                    styles.presetChip,
+                    { backgroundColor: `${colors.green}16`, borderColor: colors.green },
+                  ]}
+                >
+                  <Plus size={13} color={colors.green} />
+                  <Text style={[styles.presetChipText, { color: colors.green }]}>
+                    {t('onboarding.custom_income')}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => addFixedRow('expense', '', 10)}
+                  style={[
+                    styles.presetChip,
+                    { backgroundColor: `${colors.red}16`, borderColor: colors.red },
+                  ]}
+                >
+                  <Plus size={13} color={colors.red} />
+                  <Text style={[styles.presetChipText, { color: colors.red }]}>
+                    {t('onboarding.custom_expense')}
+                  </Text>
+                </Pressable>
+              </View>
+
+              <View style={styles.rowsList}>
+                {recurringDrafts.map((row) => {
+                  const isIncome = row.type === 'income';
+                  const accent = isIncome ? colors.green : colors.red;
+                  const nextDate = resolveNextOccurrenceDate(row.dayOfMonth, today, {
+                    hasOpeningBalanceAnchor: includeOpeningBalance,
+                    forceToday: row.forceToday,
+                  });
+                  const clampedThisMonth = Math.min(
+                    Math.max(1, row.dayOfMonth),
+                    getDaysInMonth(today)
+                  );
+                  const isSameDayAsToday =
+                    includeOpeningBalance && clampedThisMonth === today.getDate();
+
+                  return (
+                    <View
+                      key={row.id}
+                      style={[
+                        styles.draftCard,
+                        { backgroundColor: colors.bg, borderColor: colors.border },
+                      ]}
+                    >
+                      <View style={styles.draftTopRow}>
+                        <Pressable
+                          onPress={() =>
+                            updateFixedRow(row.id, {
+                              type: isIncome ? 'expense' : 'income',
+                            })
+                          }
+                          style={[
+                            styles.typeBadge,
+                            { backgroundColor: `${accent}20`, borderColor: accent },
+                          ]}
+                        >
+                          <Text style={[styles.typeBadgeText, { color: accent }]}>
+                            {isIncome ? t('type.income') : t('type.expense')}
+                          </Text>
+                        </Pressable>
+
+                        <TextInput
+                          value={row.description}
+                          onChangeText={(txt) => updateFixedRow(row.id, { description: txt })}
+                          placeholder={t('form.description')}
+                          placeholderTextColor={colors.textMuted}
+                          style={[
+                            styles.draftDescInput,
+                            { color: colors.textPrimary, borderBottomColor: colors.border },
+                          ]}
+                        />
+
+                        <Pressable
+                          onPress={() => removeFixedRow(row.id)}
+                          hitSlop={8}
+                          style={styles.removeBtn}
+                        >
+                          <Trash2 size={16} color={colors.textSecondary} />
+                        </Pressable>
+                      </View>
+
+                      <View style={styles.draftBottomRow}>
+                        <View style={[styles.inlineField, { borderColor: colors.border }]}>
+                          <Text style={[styles.inlinePrefix, { color: colors.textSecondary }]}>
+                            R$
+                          </Text>
+                          <TextInput
+                            keyboardType="numeric"
+                            value={formatAmountDigits(row.amount, language)}
+                            onChangeText={(txt) =>
+                              updateFixedRow(row.id, { amount: parseCurrencyDigits(txt) })
+                            }
+                            style={[styles.inlineAmountInput, { color: colors.textPrimary }]}
+                          />
+                        </View>
+
+                        <View style={[styles.dayField, { borderColor: colors.border }]}>
+                          <Text style={[styles.inlinePrefix, { color: colors.textSecondary }]}>
+                            {t('onboarding.day_label')}
+                          </Text>
+                          <TextInput
+                            keyboardType="numeric"
+                            maxLength={2}
+                            value={String(row.dayOfMonth)}
+                            onChangeText={(txt) =>
+                              updateFixedRow(row.id, { dayOfMonth: parseDayOfMonthInput(txt) })
+                            }
+                            style={[styles.dayInput, { color: colors.textPrimary }]}
+                          />
+                        </View>
+
+                        <Text style={[styles.nextDateBadge, { color: colors.textSecondary }]}>
+                          {t('onboarding.next_date_prefix')}{' '}
+                          {format(nextDate, 'dd/MMM', { locale: dateLocale })}
+                        </Text>
+                      </View>
+
+                      {isSameDayAsToday && (
+                        <Pressable
+                          onPress={() =>
+                            updateFixedRow(row.id, { forceToday: !row.forceToday })
+                          }
+                          style={[
+                            styles.sameDayChip,
+                            {
+                              backgroundColor: row.forceToday ? `${colors.brand}22` : 'transparent',
+                              borderColor: row.forceToday ? colors.brand : colors.border,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.sameDayText,
+                              { color: row.forceToday ? colors.brandText : colors.textSecondary },
+                            ]}
+                          >
+                            {t('onboarding.hits_today_toggle')}
+                          </Text>
+                        </Pressable>
+                      )}
+                    </View>
+                  );
+                })}
+              </View>
+            </View>
+          )}
+
+          {step === 3 && (
+            <View style={styles.stepSection}>
+              <Text style={[styles.title, { color: colors.textPrimary }]}>
+                {t('onboarding.step3_title')}
+              </Text>
+              <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
+                {t('onboarding.step3_sub')}
+              </Text>
+
+              <View style={styles.chipsWrap}>
+                {BUDGET_PRESETS.map((preset) => {
+                  const label = t(preset.labelKey);
+                  return (
+                    <Pressable
+                      key={preset.key}
+                      onPress={() => addBudgetRow(label)}
+                      style={({ pressed }) => [
+                        styles.presetChip,
+                        {
+                          backgroundColor: colors.bg,
+                          borderColor: colors.border,
+                          opacity: pressed ? 0.75 : 1,
+                        },
+                      ]}
+                    >
+                      <Plus size={13} color={colors.brandText} />
+                      <Text style={[styles.presetChipText, { color: colors.textPrimary }]}>
+                        {label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+                <Pressable
+                  onPress={() => addBudgetRow('')}
+                  style={[
+                    styles.presetChip,
+                    { backgroundColor: `${colors.brand}18`, borderColor: colors.brand },
+                  ]}
+                >
+                  <Plus size={13} color={colors.brandText} />
+                  <Text style={[styles.presetChipText, { color: colors.brandText }]}>
+                    {t('onboarding.add_custom_category')}
+                  </Text>
+                </Pressable>
+              </View>
+
+              <View style={styles.rowsList}>
+                {budgetDrafts.map((cat) => (
+                  <View
+                    key={cat.id}
+                    style={[
+                      styles.draftCard,
+                      { backgroundColor: colors.bg, borderColor: colors.border },
+                    ]}
+                  >
+                    <View style={styles.draftTopRow}>
+                      <TextInput
+                        value={cat.name}
+                        onChangeText={(txt) => updateBudgetRow(cat.id, { name: txt })}
+                        placeholder={t('form.description')}
+                        placeholderTextColor={colors.textMuted}
+                        style={[
+                          styles.draftDescInput,
+                          { color: colors.textPrimary, borderBottomColor: colors.border },
+                        ]}
+                      />
+                      <View style={[styles.inlineField, { borderColor: colors.border }]}>
+                        <Text style={[styles.inlinePrefix, { color: colors.textSecondary }]}>
+                          R$
+                        </Text>
+                        <TextInput
+                          keyboardType="numeric"
+                          value={formatAmountDigits(cat.monthlyAmount, language)}
+                          onChangeText={(txt) =>
+                            updateBudgetRow(cat.id, {
+                              monthlyAmount: parseCurrencyDigits(txt),
+                            })
+                          }
+                          style={[styles.inlineAmountInput, { color: colors.textPrimary }]}
+                        />
+                      </View>
+                      <Pressable
+                        onPress={() => removeBudgetRow(cat.id)}
+                        hitSlop={8}
+                        style={styles.removeBtn}
+                      >
+                        <Trash2 size={16} color={colors.textSecondary} />
+                      </Pressable>
+                    </View>
+                  </View>
+                ))}
+              </View>
+
+              <View style={styles.divisorRow}>
+                <Text style={[styles.divisorLabel, { color: colors.textSecondary }]}>
+                  {t('daily_calc.divided_by')}
+                </Text>
+                <View style={styles.divisorPills}>
+                  {DIVISOR_OPTIONS.map((opt) => {
+                    const active = divisor === opt;
+                    return (
+                      <Pressable
+                        key={opt}
+                        onPress={() => setDivisor(opt)}
+                        style={[
+                          styles.divisorPill,
+                          {
+                            backgroundColor: active ? colors.brand : colors.bg,
+                            borderColor: active ? colors.brand : colors.border,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.divisorPillText,
+                            { color: active ? colors.brandOn : colors.textPrimary },
+                          ]}
+                        >
+                          {opt} {t('daily_calc.days')}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              <View
+                style={[
+                  styles.previewCard,
+                  { backgroundColor: colors.bg, borderColor: colors.border },
+                ]}
+              >
+                <View style={styles.previewHeaderRow}>
+                  <Text style={[styles.previewTitle, { color: colors.textPrimary }]}>
+                    {t('onboarding.preview_title')}
+                  </Text>
+                  <View
+                    style={[
+                      styles.statusBadge,
+                      {
+                        backgroundColor: eomSemaphore.bg,
+                        borderColor: eomSemaphore.accent,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.statusBadgeText, { color: eomSemaphore.text }]}>
+                      {isEomNegative ? t('onboarding.status_red') : t('onboarding.status_green')}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.previewGrid}>
+                  <View style={styles.previewMetric}>
+                    <Text style={[styles.previewMetricLabel, { color: colors.textSecondary }]}>
+                      {t('onboarding.preview_daily')}
+                    </Text>
+                    <Text style={[styles.previewMetricValue, { color: colors.textPrimary }]}>
+                      {formatCurrency(preview.dailyAllowance, language)}{' '}
+                      <Text style={{ fontSize: 12, fontWeight: '500', color: colors.textSecondary }}>
+                        {t('onboarding.per_day_suffix')}
+                      </Text>
+                    </Text>
+                  </View>
+
+                  <View
+                    style={[
+                      styles.previewBalanceBox,
+                      {
+                        backgroundColor: todaySemaphore.bg,
+                        borderLeftColor: todaySemaphore.accent,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.previewBalanceLabel, { color: todaySemaphore.text }]}>
+                      {t('onboarding.preview_today')}
+                    </Text>
+                    <Text style={[styles.previewBalanceValue, { color: todaySemaphore.text }]}>
+                      {formatCurrency(preview.todayBalance, language)}
+                    </Text>
+                  </View>
+
+                  <View
+                    style={[
+                      styles.previewBalanceBox,
+                      {
+                        backgroundColor: eomSemaphore.bg,
+                        borderLeftColor: eomSemaphore.accent,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.previewBalanceLabel, { color: eomSemaphore.text }]}>
+                      {t('onboarding.preview_eom')}
+                    </Text>
+                    <Text style={[styles.previewBalanceValue, { color: eomSemaphore.text }]}>
+                      {formatCurrency(preview.endOfMonthBalance, language)}
+                    </Text>
+                  </View>
+                </View>
+              </View>
+            </View>
+          )}
+        </ScrollView>
+
+        <View style={[styles.footer, { borderTopColor: colors.border }]}>
+          {step > 1 ? (
+            <Pressable
+              onPress={() => setStep((prev) => (prev === 3 ? 2 : 1))}
+              style={[styles.secondaryBtn, { borderColor: colors.border }]}
+            >
+              <ArrowLeft size={16} color={colors.textPrimary} />
+              <Text style={[styles.secondaryBtnText, { color: colors.textPrimary }]}>
+                {t('onboarding.back')}
+              </Text>
+            </Pressable>
+          ) : (
+            <View />
+          )}
+
+          {step < 3 ? (
+            <Pressable
+              onPress={() => setStep((prev) => (prev === 1 ? 2 : 3))}
+              style={({ pressed }) => [
+                styles.primaryBtn,
+                { backgroundColor: colors.brand, opacity: pressed ? 0.85 : 1 },
+              ]}
+            >
+              <Text style={[styles.primaryBtnText, { color: colors.brandOn }]}>
+                {t('onboarding.next')}
+              </Text>
+              <ArrowRight size={16} color={colors.brandOn} />
+            </Pressable>
+          ) : (
+            <Pressable
+              onPress={handleFinish}
+              disabled={isSaving}
+              style={({ pressed }) => [
+                styles.primaryBtn,
+                { backgroundColor: colors.brand, opacity: pressed || isSaving ? 0.75 : 1 },
+              ]}
+            >
+              <Check size={16} color={colors.brandOn} />
+              <Text style={[styles.primaryBtnText, { color: colors.brandOn }]}>
+                {t('onboarding.finish')}
+              </Text>
+            </Pressable>
+          )}
+        </View>
+      </KeyboardAvoidingView>
+    </ResponsiveModal>
+  );
+}
+
+const styles = StyleSheet.create({
+  wrapper: {
+    maxHeight: 680,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingTop: 18,
+    paddingBottom: 14,
+    borderBottomWidth: 1,
+  },
+  progressCol: {
+    gap: 6,
+  },
+  stepLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  dotsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  dot: {
+    height: 6,
+    borderRadius: 3,
+  },
+  headerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  skipBtn: {
+    paddingVertical: 4,
+    paddingHorizontal: 6,
+  },
+  skipText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  closeIconBtn: {
+    padding: 4,
+  },
+  body: {
+    maxHeight: 500,
+  },
+  bodyContent: {
+    paddingHorizontal: 20,
+    paddingVertical: 18,
+  },
+  stepSection: {
+    gap: 14,
+  },
+  title: {
+    fontSize: 20,
+    fontWeight: '800',
+  },
+  subtitle: {
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  keepExistingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  checkbox: {
+    width: 20,
+    height: 20,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  keepExistingText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  amountCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 16,
+    gap: 14,
+  },
+  signToggleRow: {
+    flexDirection: 'row',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  signPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 18,
+    borderWidth: 1,
+  },
+  signPillText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  bigAmountRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 8,
+  },
+  currencyPrefix: {
+    fontSize: 22,
+    fontWeight: '700',
+  },
+  bigAmountInput: {
+    flex: 1,
+    fontSize: 34,
+    fontWeight: '800',
+    paddingVertical: 4,
+  },
+  signInBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 10,
+  },
+  signInText: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  chipsWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  presetChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 18,
+    borderWidth: 1,
+  },
+  presetChipText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  rowsList: {
+    gap: 10,
+  },
+  draftCard: {
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    gap: 10,
+  },
+  draftTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  typeBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  typeBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  draftDescInput: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '600',
+    paddingVertical: 4,
+    borderBottomWidth: 1,
+  },
+  removeBtn: {
+    padding: 4,
+  },
+  draftBottomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  inlineField: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: 1,
+    borderRadius: 9,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    minWidth: 115,
+  },
+  inlinePrefix: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  inlineAmountInput: {
+    fontSize: 14,
+    fontWeight: '700',
+    minWidth: 70,
+    paddingVertical: 0,
+  },
+  dayField: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderWidth: 1,
+    borderRadius: 9,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+  },
+  dayInput: {
+    fontSize: 14,
+    fontWeight: '700',
+    minWidth: 26,
+    textAlign: 'center',
+    paddingVertical: 0,
+  },
+  nextDateBadge: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginLeft: 'auto',
+  },
+  sameDayChip: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  sameDayText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  divisorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  divisorLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  divisorPills: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  divisorPill: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 16,
+    borderWidth: 1,
+  },
+  divisorPillText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  previewCard: {
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 14,
+    gap: 12,
+  },
+  previewHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  previewTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  statusBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  statusBadgeText: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  previewGrid: {
+    gap: 8,
+  },
+  previewMetric: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 2,
+  },
+  previewMetricLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  previewMetricValue: {
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  previewBalanceBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderLeftWidth: 3,
+  },
+  previewBalanceLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  previewBalanceValue: {
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  footer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingVertical: 14,
+    borderTopWidth: 1,
+  },
+  secondaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 20,
+    borderWidth: 1,
+  },
+  secondaryBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  primaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 18,
+    paddingVertical: 11,
+    borderRadius: 20,
+  },
+  primaryBtnText: {
+    fontSize: 14,
+    fontWeight: '800',
+  },
+});

@@ -30,10 +30,12 @@ import {
   LogOut,
   Trash2,
   CreditCard as CardIcon,
+  Compass,
   Sparkles,
   Palette,
 } from 'lucide-react-native';
 import { ThemeSchemePicker } from '../../src/components/ui/ThemeSchemePicker';
+import { emitOpenOnboarding } from '../../src/utils/onboardingSchedule';
 import Constants from 'expo-constants';
 import {
   useSQL,
@@ -389,6 +391,15 @@ export default function MenuScreen() {
               { backgroundColor: colors.surface, borderColor: colors.border },
             ]}
           >
+            <SettingItem
+              icon={Compass}
+              label={t('menu.onboarding')}
+              value={t('menu.onboarding_sub')}
+              onClick={() => {
+                emitOpenOnboarding(1);
+                router.navigate('/');
+              }}
+            />
             <SettingItem
               icon={(props: SettingIconProps) => <AppIcon name="previsao_diario" {...props} />}
               label={t('menu.daily_prediction')}
