@@ -1,7 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import {
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -30,10 +28,13 @@ import { getBalanceSemaphore } from '../../utils/balanceStatus';
 import { formatAmountDigits, formatCurrency } from '../../utils/format';
 import {
   buildOnboardingDraftPreview,
+  finalizeDayDraftText,
+  getOnboardingSemanticColors,
   parseCurrencyDigits,
-  parseDayOfMonthInput,
   resolveNextOccurrenceDate,
+  sanitizeDayDraftText,
   type BudgetDraftItem,
+  type OnboardingDraftPreview,
   type OnboardingStep,
   type RecurringDraftItem,
 } from '../../utils/onboardingSchedule';
@@ -43,6 +44,7 @@ import { ResponsiveModal } from '../ui/ResponsiveModal';
 export interface OnboardingModalProps {
   visible: boolean;
   initialStep?: OnboardingStep;
+  hasExistingTransactions?: boolean;
   existingTransactions: Transaction[];
   existingCategories: BudgetCategory[];
   creditCards: CreditCard[];
@@ -99,6 +101,7 @@ function nextDraftId(): string {
 export function OnboardingModal({
   visible,
   initialStep = 1,
+  hasExistingTransactions = false,
   existingTransactions,
   existingCategories,
   creditCards,
@@ -111,7 +114,7 @@ export function OnboardingModal({
   const { user } = useAuth();
   const router = useRouter();
 
-  const hasExistingTx = existingTransactions.length > 0;
+  const hasExistingTx = hasExistingTransactions || existingTransactions.length > 0;
   const [step, setStep] = useState<OnboardingStep>(initialStep);
   const [openingMagnitude, setOpeningMagnitude] = useState(0);
   const [isNegativeBalance, setIsNegativeBalance] = useState(false);
@@ -126,35 +129,51 @@ export function OnboardingModal({
 
   const today = useMemo(() => new Date(), []);
   const dateLocale = language === 'pt' ? ptBR : enUS;
+  const positiveChip = useMemo(
+    () => getOnboardingSemanticColors('positive', colorScheme, isDark),
+    [colorScheme, isDark]
+  );
+  const negativeChip = useMemo(
+    () => getOnboardingSemanticColors('negative', colorScheme, isDark),
+    [colorScheme, isDark]
+  );
 
   const signedOpeningBalance = isNegativeBalance ? -openingMagnitude : openingMagnitude;
   const includeOpeningBalance = !keepCurrentBalance && openingMagnitude > 0;
 
-  const preview = useMemo(
-    () =>
-      buildOnboardingDraftPreview({
-        existingTransactions,
-        existingCategories,
-        creditCards,
-        openingBalance: signedOpeningBalance,
-        includeOpeningBalance,
-        recurringDrafts,
-        budgetDrafts,
-        dailyDivisor: divisor,
-        today,
-      }),
-    [
+  const preview = useMemo<OnboardingDraftPreview>(() => {
+    if (!visible && step !== 3) {
+      return {
+        dailyAllowance: 0,
+        monthlyVariableTotal: 0,
+        todayBalance: 0,
+        endOfMonthBalance: 0,
+      };
+    }
+    return buildOnboardingDraftPreview({
       existingTransactions,
       existingCategories,
       creditCards,
-      signedOpeningBalance,
+      openingBalance: signedOpeningBalance,
       includeOpeningBalance,
       recurringDrafts,
       budgetDrafts,
-      divisor,
+      dailyDivisor: divisor,
       today,
-    ]
-  );
+    });
+  }, [
+    visible,
+    step,
+    existingTransactions,
+    existingCategories,
+    creditCards,
+    signedOpeningBalance,
+    includeOpeningBalance,
+    recurringDrafts,
+    budgetDrafts,
+    divisor,
+    today,
+  ]);
 
   const todaySemaphore = getBalanceSemaphore(preview.todayBalance, isDark, colorScheme);
   const eomSemaphore = getBalanceSemaphore(preview.endOfMonthBalance, isDark, colorScheme);
@@ -177,6 +196,7 @@ export function OnboardingModal({
         description,
         amount: 0,
         dayOfMonth,
+        dayText: String(dayOfMonth),
       },
     ]);
   };
@@ -242,10 +262,7 @@ export function OnboardingModal({
 
   return (
     <ResponsiveModal visible={visible} onClose={onClose} maxWidth={540}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.wrapper}
-      >
+      <View style={styles.wrapper}>
         <View style={[styles.header, { borderBottomColor: colors.border }]}>
           <View style={styles.progressCol}>
             <Text style={[styles.stepLabel, { color: colors.brandText }]}>{stepIndicator}</Text>
@@ -344,15 +361,15 @@ export function OnboardingModal({
                     style={[
                       styles.signPill,
                       {
-                        backgroundColor: !isNegativeBalance ? `${colors.green}22` : 'transparent',
-                        borderColor: !isNegativeBalance ? colors.green : colors.border,
+                        backgroundColor: !isNegativeBalance ? positiveChip.bg : 'transparent',
+                        borderColor: !isNegativeBalance ? positiveChip.border : colors.border,
                       },
                     ]}
                   >
                     <Text
                       style={[
                         styles.signPillText,
-                        { color: !isNegativeBalance ? colors.green : colors.textSecondary },
+                        { color: !isNegativeBalance ? positiveChip.text : colors.textSecondary },
                       ]}
                     >
                       + {t('onboarding.positive')}
@@ -367,15 +384,15 @@ export function OnboardingModal({
                     style={[
                       styles.signPill,
                       {
-                        backgroundColor: isNegativeBalance ? `${colors.red}22` : 'transparent',
-                        borderColor: isNegativeBalance ? colors.red : colors.border,
+                        backgroundColor: isNegativeBalance ? negativeChip.bg : 'transparent',
+                        borderColor: isNegativeBalance ? negativeChip.border : colors.border,
                       },
                     ]}
                   >
                     <Text
                       style={[
                         styles.signPillText,
-                        { color: isNegativeBalance ? colors.red : colors.textSecondary },
+                        { color: isNegativeBalance ? negativeChip.text : colors.textSecondary },
                       ]}
                     >
                       − {t('onboarding.negative')}
@@ -387,7 +404,7 @@ export function OnboardingModal({
                   <Text
                     style={[
                       styles.currencyPrefix,
-                      { color: isNegativeBalance ? colors.red : colors.textSecondary },
+                      { color: isNegativeBalance ? negativeChip.text : colors.textSecondary },
                     ]}
                   >
                     {isNegativeBalance ? '-R$' : 'R$'}
@@ -403,7 +420,7 @@ export function OnboardingModal({
                           openingMagnitude === 0
                             ? colors.textMuted
                             : isNegativeBalance
-                              ? colors.red
+                              ? negativeChip.text
                               : colors.textPrimary,
                       },
                     ]}
@@ -435,7 +452,7 @@ export function OnboardingModal({
                 {FIXED_PRESETS.map((preset) => {
                   const label = t(preset.labelKey);
                   const isIncome = preset.type === 'income';
-                  const accent = isIncome ? colors.green : colors.red;
+                  const chipColors = isIncome ? positiveChip : negativeChip;
                   return (
                     <Pressable
                       key={preset.key}
@@ -449,7 +466,7 @@ export function OnboardingModal({
                         },
                       ]}
                     >
-                      <Plus size={13} color={accent} />
+                      <Plus size={13} color={chipColors.text} />
                       <Text style={[styles.presetChipText, { color: colors.textPrimary }]}>
                         {label}
                       </Text>
@@ -460,11 +477,11 @@ export function OnboardingModal({
                   onPress={() => addFixedRow('income', '', 5)}
                   style={[
                     styles.presetChip,
-                    { backgroundColor: `${colors.green}16`, borderColor: colors.green },
+                    { backgroundColor: positiveChip.bg, borderColor: positiveChip.border },
                   ]}
                 >
-                  <Plus size={13} color={colors.green} />
-                  <Text style={[styles.presetChipText, { color: colors.green }]}>
+                  <Plus size={13} color={positiveChip.text} />
+                  <Text style={[styles.presetChipText, { color: positiveChip.text }]}>
                     {t('onboarding.custom_income')}
                   </Text>
                 </Pressable>
@@ -472,11 +489,11 @@ export function OnboardingModal({
                   onPress={() => addFixedRow('expense', '', 10)}
                   style={[
                     styles.presetChip,
-                    { backgroundColor: `${colors.red}16`, borderColor: colors.red },
+                    { backgroundColor: negativeChip.bg, borderColor: negativeChip.border },
                   ]}
                 >
-                  <Plus size={13} color={colors.red} />
-                  <Text style={[styles.presetChipText, { color: colors.red }]}>
+                  <Plus size={13} color={negativeChip.text} />
+                  <Text style={[styles.presetChipText, { color: negativeChip.text }]}>
                     {t('onboarding.custom_expense')}
                   </Text>
                 </Pressable>
@@ -485,7 +502,7 @@ export function OnboardingModal({
               <View style={styles.rowsList}>
                 {recurringDrafts.map((row) => {
                   const isIncome = row.type === 'income';
-                  const accent = isIncome ? colors.green : colors.red;
+                  const badgeColors = isIncome ? positiveChip : negativeChip;
                   const nextDate = resolveNextOccurrenceDate(row.dayOfMonth, today, {
                     hasOpeningBalanceAnchor: includeOpeningBalance,
                     forceToday: row.forceToday,
@@ -514,10 +531,13 @@ export function OnboardingModal({
                           }
                           style={[
                             styles.typeBadge,
-                            { backgroundColor: `${accent}20`, borderColor: accent },
+                            {
+                              backgroundColor: badgeColors.bg,
+                              borderColor: badgeColors.border,
+                            },
                           ]}
                         >
-                          <Text style={[styles.typeBadgeText, { color: accent }]}>
+                          <Text style={[styles.typeBadgeText, { color: badgeColors.text }]}>
                             {isIncome ? t('type.income') : t('type.expense')}
                           </Text>
                         </Pressable>
@@ -564,9 +584,21 @@ export function OnboardingModal({
                           <TextInput
                             keyboardType="numeric"
                             maxLength={2}
-                            value={String(row.dayOfMonth)}
+                            value={row.dayText ?? String(row.dayOfMonth)}
                             onChangeText={(txt) =>
-                              updateFixedRow(row.id, { dayOfMonth: parseDayOfMonthInput(txt) })
+                              updateFixedRow(
+                                row.id,
+                                sanitizeDayDraftText(txt, row.dayOfMonth)
+                              )
+                            }
+                            onBlur={() =>
+                              updateFixedRow(
+                                row.id,
+                                finalizeDayDraftText(
+                                  row.dayText ?? String(row.dayOfMonth),
+                                  row.dayOfMonth
+                                )
+                              )
                             }
                             style={[styles.dayInput, { color: colors.textPrimary }]}
                           />
@@ -855,14 +887,15 @@ export function OnboardingModal({
             </Pressable>
           )}
         </View>
-      </KeyboardAvoidingView>
+      </View>
     </ResponsiveModal>
   );
 }
 
 const styles = StyleSheet.create({
   wrapper: {
-    maxHeight: 680,
+    flexShrink: 1,
+    maxHeight: '100%',
   },
   header: {
     flexDirection: 'row',
@@ -908,7 +941,7 @@ const styles = StyleSheet.create({
     padding: 4,
   },
   body: {
-    maxHeight: 500,
+    flexShrink: 1,
   },
   bodyContent: {
     paddingHorizontal: 20,

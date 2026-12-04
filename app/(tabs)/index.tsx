@@ -36,6 +36,7 @@ import {
   subscribeJumpToToday,
 } from '../../src/utils/jumpTodayBus';
 import {
+  canDisplayOnboardingWizard,
   consumePendingOnboardingStep,
   subscribeOpenOnboarding,
   type OnboardingStep,
@@ -87,10 +88,14 @@ export default function LedgerScreen() {
   const [dismissedAutoOpenSession, setDismissedAutoOpenSession] = useState(false);
   const listRef = useRef<FlatList<DailyEntry>>(null);
 
-  const { shouldAutoOpenWizard, nudgeKind, markSeen, dismissNudge } =
+  const { isDbHydrated, txCount, shouldAutoOpenWizard, nudgeKind, markSeen, dismissNudge } =
     useOnboardingState(manualWizardOpen);
-  const effectiveWizardOpen =
-    manualWizardOpen || (shouldAutoOpenWizard && !dismissedAutoOpenSession);
+  const effectiveWizardOpen = canDisplayOnboardingWizard({
+    isDbHydrated,
+    manualWizardOpen,
+    shouldAutoOpenWizard,
+    dismissedAutoOpenSession,
+  });
 
   useEffect(() => {
     return subscribeOpenOnboarding((step) => {
@@ -311,11 +316,12 @@ export default function LedgerScreen() {
       />
     ) : null;
 
-  const onboardingModal = effectiveWizardOpen ? (
+  const onboardingModal = isDbHydrated ? (
     <OnboardingModal
       key={wizardSessionKey}
       visible={effectiveWizardOpen}
       initialStep={manualWizardOpen ? wizardInitialStep : 1}
+      hasExistingTransactions={txCount > 0 || filteredAllTransactions.length > 0}
       existingTransactions={filteredAllTransactions}
       existingCategories={categories}
       creditCards={creditCards}

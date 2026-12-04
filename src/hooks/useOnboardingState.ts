@@ -5,6 +5,7 @@ import { db, dbEvents, nowIso, setConfigValue } from '../db/db';
 import { toLocalNoonDate, toLocalNoonIso } from '../utils/dateKey';
 import {
   decideOnboardingVisibility,
+  isPostSyncSnapshotSettled,
   resolveNextOccurrenceDate,
   type BudgetDraftItem,
   type OnboardingNudgeKind,
@@ -156,8 +157,11 @@ export function useOnboardingState(isWizardOpen: boolean): {
   markSeen: () => Promise<void>;
   dismissNudge: () => Promise<void>;
 } {
-  const { loading: authLoading, syncState } = useAuth();
+  const { loading: authLoading, syncState, lastSyncedAt } = useAuth();
   const [isDbHydrated, setIsDbHydrated] = useState(false);
+  const [settledSyncedAt, setSettledSyncedAt] = useState<string | null>(lastSyncedAt ?? null);
+  const [requiredPostSyncSeq, setRequiredPostSyncSeq] = useState(0);
+  const [settledPostSyncSeq, setSettledPostSyncSeq] = useState(0);
   const [snapshot, setSnapshot] = useState<OnboardingSnapshot>({
     txCount: 0,
     budgetCount: 0,
@@ -165,21 +169,33 @@ export function useOnboardingState(isWizardOpen: boolean): {
     nudgeDismissed: false,
   });
   const reqIdRef = useRef(0);
+  const syncSeqRef = useRef(0);
+  const lastSyncedAtRef = useRef<string | null>(lastSyncedAt ?? null);
+
+  useEffect(() => {
+    lastSyncedAtRef.current = lastSyncedAt ?? null;
+  }, [lastSyncedAt]);
 
   useEffect(() => {
     let cancelled = false;
 
     const refresh = async () => {
       const reqId = ++reqIdRef.current;
+      const targetSeq = syncSeqRef.current;
+      const targetSyncedAt = lastSyncedAtRef.current;
       try {
         const next = await readOnboardingSnapshot();
         if (!cancelled && reqId === reqIdRef.current) {
           setSnapshot(next);
+          setSettledPostSyncSeq(targetSeq);
+          setSettledSyncedAt(targetSyncedAt);
           setIsDbHydrated(true);
         }
       } catch (err) {
         if (!cancelled && reqId === reqIdRef.current) {
           console.error('useOnboardingState refresh error:', err);
+          setSettledPostSyncSeq(targetSeq);
+          setSettledSyncedAt(targetSyncedAt);
           setIsDbHydrated(true);
         }
       }
@@ -197,6 +213,45 @@ export function useOnboardingState(isWizardOpen: boolean): {
     };
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    if (syncState === 'syncing') {
+      const nextSeq = ++syncSeqRef.current;
+      Promise.resolve().then(() => {
+        if (!cancelled) {
+          setRequiredPostSyncSeq(nextSeq);
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const reqId = ++reqIdRef.current;
+    const targetSeq = syncSeqRef.current;
+    const targetSyncedAt = lastSyncedAt ?? null;
+    readOnboardingSnapshot()
+      .then((next) => {
+        if (!cancelled && reqId === reqIdRef.current) {
+          setSnapshot(next);
+          setSettledPostSyncSeq(targetSeq);
+          setSettledSyncedAt(targetSyncedAt);
+          setIsDbHydrated(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled && reqId === reqIdRef.current) {
+          setSettledPostSyncSeq(targetSeq);
+          setSettledSyncedAt(targetSyncedAt);
+          setIsDbHydrated(true);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [syncState, lastSyncedAt]);
+
   const markSeen = useCallback(async () => {
     await markOnboardingSeen();
   }, []);
@@ -205,8 +260,18 @@ export function useOnboardingState(isWizardOpen: boolean): {
     await dismissOnboardingNudge();
   }, []);
 
+  const settled =
+    isDbHydrated &&
+    isPostSyncSnapshotSettled({
+      syncState,
+      requiredPostSyncSeq,
+      settledPostSyncSeq,
+      lastSyncedAt: lastSyncedAt ?? null,
+      settledSyncedAt,
+    });
+
   const { shouldAutoOpenWizard, nudgeKind } = decideOnboardingVisibility({
-    isDbHydrated,
+    isDbHydrated: settled,
     authLoading,
     isSyncing: syncState === 'syncing',
     txCount: snapshot.txCount,
@@ -217,7 +282,7 @@ export function useOnboardingState(isWizardOpen: boolean): {
   });
 
   return {
-    isDbHydrated,
+    isDbHydrated: settled,
     txCount: snapshot.txCount,
     budgetCount: snapshot.budgetCount,
     shouldAutoOpenWizard,

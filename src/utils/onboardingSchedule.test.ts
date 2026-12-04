@@ -1,15 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import { LOCAL_ONLY_CONFIG_KEYS } from '../services/sync';
 import { toDateKey } from './dateKey';
+import type { ColorSchemeId } from '../context/ThemeContext';
 import {
   buildOnboardingDraftPreview,
+  canDisplayOnboardingWizard,
   consumePendingOnboardingStep,
   decideOnboardingVisibility,
   emitOpenOnboarding,
+  finalizeDayDraftText,
   getNudgeTargetStep,
+  getOnboardingSemanticColors,
+  isPostSyncSnapshotSettled,
   parseCurrencyDigits,
   parseDayOfMonthInput,
   resolveNextOccurrenceDate,
+  sanitizeDayDraftText,
   subscribeOpenOnboarding,
 } from './onboardingSchedule';
 
@@ -173,5 +179,94 @@ describe('onboardingSchedule', () => {
     expect(parseDayOfMonthInput('45')).toBe(31);
     expect(parseDayOfMonthInput('0')).toBe(1);
     expect(parseDayOfMonthInput('15')).toBe(15);
+  });
+
+  it('allows clearing dayOfMonth input to empty while typing and typing 2-digit days cleanly', () => {
+    // Clearing "5" with Backspace keeps dayText="" without snapping to "1"
+    const cleared = sanitizeDayDraftText('', 5);
+    expect(cleared).toEqual({ dayText: '', dayOfMonth: 5 });
+    // Typing "2" then "5" reaches "25" cleanly (not "12")
+    const typed2 = sanitizeDayDraftText('2', cleared.dayOfMonth);
+    expect(typed2).toEqual({ dayText: '2', dayOfMonth: 2 });
+    const typed25 = sanitizeDayDraftText('25', typed2.dayOfMonth);
+    expect(typed25).toEqual({ dayText: '25', dayOfMonth: 25 });
+    // Typing > 31 clamps to "31"
+    expect(sanitizeDayDraftText('39', 25)).toEqual({ dayText: '31', dayOfMonth: 31 });
+    // Blurring an empty or "0" input normalizes back to valid day string
+    expect(finalizeDayDraftText('', 5)).toEqual({ dayText: '1', dayOfMonth: 1 });
+    expect(finalizeDayDraftText('0', 5)).toEqual({ dayText: '1', dayOfMonth: 1 });
+    expect(finalizeDayDraftText('25', 25)).toEqual({ dayText: '25', dayOfMonth: 25 });
+  });
+
+  it('blocks onboarding visibility after cloud sync until a post-sync DB snapshot resolves', () => {
+    // Sync bumped requiredSeq to 2, but latest resolved post-sync snapshot is still seq 1 -> unsettled
+    expect(
+      isPostSyncSnapshotSettled({
+        syncState: 'synced',
+        requiredPostSyncSeq: 2,
+        settledPostSyncSeq: 1,
+      })
+    ).toBe(false);
+    // Once post-sync snapshot seq 2 resolves -> settled
+    expect(
+      isPostSyncSnapshotSettled({
+        syncState: 'synced',
+        requiredPostSyncSeq: 2,
+        settledPostSyncSeq: 2,
+      })
+    ).toBe(true);
+    // While actively syncing -> unsettled
+    expect(
+      isPostSyncSnapshotSettled({
+        syncState: 'syncing',
+        requiredPostSyncSeq: 2,
+        settledPostSyncSeq: 2,
+      })
+    ).toBe(false);
+  });
+
+  it('provides >= 4.5:1 WCAG AA contrast for positive/income and negative/expense onboarding pills across all 5 schemes in Light and Dark mode', () => {
+    const luminance = (hex: string) => {
+      const clean = hex.replace('#', '');
+      const [r, g, b] = [0, 2, 4].map((i) => {
+        const c = parseInt(clean.slice(i, i + 2), 16) / 255;
+        return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const contrastRatio = (fg: string, bg: string) => {
+      const l1 = luminance(fg);
+      const l2 = luminance(bg);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const schemes: ColorSchemeId[] = ['mango', 'berry', 'terracotta', 'cobalt', 'matcha'];
+    for (const schemeId of schemes) {
+      for (const isDark of [false, true]) {
+        const pos = getOnboardingSemanticColors('positive', schemeId, isDark);
+        const neg = getOnboardingSemanticColors('negative', schemeId, isDark);
+        expect(contrastRatio(pos.text, pos.bg)).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(neg.text, neg.bg)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it('waits for DB hydration before opening wizard on cold mount from Menu', () => {
+    expect(
+      canDisplayOnboardingWizard({
+        isDbHydrated: false,
+        manualWizardOpen: true,
+        shouldAutoOpenWizard: false,
+        dismissedAutoOpenSession: false,
+      })
+    ).toBe(false);
+    expect(
+      canDisplayOnboardingWizard({
+        isDbHydrated: true,
+        manualWizardOpen: true,
+        shouldAutoOpenWizard: false,
+        dismissedAutoOpenSession: false,
+      })
+    ).toBe(true);
   });
 });

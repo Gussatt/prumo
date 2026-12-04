@@ -1,5 +1,7 @@
 import { endOfMonth, getDaysInMonth, startOfMonth } from 'date-fns';
+import type { ColorSchemeId } from '../context/ThemeContext';
 import type { BudgetCategory, CreditCard, Transaction } from '../db/db';
+import { getBalanceSemaphore } from './balanceStatus';
 import { calculateDailyBudget } from './budgetCalc';
 import { toDateKey, toLocalNoonDate, toLocalNoonIso } from './dateKey';
 import { computeDailyLedger } from './ledgerEngine';
@@ -13,6 +15,7 @@ export interface RecurringDraftItem {
   description: string;
   amount: number;
   dayOfMonth: number;
+  dayText?: string;
   forceToday?: boolean;
 }
 
@@ -258,4 +261,85 @@ export function parseDayOfMonthInput(text: string): number {
   const num = parseInt(digits, 10);
   if (!Number.isFinite(num)) return 1;
   return Math.min(31, Math.max(1, num));
+}
+
+export function sanitizeDayDraftText(
+  text: string,
+  fallbackDay: number
+): { dayText: string; dayOfMonth: number } {
+  const safeFallback = Math.min(31, Math.max(1, Math.round(Number(fallbackDay) || 1)));
+  const digits = String(text ?? '').replace(/\D/g, '').slice(0, 2);
+  if (digits === '' || digits === '0') {
+    return { dayText: digits, dayOfMonth: safeFallback };
+  }
+  const parsed = parseInt(digits, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return { dayText: '', dayOfMonth: safeFallback };
+  }
+  if (parsed > 31) {
+    return { dayText: '31', dayOfMonth: 31 };
+  }
+  return { dayText: digits, dayOfMonth: parsed };
+}
+
+export function finalizeDayDraftText(
+  text: string,
+  fallbackDay: number
+): { dayText: string; dayOfMonth: number } {
+  const digits = String(text ?? '').replace(/\D/g, '').slice(0, 2);
+  if (!digits) {
+    return { dayText: '1', dayOfMonth: 1 };
+  }
+  const parsed = parseInt(digits, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return { dayText: '1', dayOfMonth: 1 };
+  }
+  const clamped = Math.min(31, Math.max(1, parsed));
+  const safeDay = Number.isFinite(clamped) ? clamped : Math.min(31, Math.max(1, fallbackDay || 1));
+  return { dayText: String(safeDay), dayOfMonth: safeDay };
+}
+
+export function isPostSyncSnapshotSettled(params: {
+  syncState: 'idle' | 'syncing' | 'synced' | 'error';
+  requiredPostSyncSeq: number;
+  settledPostSyncSeq: number;
+  lastSyncedAt?: string | null;
+  settledSyncedAt?: string | null;
+}): boolean {
+  if (params.syncState === 'syncing') return false;
+  if (params.settledPostSyncSeq < params.requiredPostSyncSeq) return false;
+  if (
+    params.lastSyncedAt !== undefined &&
+    params.settledSyncedAt !== undefined &&
+    params.lastSyncedAt !== params.settledSyncedAt
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function getOnboardingSemanticColors(
+  kind: 'positive' | 'negative',
+  scheme: ColorSchemeId,
+  isDark: boolean
+): { bg: string; text: string; border: string } {
+  const sem = getBalanceSemaphore(kind === 'positive' ? 2500 : -1000, isDark, scheme);
+  return {
+    bg: sem.bg,
+    text: sem.text,
+    border: sem.accent,
+  };
+}
+
+export function canDisplayOnboardingWizard(params: {
+  isDbHydrated: boolean;
+  manualWizardOpen: boolean;
+  shouldAutoOpenWizard: boolean;
+  dismissedAutoOpenSession: boolean;
+}): boolean {
+  if (!params.isDbHydrated) return false;
+  return (
+    params.manualWizardOpen ||
+    (params.shouldAutoOpenWizard && !params.dismissedAutoOpenSession)
+  );
 }
