@@ -6,7 +6,15 @@ import React, {
   useCallback,
   useLayoutEffect,
 } from 'react';
-import { View, Text, StyleSheet, Pressable, ScrollView, Platform } from 'react-native';
+import {
+  View,
+  Text,
+  StyleSheet,
+  Pressable,
+  ScrollView,
+  Platform,
+  type ViewProps,
+} from 'react-native';
 import {
   Check,
   ChevronDown,
@@ -41,6 +49,15 @@ import { computeDailyLedger } from '../../utils/ledgerEngine';
 export type PeriodPreset = 'current_plus_11' | 'prev_plus_11' | 'current_year';
 
 type ThemePalette = ReturnType<typeof useAppTheme>['colors'];
+
+type WebHoverViewProps = Partial<ViewProps> & {
+  onMouseEnter?: () => void;
+  onMouseLeave?: () => void;
+};
+
+type WebScrollableView = ScrollView & {
+  getScrollableNode?: () => HTMLElement | null;
+};
 
 interface DesktopLedgerGridProps {
   startMonth: Date;
@@ -153,6 +170,8 @@ const DayCheckCell = React.memo<DayCheckCellProps>(
 
 interface GridTypeCellProps {
   type: TransactionType;
+  colLabel: string;
+  isPt: boolean;
   val: number;
   isVirtual: boolean;
   isCollapsed: boolean;
@@ -167,6 +186,8 @@ interface GridTypeCellProps {
 const GridTypeCell = React.memo<GridTypeCellProps>(
   ({
     type,
+    colLabel,
+    isPt,
     val,
     isVirtual,
     isCollapsed,
@@ -204,14 +225,17 @@ const GridTypeCell = React.memo<GridTypeCellProps>(
 
     const isZero = val === 0 && !isVirtual;
 
+    const webHoverProps: WebHoverViewProps =
+      Platform.OS === 'web'
+        ? {
+            onMouseEnter: () => setHovered(true),
+            onMouseLeave: () => setHovered(false),
+          }
+        : {};
+
     return (
       <View
-        {...(Platform.OS === 'web'
-          ? ({
-              onMouseEnter: () => setHovered(true),
-              onMouseLeave: () => setHovered(false),
-            } as any)
-          : {})}
+        {...webHoverProps}
         style={[
           styles.typeCell,
           {
@@ -231,7 +255,7 @@ const GridTypeCell = React.memo<GridTypeCellProps>(
 
         {hovered ? (
           <Pressable
-            accessibilityLabel={`Adicionar ${type}`}
+            accessibilityLabel={isPt ? `Adicionar ${colLabel}` : `Add ${colLabel}`}
             onPress={() => onQuickAdd(type, date)}
             hitSlop={6}
             style={[
@@ -354,8 +378,12 @@ const MonthCard = React.memo<MonthCardProps>(
                   key={col.type}
                   accessibilityLabel={
                     isCollapsed
-                      ? `Expandir coluna ${col.pt}`
-                      : `Encolher coluna ${col.pt}`
+                      ? isPt
+                        ? `Expandir coluna ${col.pt}`
+                        : `Expand ${col.en} column`
+                      : isPt
+                        ? `Encolher coluna ${col.pt}`
+                        : `Collapse ${col.en} column`
                   }
                   onPress={() => onToggleColumnCollapse(col.type)}
                   style={[
@@ -419,6 +447,8 @@ const MonthCard = React.memo<MonthCardProps>(
                       <GridTypeCell
                         key={col.type}
                         type={col.type}
+                        colLabel={isPt ? col.pt : col.en}
+                        isPt={isPt}
                         val={val}
                         isVirtual={isVirtual}
                         isCollapsed={collapsedCols.has(col.type)}
@@ -472,6 +502,9 @@ const MonthCard = React.memo<MonthCardProps>(
                 return (
                   <Pressable
                     key={col.type}
+                    accessibilityLabel={
+                      isPt ? `Expandir coluna ${col.pt}` : `Expand ${col.en} column`
+                    }
                     onPress={() => onToggleColumnCollapse(col.type)}
                     style={[
                       styles.collapsedHeaderCell,
@@ -555,6 +588,13 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
     visible: false,
     initialType: 'expense',
   });
+  const modalHandoffTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => {
+    return () => {
+      if (modalHandoffTimerRef.current) clearTimeout(modalHandoffTimerRef.current);
+    };
+  }, []);
 
   const toggleColumnCollapse = useCallback((colType: TransactionType) => {
     setCollapsedCols((prev) => {
@@ -604,7 +644,7 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
   );
 
   const scrollToX = useCallback((x: number, animated: boolean) => {
-    const scroller = horizontalScrollRef.current as any;
+    const scroller = horizontalScrollRef.current as WebScrollableView | null;
     if (!scroller) return;
     if (!animated && Platform.OS === 'web') {
       const node = scroller.getScrollableNode?.();
@@ -619,7 +659,7 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
   const scrollVerticalToToday = useCallback((todayRowIndex: number, animated: boolean) => {
     if (todayRowIndex < 0) return;
     const targetY = Math.max(0, (todayRowIndex - 4) * ROW_HEIGHT);
-    const vScroller = todayMonthScrollRef.current as any;
+    const vScroller = todayMonthScrollRef.current as WebScrollableView | null;
     if (!vScroller) return;
     if (!animated && Platform.OS === 'web') {
       const node = vScroller.getScrollableNode?.();
@@ -1160,22 +1200,38 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
           dailyPredictionValue={dailyPredictionValue}
           onAddMovement={(addType, dKey) => {
             setDrawerState((prev) => ({ ...prev, visible: false }));
-            setHasOpenedMovement(true);
-            setMovementModalState({
-              visible: true,
-              editId: undefined,
-              initialType: addType,
-              initialDateKey: dKey,
-            });
+            const openModal = () => {
+              setHasOpenedMovement(true);
+              setMovementModalState({
+                visible: true,
+                editId: undefined,
+                initialType: addType,
+                initialDateKey: dKey,
+              });
+            };
+            if (Platform.OS === 'ios') {
+              if (modalHandoffTimerRef.current) clearTimeout(modalHandoffTimerRef.current);
+              modalHandoffTimerRef.current = setTimeout(openModal, 80);
+            } else {
+              openModal();
+            }
           }}
           onEditMovement={(sourceId) => {
             setDrawerState((prev) => ({ ...prev, visible: false }));
-            setHasOpenedMovement(true);
-            setMovementModalState({
-              visible: true,
-              editId: sourceId,
-              initialType: 'expense',
-            });
+            const openModal = () => {
+              setHasOpenedMovement(true);
+              setMovementModalState({
+                visible: true,
+                editId: sourceId,
+                initialType: 'expense',
+              });
+            };
+            if (Platform.OS === 'ios') {
+              if (modalHandoffTimerRef.current) clearTimeout(modalHandoffTimerRef.current);
+              modalHandoffTimerRef.current = setTimeout(openModal, 80);
+            } else {
+              openModal();
+            }
           }}
         />
       )}

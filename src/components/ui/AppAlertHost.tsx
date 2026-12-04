@@ -31,13 +31,21 @@ export function appAlert(
   const resolvedButtons: AppAlertButton[] =
     buttons && buttons.length > 0 ? buttons : [{ text: 'OK', style: 'default' }];
 
-  if (Platform.OS !== 'web') {
+  if (
+    Platform.OS === 'ios' ||
+    (Platform.OS === 'android' && resolvedButtons.length <= 3)
+  ) {
     Alert.alert(title, message, resolvedButtons);
     return;
   }
 
   if (activeListener) {
     activeListener({ title, message, buttons: resolvedButtons });
+    return;
+  }
+
+  if (Platform.OS !== 'web') {
+    Alert.alert(title, message, resolvedButtons.slice(0, 3));
     return;
   }
 
@@ -62,7 +70,6 @@ export const AppAlertHost: React.FC = () => {
   const [queue, setQueue] = useState<AlertPayload[]>([]);
 
   useEffect(() => {
-    if (Platform.OS !== 'web') return;
     const listener: AlertListener = (payload) => {
       setQueue((prev) => [...prev, payload]);
     };
@@ -72,8 +79,6 @@ export const AppAlertHost: React.FC = () => {
     };
   }, []);
 
-  if (Platform.OS !== 'web') return null;
-
   const current = queue[0] ?? null;
 
   const dismissWith = (onPress?: () => void) => {
@@ -82,8 +87,10 @@ export const AppAlertHost: React.FC = () => {
   };
 
   const handleBackdropClose = () => {
-    const cancelBtn = current?.buttons.find((b) => b.style === 'cancel');
-    dismissWith(cancelBtn?.onPress);
+    const fallbackBtn =
+      current?.buttons.find((b) => b.style === 'cancel') ??
+      (current?.buttons.length === 1 ? current.buttons[0] : undefined);
+    dismissWith(fallbackBtn?.onPress);
   };
 
   return (

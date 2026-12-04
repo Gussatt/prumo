@@ -7,6 +7,7 @@ import {
   decideOnboardingVisibility,
   isPostSyncSnapshotSettled,
   resolveNextOccurrenceDate,
+  subscribeResetOnboarding,
   type BudgetDraftItem,
   type OnboardingNudgeKind,
   type RecurringDraftItem,
@@ -206,10 +207,14 @@ export function useOnboardingState(isWizardOpen: boolean): {
     const sub = dbEvents.subscribe(() => {
       refresh();
     }, ['transactions', 'budget_categories', 'config']);
+    const unsubReset = subscribeResetOnboarding(() => {
+      refresh();
+    });
 
     return () => {
       cancelled = true;
       sub.unsubscribe();
+      unsubReset();
     };
   }, []);
 

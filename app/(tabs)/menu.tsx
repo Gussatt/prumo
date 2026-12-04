@@ -17,7 +17,9 @@ import { useRouter } from 'expo-router';
 import {
   User,
   Database,
+  Upload,
   FileSpreadsheet,
+  Check,
   ChevronRight,
   AlertTriangle,
   Moon,
@@ -35,7 +37,7 @@ import {
   Palette,
 } from 'lucide-react-native';
 import { ThemeSchemePicker } from '../../src/components/ui/ThemeSchemePicker';
-import { emitOpenOnboarding } from '../../src/utils/onboardingSchedule';
+import { emitOpenOnboarding, emitResetOnboarding } from '../../src/utils/onboardingSchedule';
 import Constants from 'expo-constants';
 import {
   useSQL,
@@ -55,7 +57,14 @@ import { ResponsiveModal } from '../../src/components/ui/ResponsiveModal';
 import { FadeSlideIn, SpinningView } from '../../src/components/ui/Motion';
 import { MOTION } from '../../src/utils/motionConfig';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { serializeBackup, transactionsToCsv } from '../../src/utils/dataExport';
+import {
+  parseBackup,
+  serializeBackup,
+  summarizeBackup,
+  transactionsToCsv,
+  type SheetingBackup,
+} from '../../src/utils/dataExport';
+import { restoreBackup, type BackupRestoreMode } from '../../src/services/backupRestore';
 
 type SettingIconProps = { size?: number; color?: string };
 
@@ -129,6 +138,82 @@ export default function MenuScreen() {
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [nameInput, setNameInput] = useState('');
   const [emailInput, setEmailInput] = useState('');
+
+  const [isImportOpen, setIsImportOpen] = useState(false);
+  const [importJsonInput, setImportJsonInput] = useState('');
+  const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
+  const [parsedBackup, setParsedBackup] = useState<SheetingBackup | null>(null);
+  const [importMode, setImportMode] = useState<BackupRestoreMode>('merge');
+  const [importError, setImportError] = useState<string | null>(null);
+  const [isRestoring, setIsRestoring] = useState(false);
+
+  const openImportModal = () => {
+    setImportJsonInput('');
+    setSelectedFileName(null);
+    setParsedBackup(null);
+    setImportMode('merge');
+    setImportError(null);
+    setIsRestoring(false);
+    setIsImportOpen(true);
+  };
+
+  const closeImportModal = () => {
+    if (isRestoring) return;
+    setIsImportOpen(false);
+  };
+
+  const handleValidateBackupRaw = (raw: string, fileName: string | null = null) => {
+    try {
+      const parsed = parseBackup(raw);
+      setParsedBackup(parsed);
+      setSelectedFileName(fileName);
+      setImportError(null);
+    } catch (err) {
+      setParsedBackup(null);
+      setImportError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleChooseJsonFileOnWeb = () => {
+    if (typeof document === 'undefined') return;
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json,application/json';
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        setImportJsonInput(text);
+        handleValidateBackupRaw(text, file.name);
+      } catch (err) {
+        setImportError(err instanceof Error ? err.message : String(err));
+      }
+    };
+    input.click();
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!parsedBackup || isRestoring) return;
+    setIsRestoring(true);
+    setImportError(null);
+    try {
+      await restoreBackup(parsedBackup, {
+        mode: importMode,
+        userId: user?.id ?? null,
+      });
+      if (user) {
+        void syncNow();
+      }
+      setIsImportOpen(false);
+      appAlert(t('common.success'), t('backup.restore_success'));
+    } catch (err) {
+      console.error('Backup restore failed:', err);
+      setImportError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsRestoring(false);
+    }
+  };
 
   const openProfileModal = () => {
     setNameInput(config.find((c) => c.key === 'user_name')?.value || userName);
@@ -238,8 +323,15 @@ export default function MenuScreen() {
         style: 'destructive',
         onPress: async () => {
           await db.clearAllLocalData();
-          appAlert(t('common.success'), t('menu.reset_success'));
-          router.replace('/');
+          appAlert(t('common.success'), t('menu.reset_success'), [
+            {
+              text: 'OK',
+              onPress: () => {
+                emitResetOnboarding();
+                router.replace('/');
+              },
+            },
+          ]);
         },
       },
     ]);
@@ -257,8 +349,15 @@ export default function MenuScreen() {
             appAlert(t('common.error'), res.error ? t(res.error) : t('auth.generic_error'));
             return;
           }
-          appAlert(t('common.success'), t('cloud.delete_success'));
-          router.replace('/');
+          appAlert(t('common.success'), t('cloud.delete_success'), [
+            {
+              text: 'OK',
+              onPress: () => {
+                emitResetOnboarding();
+                router.replace('/');
+              },
+            },
+          ]);
         },
       },
     ]);
@@ -467,6 +566,12 @@ export default function MenuScreen() {
               onClick={handleExportJson}
             />
             <SettingItem
+              icon={Upload}
+              label={t('menu.import_json')}
+              value={t('menu.import_json_sub')}
+              onClick={openImportModal}
+            />
+            <SettingItem
               icon={FileSpreadsheet}
               label={t('menu.export_csv')}
               value={t('menu.export_csv_sub')}
@@ -549,6 +654,292 @@ export default function MenuScreen() {
             </Text>
           </Pressable>
         </View>
+      </ResponsiveModal>
+
+      <ResponsiveModal
+        visible={isImportOpen}
+        onClose={closeImportModal}
+        maxWidth={500}
+      >
+        <ScrollView contentContainerStyle={styles.modalBody} keyboardShouldPersistTaps="handled">
+          <View style={styles.sheetHeader}>
+            <Text style={[styles.sheetTitle, { color: colors.textPrimary }]}>
+              {t('backup.modal_title')}
+            </Text>
+            <Pressable onPress={closeImportModal} hitSlop={8} disabled={isRestoring}>
+              <X size={22} color={colors.textPrimary} />
+            </Pressable>
+          </View>
+
+          <Text style={[styles.importSub, { color: colors.textSecondary }]}>
+            {t('backup.modal_subtitle')}
+          </Text>
+
+          {!parsedBackup ? (
+            <View style={{ gap: 14 }}>
+              {Platform.OS === 'web' && (
+                <Pressable
+                  onPress={handleChooseJsonFileOnWeb}
+                  style={({ pressed }) => [
+                    styles.filePickerBtn,
+                    {
+                      borderColor: colors.primary,
+                      backgroundColor: colors.bg,
+                      opacity: pressed ? 0.8 : 1,
+                    },
+                  ]}
+                >
+                  <Upload size={18} color={colors.textPrimary} />
+                  <Text style={[styles.filePickerBtnText, { color: colors.textPrimary }]}>
+                    {t('backup.choose_file')}
+                  </Text>
+                </Pressable>
+              )}
+
+              <View>
+                <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>
+                  {t('backup.paste_label')}
+                </Text>
+                <TextInput
+                  value={importJsonInput}
+                  onChangeText={(val) => {
+                    setImportJsonInput(val);
+                    if (importError) setImportError(null);
+                  }}
+                  multiline
+                  numberOfLines={5}
+                  placeholder={t('backup.paste_placeholder')}
+                  placeholderTextColor={colors.textSecondary}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={[
+                    styles.jsonTextarea,
+                    {
+                      color: colors.textPrimary,
+                      backgroundColor: colors.bg,
+                      borderColor: colors.border,
+                    },
+                  ]}
+                />
+              </View>
+
+              {Boolean(importError) && (
+                <View
+                  style={[
+                    styles.errorBanner,
+                    { backgroundColor: `${colors.red}18`, borderColor: colors.red },
+                  ]}
+                >
+                  <AlertTriangle size={16} color={colors.red} />
+                  <Text style={[styles.errorBannerText, { color: colors.red }]}>
+                    {importError}
+                  </Text>
+                </View>
+              )}
+
+              <Pressable
+                onPress={() => handleValidateBackupRaw(importJsonInput.trim(), null)}
+                disabled={!importJsonInput.trim()}
+                style={[
+                  styles.saveBtn,
+                  {
+                    marginTop: 6,
+                    backgroundColor: colors.primary,
+                    opacity: importJsonInput.trim() ? 1 : 0.45,
+                  },
+                ]}
+              >
+                <Text style={[styles.saveBtnText, { color: isDark ? '#000' : '#fff' }]}>
+                  {t('backup.parse_btn')}
+                </Text>
+              </Pressable>
+            </View>
+          ) : (
+            (() => {
+              const summary = summarizeBackup(parsedBackup);
+              const exportedLabel = (() => {
+                const d = new Date(summary.exportedAt);
+                return Number.isNaN(d.getTime()) ? summary.exportedAt : d.toLocaleString();
+              })();
+
+              return (
+                <View style={{ gap: 16 }}>
+                  <View
+                    style={[
+                      styles.summaryBox,
+                      { backgroundColor: colors.bg, borderColor: colors.border },
+                    ]}
+                  >
+                    <View style={styles.summaryHeaderRow}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.summaryTitle, { color: colors.textPrimary }]}>
+                          {selectedFileName || t('backup.preview_title')}
+                        </Text>
+                        <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }}>
+                          {t('backup.exported_at')}: {exportedLabel}
+                        </Text>
+                      </View>
+                      <Pressable
+                        onPress={() => {
+                          setParsedBackup(null);
+                          setSelectedFileName(null);
+                          setImportError(null);
+                        }}
+                        disabled={isRestoring}
+                      >
+                        <Text style={{ fontSize: 13, fontWeight: '600', color: colors.brandText }}>
+                          {t('backup.change_source')}
+                        </Text>
+                      </Pressable>
+                    </View>
+
+                    <View style={[styles.summaryCountsGrid, { borderTopColor: colors.border }]}>
+                      {[
+                        { label: t('backup.count_transactions'), count: summary.transactions },
+                        { label: t('backup.count_categories'), count: summary.budgetCategories },
+                        { label: t('backup.count_tags'), count: summary.tags },
+                        { label: t('backup.count_cards'), count: summary.creditCards },
+                        { label: t('backup.count_checkins'), count: summary.dailyStatus },
+                      ].map((row) => (
+                        <View key={row.label} style={styles.summaryCountRow}>
+                          <Text style={{ fontSize: 13, color: colors.textSecondary }}>
+                            {row.label}
+                          </Text>
+                          <Text
+                            style={{ fontSize: 14, fontWeight: '700', color: colors.textPrimary }}
+                          >
+                            {row.count}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  </View>
+
+                  <View style={{ gap: 8 }}>
+                    <Text style={[styles.inputLabel, { color: colors.textSecondary, marginBottom: 2 }]}>
+                      {t('backup.mode_label')}
+                    </Text>
+
+                    {(['merge', 'replace'] as const).map((modeOption) => {
+                      const selected = importMode === modeOption;
+                      const isReplace = modeOption === 'replace';
+                      const activeAccent = isReplace ? colors.red : colors.primary;
+                      return (
+                        <Pressable
+                          key={modeOption}
+                          onPress={() => setImportMode(modeOption)}
+                          disabled={isRestoring}
+                          style={[
+                            styles.modeCard,
+                            {
+                              borderColor: selected ? activeAccent : colors.border,
+                              backgroundColor: selected ? `${activeAccent}12` : colors.bg,
+                            },
+                          ]}
+                        >
+                          <View
+                            style={[
+                              styles.modeRadio,
+                              {
+                                borderColor: selected ? activeAccent : colors.textSecondary,
+                                backgroundColor: selected ? activeAccent : 'transparent',
+                              },
+                            ]}
+                          >
+                            {selected && (
+                              <Check
+                                size={12}
+                                color={isReplace ? '#fff' : isDark ? '#000' : '#fff'}
+                              />
+                            )}
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text
+                              style={{
+                                fontSize: 15,
+                                fontWeight: '700',
+                                color: selected && isReplace ? colors.red : colors.textPrimary,
+                              }}
+                            >
+                              {isReplace ? t('backup.mode_replace') : t('backup.mode_merge')}
+                            </Text>
+                            <Text
+                              style={{
+                                fontSize: 13,
+                                color: colors.textSecondary,
+                                marginTop: 3,
+                                lineHeight: 18,
+                              }}
+                            >
+                              {isReplace
+                                ? t('backup.mode_replace_desc')
+                                : t('backup.mode_merge_desc')}
+                            </Text>
+                          </View>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+
+                  {Boolean(importError) && (
+                    <View
+                      style={[
+                        styles.errorBanner,
+                        { backgroundColor: `${colors.red}18`, borderColor: colors.red },
+                      ]}
+                    >
+                      <AlertTriangle size={16} color={colors.red} />
+                      <Text style={[styles.errorBannerText, { color: colors.red }]}>
+                        {importError}
+                      </Text>
+                    </View>
+                  )}
+
+                  <View style={styles.importActionsRow}>
+                    <Pressable
+                      onPress={closeImportModal}
+                      disabled={isRestoring}
+                      style={[
+                        styles.cancelImportBtn,
+                        { borderColor: colors.border, backgroundColor: colors.bg },
+                      ]}
+                    >
+                      <Text style={{ fontSize: 15, fontWeight: '600', color: colors.textPrimary }}>
+                        {t('common.cancel')}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={handleConfirmRestore}
+                      disabled={isRestoring}
+                      style={[
+                        styles.confirmImportBtn,
+                        {
+                          backgroundColor: importMode === 'replace' ? colors.red : colors.primary,
+                          opacity: isRestoring ? 0.6 : 1,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 15,
+                          fontWeight: '700',
+                          color:
+                            importMode === 'replace' ? '#fff' : isDark ? '#000' : '#fff',
+                        }}
+                      >
+                        {isRestoring
+                          ? t('backup.restoring')
+                          : importMode === 'replace'
+                            ? t('backup.restore_replace_cta')
+                            : t('backup.restore_merge_cta')}
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
+              );
+            })()
+          )}
+        </ScrollView>
       </ResponsiveModal>
     </View>
   );
@@ -639,4 +1030,94 @@ const styles = StyleSheet.create({
   input: { fontSize: 17, paddingVertical: 10, borderBottomWidth: 1 },
   saveBtn: { marginTop: 28, padding: 16, borderRadius: 30, alignItems: 'center' },
   saveBtnText: { fontSize: 17, fontWeight: 'bold' },
+  importSub: { fontSize: 14, lineHeight: 20, marginBottom: 16, marginTop: -12 },
+  filePickerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+  },
+  filePickerBtnText: { fontSize: 15, fontWeight: '700' },
+  jsonTextarea: {
+    minHeight: 110,
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    fontSize: 13,
+    textAlignVertical: 'top',
+  },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  errorBannerText: { fontSize: 13, flex: 1 },
+  summaryBox: {
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 14,
+    gap: 12,
+  },
+  summaryHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  summaryTitle: { fontSize: 15, fontWeight: '700' },
+  summaryCountsGrid: {
+    borderTopWidth: 1,
+    paddingTop: 10,
+    gap: 6,
+  },
+  summaryCountRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  modeCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    padding: 14,
+    borderRadius: 12,
+    borderWidth: 1.5,
+  },
+  modeRadio: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 2,
+  },
+  importActionsRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 4,
+  },
+  cancelImportBtn: {
+    flex: 1,
+    paddingVertical: 14,
+    borderRadius: 28,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  confirmImportBtn: {
+    flex: 1.4,
+    paddingVertical: 14,
+    borderRadius: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });

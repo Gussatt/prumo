@@ -115,10 +115,22 @@ export function OnboardingModal({
   const router = useRouter();
 
   const hasExistingTx = hasExistingTransactions || existingTransactions.length > 0;
+  const [prevHasExistingTx, setPrevHasExistingTx] = useState(hasExistingTx);
   const [step, setStep] = useState<OnboardingStep>(initialStep);
   const [openingMagnitude, setOpeningMagnitude] = useState(0);
   const [isNegativeBalance, setIsNegativeBalance] = useState(false);
   const [keepCurrentBalance, setKeepCurrentBalance] = useState(hasExistingTx);
+
+  if (hasExistingTx !== prevHasExistingTx) {
+    setPrevHasExistingTx(hasExistingTx);
+    if (hasExistingTx) {
+      if (openingMagnitude === 0) {
+        setKeepCurrentBalance(true);
+      }
+    } else {
+      setKeepCurrentBalance(false);
+    }
+  }
 
   const [recurringDrafts, setRecurringDrafts] = useState<RecurringDraftItem[]>([]);
   const [budgetDrafts, setBudgetDrafts] = useState<BudgetDraftItem[]>([]);
@@ -271,6 +283,11 @@ export function OnboardingModal({
                 <Pressable
                   key={idx}
                   onPress={() => setStep(idx)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: idx === step }}
+                  accessibilityLabel={t('onboarding.a11y_step_dot')
+                    .replace('{current}', String(idx))
+                    .replace('{total}', '3')}
                   style={[
                     styles.dot,
                     {
@@ -317,6 +334,9 @@ export function OnboardingModal({
               {hasExistingTx && (
                 <Pressable
                   onPress={() => setKeepCurrentBalance((prev) => !prev)}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: keepCurrentBalance }}
+                  accessibilityLabel={t('onboarding.keep_current_balance')}
                   style={[
                     styles.keepExistingRow,
                     {
@@ -411,6 +431,7 @@ export function OnboardingModal({
                   </Text>
                   <TextInput
                     keyboardType="numeric"
+                    accessibilityLabel={t('onboarding.a11y_opening_balance_input')}
                     value={formatAmountDigits(openingMagnitude, language)}
                     onChangeText={handleOpeningDigitsChange}
                     style={[
@@ -546,6 +567,7 @@ export function OnboardingModal({
                           value={row.description}
                           onChangeText={(txt) => updateFixedRow(row.id, { description: txt })}
                           placeholder={t('form.description')}
+                          accessibilityLabel={t('form.description')}
                           placeholderTextColor={colors.textMuted}
                           style={[
                             styles.draftDescInput,
@@ -556,6 +578,15 @@ export function OnboardingModal({
                         <Pressable
                           onPress={() => removeFixedRow(row.id)}
                           hitSlop={8}
+                          accessibilityRole="button"
+                          accessibilityLabel={
+                            row.description.trim()
+                              ? t('onboarding.a11y_remove_item').replace(
+                                  '{name}',
+                                  row.description.trim()
+                                )
+                              : t('onboarding.a11y_remove_fixed')
+                          }
                           style={styles.removeBtn}
                         >
                           <Trash2 size={16} color={colors.textSecondary} />
@@ -569,6 +600,13 @@ export function OnboardingModal({
                           </Text>
                           <TextInput
                             keyboardType="numeric"
+                            accessibilityLabel={
+                              row.description.trim()
+                                ? `${language === 'pt' ? 'Valor' : 'Amount'}: ${row.description.trim()}`
+                                : language === 'pt'
+                                  ? 'Valor do item fixo'
+                                  : 'Fixed item amount'
+                            }
                             value={formatAmountDigits(row.amount, language)}
                             onChangeText={(txt) =>
                               updateFixedRow(row.id, { amount: parseCurrencyDigits(txt) })
@@ -584,6 +622,11 @@ export function OnboardingModal({
                           <TextInput
                             keyboardType="numeric"
                             maxLength={2}
+                            accessibilityLabel={
+                              row.description.trim()
+                                ? `${t('onboarding.day_label')}: ${row.description.trim()}`
+                                : t('onboarding.day_label')
+                            }
                             value={row.dayText ?? String(row.dayOfMonth)}
                             onChangeText={(txt) =>
                               updateFixedRow(
@@ -700,6 +743,7 @@ export function OnboardingModal({
                         value={cat.name}
                         onChangeText={(txt) => updateBudgetRow(cat.id, { name: txt })}
                         placeholder={t('form.description')}
+                        accessibilityLabel={t('form.description')}
                         placeholderTextColor={colors.textMuted}
                         style={[
                           styles.draftDescInput,
@@ -712,6 +756,13 @@ export function OnboardingModal({
                         </Text>
                         <TextInput
                           keyboardType="numeric"
+                          accessibilityLabel={
+                            cat.name.trim()
+                              ? `${language === 'pt' ? 'Valor mensal' : 'Monthly amount'}: ${cat.name.trim()}`
+                              : language === 'pt'
+                                ? 'Valor mensal da categoria'
+                                : 'Category monthly amount'
+                          }
                           value={formatAmountDigits(cat.monthlyAmount, language)}
                           onChangeText={(txt) =>
                             updateBudgetRow(cat.id, {
@@ -724,6 +775,12 @@ export function OnboardingModal({
                       <Pressable
                         onPress={() => removeBudgetRow(cat.id)}
                         hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel={
+                          cat.name.trim()
+                            ? t('onboarding.a11y_remove_item').replace('{name}', cat.name.trim())
+                            : t('onboarding.a11y_remove_category')
+                        }
                         style={styles.removeBtn}
                       >
                         <Trash2 size={16} color={colors.textSecondary} />

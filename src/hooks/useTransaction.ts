@@ -1,13 +1,15 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import * as Crypto from 'expo-crypto';
-import { db, nowIso } from '../db/db';
+import { db, dbEvents, nowIso } from '../db/db';
 import type { Transaction } from '../db/db';
 import { supabase } from '../lib/supabase';
 import { findMatchingTagId } from '../utils/autoTag';
 import { parseDateKey, toLocalNoonDate } from '../utils/dateKey';
 import {
+  computeUpdatedInstallmentRows,
   generateInstallmentTransactions,
   type InstallmentAmountMode,
+  type InstallmentEditScope,
 } from '../utils/installments';
 
 export interface InstallmentSubmission {
@@ -20,7 +22,8 @@ interface UseTransactionReturn {
   loading: boolean;
   saveTransaction: (
     data: Partial<Transaction>,
-    installments?: InstallmentSubmission
+    installments?: InstallmentSubmission,
+    editScope?: InstallmentEditScope
   ) => Promise<void>;
   deleteTransaction: (scope?: 'single' | 'all') => Promise<void>;
 }
@@ -30,37 +33,67 @@ export const useTransaction = (
   typeParam?: string | null,
   dateParam?: string | null
 ): UseTransactionReturn => {
-  const [dbData, setDbData] = useState<Partial<Transaction> | undefined>(undefined);
-  const [dbLoading, setDbLoading] = useState(!!id);
+  const [loadedRecord, setLoadedRecord] = useState<{
+    loadedForId: string | undefined;
+    data: Partial<Transaction> | undefined;
+  }>({
+    loadedForId: undefined,
+    data: undefined,
+  });
+  const requestIdRef = useRef(0);
+
+  if (!id && loadedRecord.loadedForId !== undefined) {
+    setLoadedRecord({ loadedForId: undefined, data: undefined });
+  }
 
   useEffect(() => {
-    let cancelled = false;
-    if (id) {
-      setDbLoading(true);
-      db.query<Transaction>('SELECT * FROM transactions WHERE id = ? AND deleted_at IS NULL', [id])
-        .then((rows) => {
-          if (cancelled) return;
-          if (rows.length > 0) {
-            setDbData({
-              ...rows[0],
-              date: toLocalNoonDate(rows[0].date),
-            });
-          } else {
-            setDbData(undefined);
-          }
-          setDbLoading(false);
-        })
-        .catch(() => {
-          if (!cancelled) setDbLoading(false);
-        });
-    } else {
-      setDbData(undefined);
-      setDbLoading(false);
+    if (!id) {
+      requestIdRef.current += 1;
+      return;
     }
+
+    let cancelled = false;
+
+    const fetchRow = async () => {
+      const reqId = ++requestIdRef.current;
+      try {
+        const rows = await db.query<Transaction>(
+          'SELECT * FROM transactions WHERE id = ? AND deleted_at IS NULL',
+          [id]
+        );
+        if (!cancelled && reqId === requestIdRef.current) {
+          setLoadedRecord({
+            loadedForId: id,
+            data:
+              rows.length > 0
+                ? {
+                    ...rows[0],
+                    date: toLocalNoonDate(rows[0].date),
+                  }
+                : undefined,
+          });
+        }
+      } catch {
+        if (!cancelled && reqId === requestIdRef.current) {
+          setLoadedRecord({ loadedForId: id, data: undefined });
+        }
+      }
+    };
+
+    void fetchRow();
+
+    const subscription = dbEvents.subscribe(() => {
+      void fetchRow();
+    }, ['transactions']);
+
     return () => {
       cancelled = true;
+      subscription.unsubscribe();
     };
   }, [id]);
+
+  const dbData = id && loadedRecord.loadedForId === id ? loadedRecord.data : undefined;
+  const loading = Boolean(id && loadedRecord.loadedForId !== id);
 
   const initialData = useMemo(() => {
     if (id) return dbData;
@@ -82,12 +115,13 @@ export const useTransaction = (
 
   const saveTransaction = async (
     data: Partial<Transaction>,
-    installments?: InstallmentSubmission
+    installments?: InstallmentSubmission,
+    editScope?: InstallmentEditScope
   ) => {
     if (!data.type) return;
 
     let resolvedTagId = data.tagId || '';
-    if (!resolvedTagId) {
+    if (!id && !resolvedTagId) {
       const description = (data.description || '').trim();
       if (description) {
         const keywords = await db.query<{ tagId: string; keyword: string }>(
@@ -155,6 +189,53 @@ export const useTransaction = (
       return;
     }
 
+    if (id && dbData?.installmentGroupId) {
+      const groupRows = await db.query<Transaction>(
+        'SELECT * FROM transactions WHERE installment_group_id = ? AND deleted_at IS NULL ORDER BY installment_index ASC',
+        [dbData.installmentGroupId]
+      );
+      const updatedRows = computeUpdatedInstallmentRows({
+        groupRows,
+        editedRowId: id,
+        scope: editScope ?? 'single',
+        patch: {
+          amount,
+          type: data.type,
+          description: data.description || '',
+          date: dateToStore,
+          tagId: resolvedTagId || null,
+          cardId: data.cardId || null,
+        },
+      });
+
+      if (updatedRows.length > 0) {
+        await db.withTransactionAsync(async () => {
+          for (const row of updatedRows) {
+            await db.exec(
+              `UPDATE transactions
+               SET user_id = COALESCE(?, user_id), amount = ?, type = ?, date = ?, description = ?,
+                   tag_id = ?, card_id = ?, is_recurring = 0,
+                   recurring_frequency = NULL, recurring_indefinite = 1, recurring_count = NULL,
+                   updated_at = ?, deleted_at = NULL
+               WHERE id = ?`,
+              [
+                currentUserId,
+                row.amount,
+                row.type,
+                row.date instanceof Date ? row.date.toISOString() : row.date,
+                row.description || '',
+                row.tagId || null,
+                row.cardId || null,
+                now,
+                row.id,
+              ]
+            );
+          }
+        });
+        return;
+      }
+    }
+
     const params = [
       amount,
       data.type,
@@ -206,5 +287,5 @@ export const useTransaction = (
     );
   };
 
-  return { initialData, loading: id ? dbLoading : false, saveTransaction, deleteTransaction };
+  return { initialData, loading, saveTransaction, deleteTransaction };
 };

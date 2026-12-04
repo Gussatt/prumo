@@ -7,6 +7,7 @@ import type { Tag, Transaction } from '../src/db/db';
 import { ArrowLeft } from 'lucide-react-native';
 import { TransactionForm } from '../src/components/Forms/TransactionForm';
 import { useTransaction, type InstallmentSubmission } from '../src/hooks/useTransaction';
+import type { InstallmentEditScope } from '../src/utils/installments';
 import { useAppTheme } from '../src/styles/theme';
 import { useLanguage } from '../src/context/LanguageContext';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -33,10 +34,11 @@ export default function AddTransactionScreen() {
 
   const handleSubmit = async (
     data: Partial<Transaction>,
-    installments?: InstallmentSubmission
+    installments?: InstallmentSubmission,
+    editScope?: InstallmentEditScope
   ) => {
     try {
-      await saveTransaction(data, installments);
+      await saveTransaction(data, installments, editScope);
       safeBack();
     } catch (error) {
       console.error('Failed to save transaction:', error);

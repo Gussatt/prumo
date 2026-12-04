@@ -1,3 +1,5 @@
+export type SyncValue = string | number | boolean | null | undefined;
+
 export interface SyncableRecord {
   id?: string;
   key?: string;
@@ -5,7 +7,7 @@ export interface SyncableRecord {
   user_id?: string | null;
   updated_at: string;
   deleted_at?: string | null;
-  [field: string]: any;
+  [field: string]: SyncValue;
 }
 
 export type SyncTableName =

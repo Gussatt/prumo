@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Pressable,
   StyleProp,
@@ -45,13 +45,16 @@ export const CalendarPicker: React.FC<CalendarPickerProps> = ({
   const { language, t } = useLanguage();
   const locale = language === 'pt' ? 'pt-BR' : 'en-US';
 
+  const selectedTime = selectedDate.getTime();
+  const [prevSelectedTime, setPrevSelectedTime] = useState(selectedTime);
   const [displayYear, setDisplayYear] = useState(selectedDate.getFullYear());
   const [displayMonth, setDisplayMonth] = useState(selectedDate.getMonth());
 
-  useEffect(() => {
+  if (!Object.is(selectedTime, prevSelectedTime)) {
+    setPrevSelectedTime(selectedTime);
     setDisplayYear(selectedDate.getFullYear());
     setDisplayMonth(selectedDate.getMonth());
-  }, [selectedDate]);
+  }
 
   const today = useMemo(() => new Date(), []);
   const minDayTs = minDate ? startOfDay(minDate) : null;

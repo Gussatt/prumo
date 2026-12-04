@@ -216,9 +216,13 @@ export function decideOnboardingVisibility({
 }
 
 type OnboardingOpenListener = (step: OnboardingStep) => void;
+type OnboardingResetListener = () => void;
 
 const onboardingListeners = new Set<OnboardingOpenListener>();
 let pendingOnboardingStep: OnboardingStep | null = null;
+
+const onboardingResetListeners = new Set<OnboardingResetListener>();
+let pendingOnboardingReset = false;
 
 export function emitOpenOnboarding(step: OnboardingStep = 1): void {
   if (onboardingListeners.size === 0) {
@@ -242,6 +246,30 @@ export function consumePendingOnboardingStep(): OnboardingStep | null {
   const step = pendingOnboardingStep;
   pendingOnboardingStep = null;
   return step;
+}
+
+export function emitResetOnboarding(): void {
+  if (onboardingResetListeners.size === 0) {
+    pendingOnboardingReset = true;
+    return;
+  }
+  pendingOnboardingReset = false;
+  for (const listener of onboardingResetListeners) {
+    listener();
+  }
+}
+
+export function subscribeResetOnboarding(listener: OnboardingResetListener): () => void {
+  onboardingResetListeners.add(listener);
+  return () => {
+    onboardingResetListeners.delete(listener);
+  };
+}
+
+export function consumePendingOnboardingReset(): boolean {
+  const pending = pendingOnboardingReset;
+  pendingOnboardingReset = false;
+  return pending;
 }
 
 export function getNudgeTargetStep(kind: Exclude<OnboardingNudgeKind, null>): OnboardingStep {
@@ -331,15 +359,31 @@ export function getOnboardingSemanticColors(
   };
 }
 
+export function shouldLatchOnboardingAutoOpen(params: {
+  isDbHydrated: boolean;
+  shouldAutoOpenWizard: boolean;
+  dismissedAutoOpenSession: boolean;
+  latchedAutoOpenSession: boolean;
+}): boolean {
+  if (params.dismissedAutoOpenSession) return false;
+  if (params.latchedAutoOpenSession) return true;
+  return params.isDbHydrated && params.shouldAutoOpenWizard;
+}
+
 export function canDisplayOnboardingWizard(params: {
   isDbHydrated: boolean;
   manualWizardOpen: boolean;
   shouldAutoOpenWizard: boolean;
   dismissedAutoOpenSession: boolean;
+  latchedAutoOpenSession?: boolean;
 }): boolean {
+  const autoLatched = shouldLatchOnboardingAutoOpen({
+    isDbHydrated: params.isDbHydrated,
+    shouldAutoOpenWizard: params.shouldAutoOpenWizard,
+    dismissedAutoOpenSession: params.dismissedAutoOpenSession,
+    latchedAutoOpenSession: Boolean(params.latchedAutoOpenSession),
+  });
+  if (autoLatched) return true;
   if (!params.isDbHydrated) return false;
-  return (
-    params.manualWizardOpen ||
-    (params.shouldAutoOpenWizard && !params.dismissedAutoOpenSession)
-  );
+  return params.manualWizardOpen;
 }

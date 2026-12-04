@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   View,
   Text,
@@ -17,6 +17,10 @@ import { ArrowLeft, Eye, EyeOff, Lock, Mail, ShieldCheck } from 'lucide-react-na
 import { useAppTheme } from '../../src/styles/theme';
 import { useLanguage } from '../../src/context/LanguageContext';
 import { useAuth } from '../../src/context/AuthContext';
+import {
+  AUTH_RATE_LIMIT_STORAGE_KEY,
+  getSharedAuthRateLimiter,
+} from '../../src/utils/authValidation';
 
 const SHOW_OAUTH = process.env.EXPO_PUBLIC_ENABLE_OAUTH === 'true';
 
@@ -27,11 +31,34 @@ export default function LoginScreen() {
   const { t } = useLanguage();
   const { signInWithEmail, signInWithOAuth, sendPasswordReset, isConfigured } = useAuth();
 
+  const rateLimiter = useMemo(() => getSharedAuthRateLimiter(AUTH_RATE_LIMIT_STORAGE_KEY), []);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [lockoutSecs, setLockoutSecs] = useState<number>(() =>
+    rateLimiter.getRemainingLockoutSeconds()
+  );
+
+  useEffect(() => {
+    let active = true;
+    void rateLimiter.hydrateFromAsyncStorage().then(() => {
+      if (!active) return;
+      setLockoutSecs(rateLimiter.getRemainingLockoutSeconds());
+    });
+    return () => {
+      active = false;
+    };
+  }, [rateLimiter]);
+
+  useEffect(() => {
+    if (lockoutSecs <= 0) return;
+    const timer = setInterval(() => {
+      setLockoutSecs(rateLimiter.getRemainingLockoutSeconds());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [lockoutSecs, rateLimiter]);
 
   const resolveError = (code?: string) => {
     if (!code) return t('auth.generic_error');
@@ -46,12 +73,24 @@ export default function LoginScreen() {
   };
 
   const handleLogin = async () => {
+    if (submitting) return;
     setErrorMsg(null);
     setSubmitting(true);
+    await rateLimiter.hydrateFromAsyncStorage();
+    const currentLockout = rateLimiter.getRemainingLockoutSeconds();
+    if (currentLockout > 0) {
+      setSubmitting(false);
+      setLockoutSecs(currentLockout);
+      return;
+    }
     const res = await signInWithEmail(email, password);
     setSubmitting(false);
+    const nextLockout = rateLimiter.getRemainingLockoutSeconds();
+    setLockoutSecs(nextLockout);
     if (!res.ok) {
-      setErrorMsg(resolveError(res.error));
+      if (!res.error?.startsWith('rate_limit:')) {
+        setErrorMsg(resolveError(res.error));
+      }
       return;
     }
     router.replace('/');
@@ -109,9 +148,11 @@ export default function LoginScreen() {
           </View>
         )}
 
-        {errorMsg && (
+        {(lockoutSecs > 0 || errorMsg) && (
           <View style={[styles.errorBox, { borderColor: colors.red }]}>
-            <Text style={[styles.errorText, { color: colors.red }]}>{errorMsg}</Text>
+            <Text style={[styles.errorText, { color: colors.red }]}>
+              {lockoutSecs > 0 ? resolveError(`rate_limit:${lockoutSecs}`) : errorMsg}
+            </Text>
           </View>
         )}
 
@@ -161,10 +202,13 @@ export default function LoginScreen() {
 
           <Pressable
             onPress={handleLogin}
-            disabled={submitting}
+            disabled={submitting || lockoutSecs > 0}
             style={({ pressed }) => [
               styles.primaryBtn,
-              { backgroundColor: colors.primary, opacity: pressed || submitting ? 0.8 : 1 },
+              {
+                backgroundColor: colors.primary,
+                opacity: pressed || submitting || lockoutSecs > 0 ? 0.8 : 1,
+              },
             ]}
           >
             {submitting ? (

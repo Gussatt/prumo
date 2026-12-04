@@ -35,6 +35,8 @@ type WebDialogProps = Partial<ViewProps> & {
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+const openWebModalStack: symbol[] = [];
+
 interface ResponsiveModalProps {
   visible: boolean;
   onClose: () => void;
@@ -62,17 +64,35 @@ export const ResponsiveModal: React.FC<ResponsiveModalProps> = ({
   const { colors, isDark } = useAppTheme();
   const isDesktop = width >= DESKTOP_BREAKPOINT;
 
+  const [prevVisible, setPrevVisible] = useState(visible);
   const [rendered, setRendered] = useState(visible);
-  const [entered, setEntered] = useState(visible);
+  const [entered, setEntered] = useState(() => (IS_WEB ? false : visible));
 
-  const backdropOpacity = useRef(new Animated.Value(visible ? 1 : 0)).current;
-  const cardProgress = useRef(new Animated.Value(visible ? 1 : 0)).current;
+  if (visible !== prevVisible) {
+    setPrevVisible(visible);
+    if (visible) {
+      setRendered(true);
+      setEntered(false);
+    } else {
+      setEntered(false);
+    }
+  }
+
+  const backdropOpacity = useRef(new Animated.Value(0)).current;
+  const cardProgress = useRef(new Animated.Value(0)).current;
+  const wasVisibleRef = useRef(visible);
   const exitTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const raf1Ref = useRef<number | undefined>(undefined);
   const raf2Ref = useRef<number | undefined>(undefined);
   const animRef = useRef<Animated.CompositeAnimation | null>(null);
   const dialogRef = useRef<View>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const [modalId] = useState(() => Symbol('ResponsiveModal'));
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     if (exitTimerRef.current) clearTimeout(exitTimerRef.current);
@@ -86,24 +106,23 @@ export const ResponsiveModal: React.FC<ResponsiveModalProps> = ({
 
     if (IS_WEB) {
       if (visible) {
-        setRendered(true);
-        setEntered(false);
+        wasVisibleRef.current = true;
         raf1Ref.current = requestAnimationFrame(() => {
           raf2Ref.current = requestAnimationFrame(() => {
             setEntered(true);
           });
         });
-      } else {
-        setEntered(false);
+      } else if (wasVisibleRef.current) {
+        wasVisibleRef.current = false;
         exitTimerRef.current = setTimeout(() => {
           setRendered(false);
         }, MOTION.modalExit);
       }
     } else {
       if (visible) {
+        wasVisibleRef.current = true;
         backdropOpacity.setValue(0);
         cardProgress.setValue(0);
-        setRendered(true);
         animRef.current = Animated.parallel([
           Animated.timing(backdropOpacity, {
             toValue: 1,
@@ -118,7 +137,8 @@ export const ResponsiveModal: React.FC<ResponsiveModalProps> = ({
           }),
         ]);
         animRef.current.start();
-      } else {
+      } else if (wasVisibleRef.current) {
+        wasVisibleRef.current = false;
         exitTimerRef.current = setTimeout(() => {
           setRendered(false);
         }, MOTION.modalExit + 45);
@@ -170,9 +190,16 @@ export const ResponsiveModal: React.FC<ResponsiveModalProps> = ({
       return;
     }
 
+    const existingIdx = openWebModalStack.indexOf(modalId);
+    if (existingIdx !== -1) {
+      openWebModalStack.splice(existingIdx, 1);
+    }
+    openWebModalStack.push(modalId);
+
     previousFocusRef.current = document.activeElement as HTMLElement | null;
 
     const focusRaf = requestAnimationFrame(() => {
+      if (openWebModalStack[openWebModalStack.length - 1] !== modalId) return;
       const dialogEl = dialogRef.current as unknown as HTMLElement | null;
       if (!dialogEl) return;
       if (dialogEl.contains(document.activeElement)) return;
@@ -187,9 +214,12 @@ export const ResponsiveModal: React.FC<ResponsiveModalProps> = ({
     });
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (openWebModalStack[openWebModalStack.length - 1] !== modalId) return;
+
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        e.stopImmediatePropagation();
+        onCloseRef.current();
         return;
       }
 
@@ -226,8 +256,12 @@ export const ResponsiveModal: React.FC<ResponsiveModalProps> = ({
     return () => {
       cancelAnimationFrame(focusRaf);
       window.removeEventListener('keydown', onKeyDown);
+      const removeIdx = openWebModalStack.indexOf(modalId);
+      if (removeIdx !== -1) {
+        openWebModalStack.splice(removeIdx, 1);
+      }
     };
-  }, [visible, onClose]);
+  }, [visible, modalId]);
 
   const resolvedMaxHeight: DimensionValue | undefined = isDesktop
     ? IS_WEB

@@ -83,20 +83,37 @@ export const TagEditorModal: React.FC<Props> = ({
 }) => {
   const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
-  const [name, setName] = useState('');
-  const [selectedColor, setSelectedColor] = useState(TAG_COLORS[3].color);
+  const [name, setName] = useState(() => tag?.name || '');
+  const [selectedColor, setSelectedColor] = useState(
+    () => tag?.color || TAG_COLORS[3].color
+  );
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false);
 
-  const [calcSaldos, setCalcSaldos] = useState(true);
-  const [calcPerformance, setCalcPerformance] = useState(true);
-  const [calcEconomizado, setCalcEconomizado] = useState(true);
-  const [calcCustoVida, setCalcCustoVida] = useState(true);
-  const [calcDiarioMedio, setCalcDiarioMedio] = useState(true);
+  const [calcSaldos, setCalcSaldos] = useState(() => tag?.calcSaldos ?? true);
+  const [calcPerformance, setCalcPerformance] = useState(
+    () => tag?.calcPerformance ?? true
+  );
+  const [calcEconomizado, setCalcEconomizado] = useState(
+    () => tag?.calcEconomizado ?? true
+  );
+  const [calcCustoVida, setCalcCustoVida] = useState(() => tag?.calcCustoVida ?? true);
+  const [calcDiarioMedio, setCalcDiarioMedio] = useState(
+    () => tag?.calcDiarioMedio ?? true
+  );
   const [keywords, setKeywords] = useState<string[]>([]);
   const [keywordInput, setKeywordInput] = useState('');
 
-  useEffect(() => {
-    let cancelled = false;
+  const tagId = tag?.id;
+  const [prevSession, setPrevSession] = useState<{
+    isOpen: boolean;
+    tagId: string | undefined;
+  }>({
+    isOpen,
+    tagId,
+  });
+
+  if (isOpen !== prevSession.isOpen || tagId !== prevSession.tagId) {
+    setPrevSession({ isOpen, tagId });
     if (isOpen) {
       setName(tag?.name || '');
       setSelectedColor(tag?.color || TAG_COLORS[3].color);
@@ -108,21 +125,24 @@ export const TagEditorModal: React.FC<Props> = ({
       setCalcDiarioMedio(tag?.calcDiarioMedio ?? true);
       setKeywords([]);
       setKeywordInput('');
-      if (tag) {
-        db.query<{ keyword: string }>(
-          'SELECT keyword FROM tag_keywords WHERE tag_id = ? AND deleted_at IS NULL',
-          [tag.id]
-        ).then((rows) => {
-          if (!cancelled) setKeywords(rows.map((r) => r.keyword));
-        });
-      }
     }
+  }
+
+  useEffect(() => {
+    if (!isOpen || !tagId) return;
+    let cancelled = false;
+    db.query<{ keyword: string }>(
+      'SELECT keyword FROM tag_keywords WHERE tag_id = ? AND deleted_at IS NULL',
+      [tagId]
+    ).then((rows) => {
+      if (!cancelled) {
+        setKeywords(rows.map((r) => r.keyword));
+      }
+    });
     return () => {
       cancelled = true;
     };
-  }, [isOpen, tag]);
-
-  if (!isOpen) return null;
+  }, [isOpen, tagId]);
 
   const addKeyword = (text: string) => {
     const trimmed = text.trim().toLowerCase();

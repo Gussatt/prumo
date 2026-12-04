@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   View,
   Text,
@@ -14,10 +14,14 @@ import { appAlert } from '../../src/components/ui/AppAlertHost';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArrowLeft, Eye, EyeOff, Lock, Mail, User, Check } from 'lucide-react-native';
-import { useAppTheme } from '../../src/styles/theme';
+import { useAppTheme, type AppColors } from '../../src/styles/theme';
 import { useLanguage } from '../../src/context/LanguageContext';
 import { useAuth } from '../../src/context/AuthContext';
-import { validatePassword } from '../../src/utils/authValidation';
+import {
+  SIGNUP_RATE_LIMIT_STORAGE_KEY,
+  getSharedAuthRateLimiter,
+  validatePassword,
+} from '../../src/utils/authValidation';
 
 const SHOW_OAUTH = process.env.EXPO_PUBLIC_ENABLE_OAUTH === 'true';
 
@@ -28,6 +32,7 @@ export default function SignUpScreen() {
   const { t } = useLanguage();
   const { signUpWithEmail, signInWithOAuth, isConfigured } = useAuth();
 
+  const rateLimiter = useMemo(() => getSharedAuthRateLimiter(SIGNUP_RATE_LIMIT_STORAGE_KEY), []);
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -35,6 +40,28 @@ export default function SignUpScreen() {
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [lockoutSecs, setLockoutSecs] = useState<number>(() =>
+    rateLimiter.getRemainingLockoutSeconds()
+  );
+
+  useEffect(() => {
+    let active = true;
+    void rateLimiter.hydrateFromAsyncStorage().then(() => {
+      if (!active) return;
+      setLockoutSecs(rateLimiter.getRemainingLockoutSeconds());
+    });
+    return () => {
+      active = false;
+    };
+  }, [rateLimiter]);
+
+  useEffect(() => {
+    if (lockoutSecs <= 0) return;
+    const timer = setInterval(() => {
+      setLockoutSecs(rateLimiter.getRemainingLockoutSeconds());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [lockoutSecs, rateLimiter]);
 
   const pwCheck = useMemo(() => validatePassword(password), [password]);
   const strengthColor =
@@ -53,18 +80,31 @@ export default function SignUpScreen() {
   };
 
   const handleSignUp = async () => {
+    if (submitting) return;
     setErrorMsg(null);
+    setSubmitting(true);
+    await rateLimiter.hydrateFromAsyncStorage();
+    const currentLockout = rateLimiter.getRemainingLockoutSeconds();
+    if (currentLockout > 0) {
+      setSubmitting(false);
+      setLockoutSecs(currentLockout);
+      return;
+    }
     if (password !== confirmPassword) {
+      setSubmitting(false);
       setErrorMsg(t('auth.password_mismatch'));
       return;
     }
 
-    setSubmitting(true);
     const res = await signUpWithEmail(email, password, fullName);
     setSubmitting(false);
+    const nextLockout = rateLimiter.getRemainingLockoutSeconds();
+    setLockoutSecs(nextLockout);
 
     if (!res.ok) {
-      setErrorMsg(resolveError(res.error));
+      if (!res.error?.startsWith('rate_limit:')) {
+        setErrorMsg(resolveError(res.error));
+      }
       return;
     }
 
@@ -120,9 +160,11 @@ export default function SignUpScreen() {
           </View>
         )}
 
-        {errorMsg && (
+        {(lockoutSecs > 0 || errorMsg) && (
           <View style={[styles.errorBox, { borderColor: colors.red }]}>
-            <Text style={[styles.errorText, { color: colors.red }]}>{errorMsg}</Text>
+            <Text style={[styles.errorText, { color: colors.red }]}>
+              {lockoutSecs > 0 ? resolveError(`rate_limit:${lockoutSecs}`) : errorMsg}
+            </Text>
           </View>
         )}
 
@@ -218,10 +260,13 @@ export default function SignUpScreen() {
 
           <Pressable
             onPress={handleSignUp}
-            disabled={submitting}
+            disabled={submitting || lockoutSecs > 0}
             style={({ pressed }) => [
               styles.primaryBtn,
-              { backgroundColor: colors.primary, opacity: pressed || submitting ? 0.8 : 1 },
+              {
+                backgroundColor: colors.primary,
+                opacity: pressed || submitting || lockoutSecs > 0 ? 0.8 : 1,
+              },
             ]}
           >
             {submitting ? (
@@ -279,7 +324,7 @@ export default function SignUpScreen() {
   );
 }
 
-const RulePill = ({ ok, label, colors }: { ok: boolean; label: string; colors: any }) => (
+const RulePill = ({ ok, label, colors }: { ok: boolean; label: string; colors: AppColors }) => (
   <View
     style={[
       styles.rulePill,

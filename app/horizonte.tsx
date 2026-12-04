@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { View, Text, StyleSheet, Pressable, useWindowDimensions } from 'react-native';
+import React, { useMemo, useState, useRef, useEffect } from 'react';
+import { Platform, View, Text, StyleSheet, Pressable, useWindowDimensions } from 'react-native';
 import { useSQL, useConfigValue } from '../src/db/db';
 import type { BudgetCategory, CreditCard, Transaction } from '../src/db/db';
 import { calculateProjection } from '../src/utils/projection';
@@ -24,7 +24,7 @@ export default function HorizonteScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const isDesktop = width >= 900;
-  const { colors, isDark } = useAppTheme();
+  const { colors } = useAppTheme();
   const { language, t } = useLanguage();
   const isPt = language === 'pt';
   const insets = useSafeAreaInsets();
@@ -37,6 +37,13 @@ export default function HorizonteScreen() {
     initialType: Transaction['type'];
     initialDateKey?: string;
   }>({ visible: false, initialType: 'expense' });
+  const modalHandoffTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => {
+    return () => {
+      if (modalHandoffTimerRef.current) clearTimeout(modalHandoffTimerRef.current);
+    };
+  }, []);
 
   const effectiveMonths = isDesktop ? 12 : mobileMonthsCount;
 
@@ -173,20 +180,36 @@ export default function HorizonteScreen() {
         dailyPredictionValue={dailyPlanned}
         onAddMovement={(addType, dKey) => {
           setDrawerDate(null);
-          setModalState({
-            visible: true,
-            editId: undefined,
-            initialType: addType,
-            initialDateKey: dKey,
-          });
+          const openModal = () => {
+            setModalState({
+              visible: true,
+              editId: undefined,
+              initialType: addType,
+              initialDateKey: dKey,
+            });
+          };
+          if (Platform.OS === 'ios') {
+            if (modalHandoffTimerRef.current) clearTimeout(modalHandoffTimerRef.current);
+            modalHandoffTimerRef.current = setTimeout(openModal, 80);
+          } else {
+            openModal();
+          }
         }}
         onEditMovement={(sourceId) => {
           setDrawerDate(null);
-          setModalState({
-            visible: true,
-            editId: sourceId,
-            initialType: 'expense',
-          });
+          const openModal = () => {
+            setModalState({
+              visible: true,
+              editId: sourceId,
+              initialType: 'expense',
+            });
+          };
+          if (Platform.OS === 'ios') {
+            if (modalHandoffTimerRef.current) clearTimeout(modalHandoffTimerRef.current);
+            modalHandoffTimerRef.current = setTimeout(openModal, 80);
+          } else {
+            openModal();
+          }
         }}
       />
 

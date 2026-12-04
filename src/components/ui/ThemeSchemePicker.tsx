@@ -1,5 +1,11 @@
 import React from 'react';
-import { View, Text, Pressable, StyleSheet } from 'react-native';
+import {
+  View,
+  Text,
+  Pressable,
+  StyleSheet,
+  type PressableStateCallbackType,
+} from 'react-native';
 import { Check, Moon, Sun, X } from 'lucide-react-native';
 import { COLOR_SCHEME_LIST, useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
@@ -97,7 +103,10 @@ export const ThemeSchemePicker: React.FC<ThemeSchemePickerProps> = ({
               key={scheme.id}
               accessibilityLabel={isPt ? scheme.ptName : scheme.enName}
               onPress={() => setColorScheme(scheme.id)}
-              style={({ hovered, pressed }: any) => [
+              style={({
+                hovered,
+                pressed,
+              }: PressableStateCallbackType & { hovered?: boolean }) => [
                 styles.schemeRow,
                 {
                   borderColor: selected ? colors.brand : colors.border,

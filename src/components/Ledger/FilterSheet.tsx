@@ -1,5 +1,11 @@
 import React from 'react';
-import { View, Text, Pressable, StyleSheet } from 'react-native';
+import {
+  View,
+  Text,
+  Pressable,
+  StyleSheet,
+  type PressableStateCallbackType,
+} from 'react-native';
 import { Check, X } from 'lucide-react-native';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
@@ -28,8 +34,6 @@ export const FilterSheet: React.FC<FilterSheetProps> = ({ isOpen, selected, onSe
   const { colors } = useAppTheme();
   const { t } = useLanguage();
 
-  if (!isOpen) return null;
-
   return (
     <ResponsiveModal visible={isOpen} onClose={onClose} maxWidth={420}>
       <View style={[styles.header, { borderBottomColor: colors.border }]}>
@@ -45,7 +49,10 @@ export const FilterSheet: React.FC<FilterSheetProps> = ({ isOpen, selected, onSe
             <Pressable
               key={opt.id}
               onPress={() => onSelect(opt.id)}
-              style={({ pressed, hovered }: any) => [
+              style={({
+                pressed,
+                hovered,
+              }: PressableStateCallbackType & { hovered?: boolean }) => [
                 styles.option,
                 {
                   borderBottomColor: colors.border,

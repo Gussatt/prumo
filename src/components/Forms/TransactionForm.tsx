@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import {
   View,
   Text,
@@ -10,7 +10,6 @@ import {
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
-import { appAlert } from '../ui/AppAlertHost';
 import {
   ChevronDown,
   X,
@@ -34,18 +33,22 @@ import { ResponsiveModal } from '../ui/ResponsiveModal';
 import { CalendarPicker } from './CalendarPicker';
 import { formatAmountDigits, formatCurrency } from '../../utils/format';
 import { toLocalNoonDate } from '../../utils/dateKey';
-import {
-  calculateInstallmentPreview,
-  type InstallmentAmountMode,
-} from '../../utils/installments';
+import type { InstallmentEditScope } from '../../utils/installments';
 import type { InstallmentSubmission } from '../../hooks/useTransaction';
-
-type TransactionType = 'income' | 'expense' | 'daily' | 'savings' | 'credit';
+import {
+  useTransactionFormState,
+  type RecurringFrequency,
+  type TransactionType,
+} from './useTransactionFormState';
 
 interface Props {
   initialData?: Partial<Transaction>;
   tags: Tag[];
-  onSubmit: (data: Partial<Transaction>, installments?: InstallmentSubmission) => void;
+  onSubmit: (
+    data: Partial<Transaction>,
+    installments?: InstallmentSubmission,
+    editScope?: InstallmentEditScope
+  ) => void;
   onDelete?: () => void;
 }
 
@@ -77,92 +80,71 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
     'SELECT * FROM credit_cards WHERE deleted_at IS NULL ORDER BY name ASC'
   );
 
-  const [formData, setFormData] = useState<Partial<Transaction>>({
-    type: 'expense',
-    amount: 0,
-    description: '',
-    date: new Date().toISOString(),
-    isRecurring: false,
-    recurringFrequency: 'monthly',
-    recurringIndefinite: true,
-    recurringCount: 2,
-    tagId: '',
-    ...initialData,
+  const {
+    amount,
+    setAmount,
+    isAmountValid,
+    handleAmountChange,
+    type,
+    setType,
+    description,
+    setDescription,
+    pickerDate,
+    setPickerDate,
+    tagId,
+    setTagId,
+    selectedTag,
+    cardId,
+    setCardId,
+    selectedCard,
+    isRecurring,
+    setIsRecurring,
+    recurringFrequency,
+    setRecurringFrequency,
+    recurringIndefinite,
+    setRecurringIndefinite,
+    recurringCount,
+    setRecurringCount,
+    canUseInstallments,
+    isInstallment,
+    setIsInstallment,
+    installmentCount,
+    setInstallmentCount,
+    installmentMode,
+    setInstallmentMode,
+    installmentPreview,
+    submitForm,
+  } = useTransactionFormState({
+    initialData,
+    installmentEligibility: 'expense_or_credit',
+    trimDescription: false,
+    tags,
+    cards,
+    t,
   });
-  const [cardId, setCardId] = useState<string>(initialData?.cardId || '');
 
   const [activeModal, setActiveModal] = useState<
     'type' | 'card' | 'date' | 'repeat' | 'tags' | 'until' | null
   >(null);
-  const [pickerDate, setPickerDate] = useState(() =>
-    initialData?.date ? toLocalNoonDate(initialData.date) : toLocalNoonDate(new Date())
-  );
-  const [isInstallment, setIsInstallment] = useState(false);
-  const [installmentCount, setInstallmentCount] = useState(2);
-  const [installmentMode, setInstallmentMode] = useState<InstallmentAmountMode>('total');
-
-  const canUseInstallments =
-    !initialData?.id && (formData.type === 'credit' || formData.type === 'expense');
-
-  const installmentPreview = useMemo(
-    () => calculateInstallmentPreview(formData.amount || 0, installmentCount, installmentMode),
-    [formData.amount, installmentCount, installmentMode]
-  );
-
-  useEffect(() => {
-    if (initialData?.id) {
-      setFormData((prev) => ({ ...prev, ...initialData }));
-      setCardId(initialData.cardId || '');
-      if (initialData.date) {
-        setPickerDate(toLocalNoonDate(initialData.date));
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialData?.id]);
 
   const handleSubmit = useCallback(() => {
-    if (!formData.amount || formData.amount <= 0) {
-      appAlert(t('common.error'), t('tx.amount_required'));
-      return;
-    }
-    const installments =
-      canUseInstallments && isInstallment
-        ? { count: installmentCount, mode: installmentMode }
-        : undefined;
-    onSubmit(
-      {
-        ...formData,
-        cardId: formData.type === 'credit' ? cardId || null : null,
-        date: pickerDate.toISOString(),
-      },
-      installments
-    );
-  }, [
-    formData,
-    cardId,
-    pickerDate,
-    onSubmit,
-    t,
-    canUseInstallments,
-    isInstallment,
-    installmentCount,
-    installmentMode,
-  ]);
-
-  const handleAmountChange = useCallback((text: string) => {
-    const cleanValue = text.replace(/\D/g, '');
-    const numericValue = parseInt(cleanValue || '0', 10) / 100;
-    setFormData((prev) => ({ ...prev, amount: numericValue }));
-  }, []);
+    submitForm((payload, installments, editScope) => {
+      if (editScope) {
+        onSubmit(payload, installments, editScope);
+      } else {
+        onSubmit(payload, installments);
+      }
+    });
+  }, [submitForm, onSubmit]);
 
   const selectedType = useMemo(
-    () => TYPE_OPTIONS.find((opt) => opt.type === formData.type) || TYPE_OPTIONS[1],
-    [formData.type]
+    () => TYPE_OPTIONS.find((opt) => opt.type === type) || TYPE_OPTIONS[1],
+    [type]
   );
 
   const repeatLabel = useMemo(() => {
-    if (!formData.isRecurring) return t('form.no_repeat');
-    switch (formData.recurringFrequency) {
+    if (!isRecurring) return t('form.no_repeat');
+    switch (recurringFrequency) {
       case 'weekly':
         return t('form.repeat_every_week');
       case 'daily':
@@ -173,29 +155,20 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
       default:
         return t('form.repeat_every_month');
     }
-  }, [formData.isRecurring, formData.recurringFrequency, t]);
+  }, [isRecurring, recurringFrequency, t]);
 
   const untilLabel = useMemo(() => {
-    if (formData.recurringIndefinite !== false) return t('form.indefinite');
-    return `${t('form.repetitions')}: ${formData.recurringCount || 2}`;
-  }, [formData.recurringIndefinite, formData.recurringCount, t]);
+    if (recurringIndefinite !== false) return t('form.indefinite');
+    return `${t('form.repetitions')}: ${recurringCount || 2}`;
+  }, [recurringIndefinite, recurringCount, t]);
 
-  const selectedTag = useMemo(
-    () => (formData.tagId ? tags.find((tag) => tag.id === formData.tagId) : undefined),
-    [formData.tagId, tags]
+  const handleDateSelect = useCallback(
+    (date: Date) => {
+      setPickerDate(toLocalNoonDate(date));
+      setActiveModal(null);
+    },
+    [setPickerDate]
   );
-
-  const selectedCard = useMemo(
-    () => (cardId ? cards.find((c) => c.id === cardId) : undefined),
-    [cardId, cards]
-  );
-
-  const handleDateSelect = useCallback((date: Date) => {
-    setPickerDate(toLocalNoonDate(date));
-    setActiveModal(null);
-  }, []);
-
-  const isAmountValid = (formData.amount || 0) > 0;
 
   return (
     <KeyboardAvoidingView
@@ -209,17 +182,17 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
             <TextInput
               autoFocus={!initialData?.id}
               keyboardType="numeric"
-              value={formatAmountDigits(formData.amount || 0, language)}
+              value={formatAmountDigits(amount, language)}
               onChangeText={handleAmountChange}
               style={[
                 styles.amountInput,
-                { color: (formData.amount || 0) === 0 ? colors.textSecondary : colors.textPrimary },
+                { color: amount === 0 ? colors.textSecondary : colors.textPrimary },
               ]}
             />
           </View>
-          {(formData.amount || 0) > 0 && (
+          {amount > 0 && (
             <Pressable
-              onPress={() => setFormData((prev) => ({ ...prev, amount: 0 }))}
+              onPress={() => setAmount(0)}
               style={styles.clearBtn}
               hitSlop={8}
             >
@@ -247,13 +220,13 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
             <TextInput
               placeholder={t('form.description')}
               placeholderTextColor={colors.textSecondary}
-              value={formData.description}
-              onChangeText={(text) => setFormData((prev) => ({ ...prev, description: text }))}
+              value={description}
+              onChangeText={setDescription}
               style={[styles.input, { color: colors.textPrimary }]}
             />
           </View>
 
-          {formData.type === 'credit' && (
+          {type === 'credit' && (
             <Pressable
               onPress={() => setActiveModal('card')}
               style={[styles.row, { borderBottomColor: colors.border }]}
@@ -290,7 +263,7 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
                   const next = !isInstallment;
                   setIsInstallment(next);
                   if (next) {
-                    setFormData((prev) => ({ ...prev, isRecurring: false }));
+                    setIsRecurring(false);
                   }
                 }}
                 style={styles.installmentHeader}
@@ -414,47 +387,48 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
             </View>
           )}
 
-          {!isInstallment && (
-            <Pressable
-              onPress={() => setActiveModal('repeat')}
-              style={[styles.row, { borderBottomColor: colors.border }]}
-            >
-              <RotateCw size={24} color={colors.textSecondary} />
-              <Text style={[styles.rowLabel, { color: colors.textPrimary }]}>{repeatLabel}</Text>
-              <ChevronDown size={20} color={colors.textSecondary} />
-            </Pressable>
+          {initialData?.id && initialData?.installmentGroupId ? (
+            <View style={[styles.row, { borderBottomColor: colors.border }]}>
+              <Layers size={24} color={colors.purple} />
+              <Text style={[styles.rowLabel, { color: colors.textPrimary }]}>
+                {t('installment.badge_of')
+                  .replace('{index}', String(initialData.installmentIndex ?? 1))
+                  .replace('{total}', String(initialData.installmentTotal ?? 1))}
+              </Text>
+            </View>
+          ) : (
+            !(canUseInstallments && isInstallment) && (
+              <Pressable
+                onPress={() => setActiveModal('repeat')}
+                style={[styles.row, { borderBottomColor: colors.border }]}
+              >
+                <RotateCw size={24} color={colors.textSecondary} />
+                <Text style={[styles.rowLabel, { color: colors.textPrimary }]}>{repeatLabel}</Text>
+                <ChevronDown size={20} color={colors.textSecondary} />
+              </Pressable>
+            )
           )}
 
-          {formData.isRecurring && (
+          {isRecurring && (
             <View style={[styles.recurrenceRow, { borderBottomColor: colors.border }]}>
               <Pressable onPress={() => setActiveModal('until')} style={styles.recurrenceLeft}>
                 <Text style={[styles.rowLabel, { color: colors.textPrimary }]}>{untilLabel}</Text>
                 <ChevronDown size={20} color={colors.textSecondary} />
               </Pressable>
-              {formData.recurringIndefinite === false && (
+              {recurringIndefinite === false && (
                 <View style={[styles.counter, { borderLeftColor: colors.border }]}>
                   <Pressable
                     hitSlop={8}
-                    onPress={() =>
-                      setFormData((prev) => ({
-                        ...prev,
-                        recurringCount: Math.max(2, (prev.recurringCount || 2) - 1),
-                      }))
-                    }
+                    onPress={() => setRecurringCount((c) => Math.max(2, c - 1))}
                   >
                     <Minus size={20} color={colors.textSecondary} />
                   </Pressable>
                   <Text style={[styles.counterText, { color: colors.textPrimary }]}>
-                    {formData.recurringCount || 2}
+                    {recurringCount || 2}
                   </Text>
                   <Pressable
                     hitSlop={8}
-                    onPress={() =>
-                      setFormData((prev) => ({
-                        ...prev,
-                        recurringCount: (prev.recurringCount || 2) + 1,
-                      }))
-                    }
+                    onPress={() => setRecurringCount((c) => (c || 2) + 1)}
                   >
                     <Plus size={20} color={colors.textPrimary} />
                   </Pressable>
@@ -531,7 +505,7 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
               key={opt.type}
               style={styles.modalOption}
               onPress={() => {
-                setFormData((prev) => ({ ...prev, type: opt.type }));
+                setType(opt.type);
                 setActiveModal(null);
               }}
             >
@@ -539,7 +513,7 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
               <Text style={[styles.modalOptionText, { color: colors.textPrimary, flex: 1 }]}>
                 {t(opt.labelKey)}
               </Text>
-              {formData.type === opt.type && <Check size={20} color={colors.brandText} />}
+              {type === opt.type && <Check size={20} color={colors.brandText} />}
             </Pressable>
           ))}
         </View>
@@ -599,7 +573,9 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
       >
         <View style={styles.modalBody}>
           <ModalHeader title={t('form.date')} onClose={() => setActiveModal(null)} />
-          <CalendarPicker selectedDate={pickerDate} onSelectDate={handleDateSelect} />
+          {activeModal === 'date' && (
+            <CalendarPicker selectedDate={pickerDate} onSelectDate={handleDateSelect} />
+          )}
         </View>
       </ResponsiveModal>
 
@@ -620,8 +596,8 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
           ].map((opt) => {
             const isSelected =
               opt.freq === 'none'
-                ? !formData.isRecurring
-                : formData.isRecurring && formData.recurringFrequency === opt.freq;
+                ? !isRecurring
+                : isRecurring && recurringFrequency === opt.freq;
             return (
               <Pressable
                 key={opt.freq}
@@ -629,13 +605,10 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
                 onPress={() => {
                   LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
                   if (opt.freq === 'none') {
-                    setFormData((prev) => ({ ...prev, isRecurring: false }));
+                    setIsRecurring(false);
                   } else {
-                    setFormData((prev) => ({
-                      ...prev,
-                      isRecurring: true,
-                      recurringFrequency: opt.freq as Transaction['recurringFrequency'],
-                    }));
+                    setIsRecurring(true);
+                    setRecurringFrequency(opt.freq as RecurringFrequency);
                   }
                   setActiveModal(null);
                 }}
@@ -662,31 +635,28 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
             style={styles.modalOption}
             onPress={() => {
               LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-              setFormData((prev) => ({ ...prev, recurringIndefinite: true }));
+              setRecurringIndefinite(true);
               setActiveModal(null);
             }}
           >
             <Text style={[styles.modalOptionText, { color: colors.textPrimary, flex: 1 }]}>
               {t('form.indefinite')}
             </Text>
-            {formData.recurringIndefinite !== false && <Check size={20} color={colors.brandText} />}
+            {recurringIndefinite !== false && <Check size={20} color={colors.brandText} />}
           </Pressable>
           <Pressable
             style={styles.modalOption}
             onPress={() => {
               LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-              setFormData((prev) => ({
-                ...prev,
-                recurringIndefinite: false,
-                recurringCount: Math.max(2, prev.recurringCount || 2),
-              }));
+              setRecurringIndefinite(false);
+              setRecurringCount((c) => Math.max(2, c || 2));
               setActiveModal(null);
             }}
           >
             <Text style={[styles.modalOptionText, { color: colors.textPrimary, flex: 1 }]}>
               {t('form.fixed_count')}
             </Text>
-            {formData.recurringIndefinite === false && <Check size={20} color={colors.brandText} />}
+            {recurringIndefinite === false && <Check size={20} color={colors.brandText} />}
           </Pressable>
         </View>
       </ResponsiveModal>
@@ -704,7 +674,7 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
             <Pressable
               style={styles.modalOption}
               onPress={() => {
-                setFormData((prev) => ({ ...prev, tagId: '' }));
+                setTagId('');
                 setActiveModal(null);
               }}
             >
@@ -712,14 +682,14 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
               <Text style={[styles.modalOptionText, { color: colors.textSecondary, flex: 1 }]}>
                 {t('form.no_tag')}
               </Text>
-              {!formData.tagId && <Check size={20} color={colors.brandText} />}
+              {!tagId && <Check size={20} color={colors.brandText} />}
             </Pressable>
             {tags.map((tag) => (
               <Pressable
                 key={tag.id}
                 style={styles.modalOption}
                 onPress={() => {
-                  setFormData((prev) => ({ ...prev, tagId: tag.id }));
+                  setTagId(tag.id);
                   setActiveModal(null);
                 }}
               >
@@ -727,7 +697,7 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
                 <Text style={[styles.modalOptionText, { color: colors.textPrimary, flex: 1 }]}>
                   {tag.name}
                 </Text>
-                {formData.tagId === tag.id && <Check size={20} color={colors.brandText} />}
+                {tagId === tag.id && <Check size={20} color={colors.brandText} />}
               </Pressable>
             ))}
           </ScrollView>

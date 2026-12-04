@@ -14,7 +14,14 @@ import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { db } from '../db/db';
 import { runCloudSync } from '../services/syncAdapters';
 import type { SyncResult } from '../services/sync';
-import { AuthRateLimiter, normalizeEmail, validateEmail, validatePassword } from '../utils/authValidation';
+import {
+  AUTH_RATE_LIMIT_STORAGE_KEY,
+  SIGNUP_RATE_LIMIT_STORAGE_KEY,
+  getSharedAuthRateLimiter,
+  normalizeEmail,
+  validateEmail,
+  validatePassword,
+} from '../utils/authValidation';
 
 export type SyncState = 'idle' | 'syncing' | 'synced' | 'error';
 
@@ -54,12 +61,13 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [session, setSession] = useState<Session | null>(null);
-  const [loading, setLoading] = useState<boolean>(isSupabaseConfigured);
+  const [loading, setLoading] = useState<boolean>(() => Boolean(supabase));
   const [syncState, setSyncState] = useState<SyncState>('idle');
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
 
-  const rateLimiter = useRef(new AuthRateLimiter());
+  const rateLimiter = useRef(getSharedAuthRateLimiter(AUTH_RATE_LIMIT_STORAGE_KEY));
+  const signupRateLimiter = useRef(getSharedAuthRateLimiter(SIGNUP_RATE_LIMIT_STORAGE_KEY));
   const isSyncingRef = useRef(false);
   const authGenRef = useRef(0);
   const pendingSyncUserRef = useRef<string | null>(null);
@@ -81,9 +89,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setLastSyncedAt(result.syncedAt);
         setSyncState('synced');
         return result;
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (gen !== authGenRef.current) return null;
-        setSyncError(err?.message || 'Sync failed');
+        const message = err instanceof Error && err.message ? err.message : 'Sync failed';
+        setSyncError(message);
         setSyncState('error');
         return null;
       } finally {
@@ -99,8 +108,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   useEffect(() => {
+    void rateLimiter.current.hydrateFromAsyncStorage();
+    void signupRateLimiter.current.hydrateFromAsyncStorage();
+
     if (!supabase) {
-      setLoading(false);
       return;
     }
 
@@ -142,6 +153,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     async (rawEmail: string, password: string): Promise<AuthActionResult> => {
       if (!supabase) return { ok: false, error: 'auth.not_configured' };
 
+      await rateLimiter.current.hydrateFromAsyncStorage();
       const waitSecs = rateLimiter.current.getRemainingLockoutSeconds();
       if (waitSecs > 0) {
         return { ok: false, error: `rate_limit:${waitSecs}` };
@@ -172,6 +184,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     async (rawEmail: string, password: string, fullName?: string): Promise<AuthActionResult> => {
       if (!supabase) return { ok: false, error: 'auth.not_configured' };
 
+      await signupRateLimiter.current.hydrateFromAsyncStorage();
+      const waitSecs = signupRateLimiter.current.getRemainingLockoutSeconds();
+      if (waitSecs > 0) {
+        return { ok: false, error: `rate_limit:${waitSecs}` };
+      }
+
       const email = normalizeEmail(rawEmail);
       if (!validateEmail(email)) {
         return { ok: false, error: 'auth.invalid_email' };
@@ -196,9 +214,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
 
       if (error) {
+        const lockSecs = signupRateLimiter.current.recordFailure();
+        if (lockSecs > 0) {
+          return { ok: false, error: `rate_limit:${lockSecs}` };
+        }
         return { ok: false, error: mapSupabaseAuthError(error.message) };
       }
 
+      signupRateLimiter.current.recordSuccess();
       const needsEmailVerification = !data.session;
       return { ok: true, needsEmailVerification };
     },

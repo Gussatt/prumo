@@ -8,6 +8,7 @@ import {
   type RemoteSyncStore,
   type SyncResult,
   type SyncTableName,
+  type SyncValue,
   type SyncableRecord,
 } from './sync';
 
@@ -15,8 +16,8 @@ function toSnake(str: string): string {
   return str.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
 }
 
-function keysToSnake(row: Record<string, any>): SyncableRecord {
-  const out: Record<string, any> = {};
+function keysToSnake(row: Record<string, SyncValue>): SyncableRecord {
+  const out: Record<string, SyncValue> = {};
   for (const [k, v] of Object.entries(row)) {
     out[toSnake(k)] = v;
   }
@@ -68,11 +69,11 @@ class SQLiteSyncStore implements LocalSyncStore {
   ): Promise<SyncableRecord[]> {
     const localTable = LOCAL_TABLE_MAP[table];
     const rows = sinceIso
-      ? await db.query<Record<string, any>>(
+      ? await db.query<Record<string, SyncValue>>(
           `SELECT * FROM ${localTable} WHERE updated_at > ?`,
           [sinceIso]
         )
-      : await db.query<Record<string, any>>(`SELECT * FROM ${localTable}`);
+      : await db.query<Record<string, SyncValue>>(`SELECT * FROM ${localTable}`);
 
     return rows.map(keysToSnake);
   }
@@ -82,7 +83,7 @@ class SQLiteSyncStore implements LocalSyncStore {
     row: SyncableRecord
   ): Promise<SyncableRecord | undefined> {
     const localTable = LOCAL_TABLE_MAP[table];
-    let rows: Record<string, any>[];
+    let rows: Record<string, SyncValue>[];
     if (table === 'daily_status') {
       rows = await db.query(`SELECT * FROM ${localTable} WHERE date = ?`, [row.date]);
     } else if (table === 'user_config') {
@@ -254,7 +255,13 @@ class SupabaseRemoteStore implements RemoteSyncStore {
         this.partialSchemaSkipped = true;
         return;
       }
-      if (table === 'transactions' && /card_id/i.test(error.message)) {
+      if (
+        table === 'transactions' &&
+        (error.code === 'PGRST204' ||
+          /column .*card_id.* does not exist|Could not find the 'card_id' column/i.test(
+            error.message
+          ))
+      ) {
         this.partialSchemaSkipped = true;
         const withoutCardId = cleanedRows.map(({ card_id: _omit, ...rest }) => rest);
         const retry = await supabase

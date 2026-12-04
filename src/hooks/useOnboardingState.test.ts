@@ -42,6 +42,12 @@ vi.mock('../context/AuthContext', () => ({
 import { translations } from '../context/translations';
 import { db, type BudgetCategory, type Transaction } from '../db/db';
 import {
+  canDisplayOnboardingWizard,
+  decideOnboardingVisibility,
+  emitResetOnboarding,
+  subscribeResetOnboarding,
+} from '../utils/onboardingSchedule';
+import {
   commitOnboardingSetup,
   dismissOnboardingNudge,
   markOnboardingSeen,
@@ -76,6 +82,11 @@ describe('useOnboardingState & translations', () => {
       'onboarding.nudge_tx',
       'onboarding.nudge_daily',
       'onboarding.nudge_cta',
+      'onboarding.a11y_step_dot',
+      'onboarding.a11y_opening_balance_input',
+      'onboarding.a11y_remove_item',
+      'onboarding.a11y_remove_fixed',
+      'onboarding.a11y_remove_category',
     ];
     for (const k of requiredKeys) {
       expect(translations.pt).toHaveProperty(k);
@@ -182,5 +193,72 @@ describe('useOnboardingState & translations', () => {
 
     await markOnboardingSeen();
     expect((await readOnboardingSnapshot()).onboardingSeen).toBe(true);
+  });
+
+  it('re-arms onboarding auto-open immediately after Menu -> Reset account without page reload', async () => {
+    // User previously skipped/dismissed onboarding in this session
+    let dismissedAutoOpenSession = true;
+    await markOnboardingSeen();
+    await dismissOnboardingNudge();
+
+    const beforeResetSnap = await readOnboardingSnapshot();
+    expect(beforeResetSnap.onboardingSeen).toBe(true);
+    expect(beforeResetSnap.nudgeDismissed).toBe(true);
+
+    const beforeVis = decideOnboardingVisibility({
+      isDbHydrated: true,
+      authLoading: false,
+      isSyncing: false,
+      ...beforeResetSnap,
+      isWizardOpen: false,
+    });
+    expect(beforeVis.shouldAutoOpenWizard).toBe(false);
+    expect(
+      canDisplayOnboardingWizard({
+        isDbHydrated: true,
+        manualWizardOpen: false,
+        shouldAutoOpenWizard: beforeVis.shouldAutoOpenWizard,
+        dismissedAutoOpenSession,
+      })
+    ).toBe(false);
+
+    // Subscribe to reset bus (as LedgerScreen does) and run Menu -> Reset account flow
+    const unsub = subscribeResetOnboarding(() => {
+      dismissedAutoOpenSession = false;
+    });
+
+    await db.clearAllLocalData();
+    emitResetOnboarding();
+    unsub();
+
+    expect(dismissedAutoOpenSession).toBe(false);
+
+    const afterResetSnap = await readOnboardingSnapshot();
+    expect(afterResetSnap).toEqual({
+      txCount: 0,
+      budgetCount: 0,
+      onboardingSeen: false,
+      nudgeDismissed: false,
+    });
+
+    const afterVis = decideOnboardingVisibility({
+      isDbHydrated: true,
+      authLoading: false,
+      isSyncing: false,
+      ...afterResetSnap,
+      isWizardOpen: false,
+    });
+    expect(afterVis).toEqual({
+      shouldAutoOpenWizard: true,
+      nudgeKind: 'both',
+    });
+    expect(
+      canDisplayOnboardingWizard({
+        isDbHydrated: true,
+        manualWizardOpen: false,
+        shouldAutoOpenWizard: afterVis.shouldAutoOpenWizard,
+        dismissedAutoOpenSession,
+      })
+    ).toBe(true);
   });
 });

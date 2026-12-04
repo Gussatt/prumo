@@ -7,6 +7,8 @@ import {
   StyleSheet,
   Text,
   View,
+  type PressableStateCallbackType,
+  type ViewStyle,
 } from 'react-native';
 import { addDays, endOfDay, endOfMonth, format, isAfter, startOfDay, startOfMonth } from 'date-fns';
 import { ChevronLeft, ChevronRight, CreditCard as CardIcon, Plus, RotateCw, X } from 'lucide-react-native';
@@ -21,6 +23,12 @@ import { toDateKey } from '../../utils/dateKey';
 import { expandRecurringTransactions } from '../../utils/recurrence';
 
 export type DrawerFilterType = 'all' | TransactionType;
+
+const IS_WEB = Platform.OS === 'web';
+
+type WebTransitionViewStyle = ViewStyle & {
+  transition?: string;
+};
 
 interface BalanceMovementsDrawerProps {
   visible: boolean;
@@ -56,34 +64,69 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
   const { language } = useLanguage();
   const isPt = language === 'pt';
 
+  const [prevVisible, setPrevVisible] = useState(visible);
+  const [prevDateMs, setPrevDateMs] = useState(() => date.getTime());
+  const [prevInitialFilter, setPrevInitialFilter] = useState<DrawerFilterType>(initialFilter);
   const [currentDate, setCurrentDate] = useState<Date>(date);
   const [filter, setFilter] = useState<DrawerFilterType>(initialFilter);
   const [rendered, setRendered] = useState(visible);
-  const [entered, setEntered] = useState(visible);
+  const [entered, setEntered] = useState(() => (IS_WEB ? false : visible));
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const wasVisibleRef = useRef(visible);
 
-  useEffect(() => {
+  const dateMs = date.getTime();
+  if (visible !== prevVisible || dateMs !== prevDateMs || initialFilter !== prevInitialFilter) {
+    setPrevVisible(visible);
+    setPrevDateMs(dateMs);
+    setPrevInitialFilter(initialFilter);
     if (visible) {
       setCurrentDate(date);
       setFilter(initialFilter);
     }
-  }, [visible, date, initialFilter]);
+    if (visible !== prevVisible) {
+      if (visible) {
+        setRendered(true);
+        setEntered(!IS_WEB);
+      } else {
+        setEntered(false);
+        if (!IS_WEB) {
+          setRendered(false);
+        }
+      }
+    }
+  }
 
   useEffect(() => {
     if (timerRef.current) clearTimeout(timerRef.current);
+    let raf1: number | undefined;
+    let raf2: number | undefined;
+
     if (visible) {
-      setRendered(true);
-      if (Platform.OS === 'web' && typeof requestAnimationFrame !== 'undefined') {
-        requestAnimationFrame(() => requestAnimationFrame(() => setEntered(true)));
-      } else {
-        setEntered(true);
+      wasVisibleRef.current = true;
+      if (IS_WEB && typeof requestAnimationFrame !== 'undefined') {
+        raf1 = requestAnimationFrame(() => {
+          raf2 = requestAnimationFrame(() => {
+            setEntered(true);
+          });
+        });
       }
-    } else {
-      setEntered(false);
-      timerRef.current = setTimeout(() => setRendered(false), 200);
+    } else if (wasVisibleRef.current) {
+      wasVisibleRef.current = false;
+      if (IS_WEB) {
+        timerRef.current = setTimeout(() => {
+          setRendered(false);
+        }, 200);
+      }
     }
+
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
+      if (raf1 !== undefined && typeof cancelAnimationFrame !== 'undefined') {
+        cancelAnimationFrame(raf1);
+      }
+      if (raf2 !== undefined && typeof cancelAnimationFrame !== 'undefined') {
+        cancelAnimationFrame(raf2);
+      }
     };
   }, [visible]);
 
@@ -139,11 +182,11 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
       <View
         style={[
           styles.backdrop,
-          Platform.OS === 'web'
+          IS_WEB
             ? ({
                 opacity: entered ? 1 : 0,
                 transition: 'opacity 180ms ease-out',
-              } as any)
+              } as WebTransitionViewStyle)
             : undefined,
         ]}
       >
@@ -156,11 +199,11 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
               backgroundColor: colors.bg,
               borderLeftColor: colors.border,
             },
-            Platform.OS === 'web'
+            IS_WEB
               ? ({
                   transform: [{ translateX: entered ? 0 : 384 }],
                   transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
-                } as any)
+                } as WebTransitionViewStyle)
               : undefined,
           ]}
         >
@@ -276,7 +319,10 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                   <Pressable
                     key={tx.id}
                     onPress={() => onEditMovement(tx.sourceId)}
-                    style={({ pressed, hovered }: any) => [
+                    style={({
+                      pressed,
+                      hovered,
+                    }: PressableStateCallbackType & { hovered?: boolean }) => [
                       styles.txCard,
                       {
                         backgroundColor: hovered || pressed ? colors.surface : colors.cardBg,

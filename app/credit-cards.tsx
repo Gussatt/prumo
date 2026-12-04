@@ -25,7 +25,7 @@ export default function CreditCardsScreen() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const isDesktop = width >= 900;
-  const { colors, isDark } = useAppTheme();
+  const { colors } = useAppTheme();
   const { language } = useLanguage();
   const isPt = language === 'pt';
 

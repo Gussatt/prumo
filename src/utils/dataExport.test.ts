@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { serializeBackup, parseBackup, transactionsToCsv } from './dataExport';
+import { serializeBackup, parseBackup, summarizeBackup, transactionsToCsv } from './dataExport';
 import type { Transaction, Tag, CreditCard } from '../db/db';
 
 describe('dataExport', () => {
@@ -73,6 +73,97 @@ describe('dataExport', () => {
     expect(() => parseBackup('{"version": 99}')).toThrow();
     expect(() => parseBackup('{"version": 1, "transactions": [], "creditCards": "bad"}')).toThrow();
     expect(() => parseBackup('{"version": 1, "transactions": [], "creditCards": [{"id": ""}]}')).toThrow();
+    expect(() =>
+      parseBackup('{"version": 1, "transactions": [{"id": "t1", "amount": "NaN", "type": "expense", "date": "2026-01-01"}]}')
+    ).toThrow();
+    expect(() =>
+      parseBackup('{"version": 1, "transactions": [{"id": "t1", "amount": 10, "type": "bogus", "date": "2026-01-01"}]}')
+    ).toThrow();
+  });
+
+  it('rejects non-numeric/boolean/empty-string/negative amounts, invalid card days, and empty tagKeywords', () => {
+    for (const badAmount of [null, false, true, '', '   ', [], {}, -1]) {
+      expect(() =>
+        parseBackup(
+          JSON.stringify({
+            version: 1,
+            transactions: [{ id: 't1', amount: badAmount, type: 'expense', date: '2026-01-01' }],
+          })
+        )
+      ).toThrow();
+
+      expect(() =>
+        parseBackup(
+          JSON.stringify({
+            version: 1,
+            transactions: [],
+            budgetCategories: [{ id: 'bc-1', name: 'Moradia', monthlyAmount: badAmount }],
+          })
+        )
+      ).toThrow();
+    }
+
+    // Rejects out-of-range or non-integer closingDay / dueDay
+    for (const badDay of [0, 32, -5, 10.5, '', true, 'abc']) {
+      expect(() =>
+        parseBackup(
+          JSON.stringify({
+            version: 1,
+            transactions: [],
+            creditCards: [{ id: 'c1', name: 'Card', closingDay: badDay, dueDay: 10 }],
+          })
+        )
+      ).toThrow();
+      expect(() =>
+        parseBackup(
+          JSON.stringify({
+            version: 1,
+            transactions: [],
+            creditCards: [{ id: 'c1', name: 'Card', closingDay: 10, dueDay: badDay }],
+          })
+        )
+      ).toThrow();
+    }
+
+    // Normalizes omitted closingDay / dueDay to null and filters blank tagKeywords
+    const parsed = parseBackup(
+      JSON.stringify({
+        version: 1,
+        transactions: [],
+        creditCards: [{ id: 'c-ok', name: 'Nubank' }],
+        tagKeywords: [
+          { id: '', tagId: 'tag-1', keyword: 'uber' },
+          { id: 'kw-1', tagId: '   ', keyword: 'uber' },
+          { id: 'kw-2', tagId: 'tag-1', keyword: '   ' },
+          { id: ' kw-valid ', tagId: ' tag-1 ', keyword: ' uber ' },
+        ],
+      })
+    );
+    expect(parsed.creditCards?.[0]).toMatchObject({
+      id: 'c-ok',
+      name: 'Nubank',
+      closingDay: null,
+      dueDay: null,
+    });
+    expect(parsed.tagKeywords).toEqual([{ id: 'kw-valid', tagId: 'tag-1', keyword: 'uber' }]);
+  });
+
+  it('summarizes backup item counts accurately', () => {
+    const raw = serializeBackup({
+      transactions: [sampleTx],
+      budgetCategories: [{ id: 'bc-1', name: 'Mercado', monthlyAmount: 800 }],
+      tags: [sampleTag],
+      tagKeywords: [{ id: 'kw-1', tagId: 'tag-1', keyword: 'cafe' }],
+      dailyStatus: [{ date: '2026-06-15', isChecked: true }],
+      config: [{ key: 'daily_divisor', value: '30' }],
+      creditCards: [sampleCard],
+    });
+    const summary = summarizeBackup(parseBackup(raw));
+    expect(summary.transactions).toBe(1);
+    expect(summary.budgetCategories).toBe(1);
+    expect(summary.tags).toBe(1);
+    expect(summary.creditCards).toBe(1);
+    expect(summary.dailyStatus).toBe(1);
   });
 
   it('escapes commas and quotes and includes card/installment columns in CSV export', () => {

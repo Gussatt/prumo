@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
+  ActivityIndicator,
   View,
   Text,
   StyleSheet,
@@ -22,7 +23,7 @@ import {
 } from 'lucide-react-native';
 import { format } from 'date-fns';
 import * as Crypto from 'expo-crypto';
-import { db, nowIso, useSQL, type CreditCard, type Tag, type Transaction } from '../../db/db';
+import { db, nowIso, useSQL, type CreditCard, type Tag } from '../../db/db';
 import { useAppTheme, type AppColors } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
 import { ResponsiveModal } from '../ui/ResponsiveModal';
@@ -31,15 +32,15 @@ import { AppIcon, type AppIconName } from '../AppIcon';
 import { TagTrapezoid } from '../Ledger/TagTrapezoid';
 import { CalendarPicker } from './CalendarPicker';
 import { formatAmountDigits, formatCurrency } from '../../utils/format';
-import { parseDateKey, toLocalNoonDate } from '../../utils/dateKey';
-import {
-  calculateInstallmentPreview,
-  type InstallmentAmountMode,
-} from '../../utils/installments';
+import { toLocalNoonDate } from '../../utils/dateKey';
 import { useTransaction } from '../../hooks/useTransaction';
+import {
+  useTransactionFormState,
+  type RepeatKind,
+  type TransactionType,
+} from './useTransactionFormState';
 
-type MovementType = Transaction['type'];
-type RepeatKind = 'none' | 'installment' | 'monthly' | 'weekly' | 'daily' | 'yearly';
+type MovementType = TransactionType;
 
 interface MovementModalProps {
   visible: boolean;
@@ -134,26 +135,52 @@ export const MovementModal: React.FC<MovementModalProps> = ({
     'SELECT * FROM credit_cards WHERE deleted_at IS NULL ORDER BY name ASC',
   );
 
-  const { initialData, saveTransaction, deleteTransaction } = useTransaction(
+  const { initialData, loading, saveTransaction, deleteTransaction } = useTransaction(
     editId,
     initialType,
     initialDateKey ?? null,
   );
+  const isEditLoading = Boolean(editId && loading);
 
-  const [amount, setAmount] = useState(0);
-  const [type, setType] = useState<MovementType>(initialType);
-  const [description, setDescription] = useState('');
-  const [pickerDate, setPickerDate] = useState<Date>(() =>
-    initialDateKey ? parseDateKey(initialDateKey) : toLocalNoonDate(new Date()),
-  );
-  const [tagId, setTagId] = useState('');
-  const [cardId, setCardId] = useState('');
-
-  const [repeatKind, setRepeatKind] = useState<RepeatKind>('none');
-  const [repeatIndefinite, setRepeatIndefinite] = useState(true);
-  const [repeatCount, setRepeatCount] = useState(2);
-  const [installmentCount, setInstallmentCount] = useState(2);
-  const [installmentMode, setInstallmentMode] = useState<InstallmentAmountMode>('total');
+  const {
+    amount,
+    handleAmountChange,
+    type,
+    setType,
+    description,
+    setDescription,
+    pickerDate,
+    setPickerDate,
+    tagId,
+    setTagId,
+    selectedTag,
+    cardId,
+    setCardId,
+    selectedCard,
+    repeatKind,
+    setRepeatKind,
+    recurringIndefinite: repeatIndefinite,
+    setRecurringIndefinite: setRepeatIndefinite,
+    recurringCount: repeatCount,
+    setRecurringCount: setRepeatCount,
+    installmentCount,
+    setInstallmentCount,
+    installmentMode,
+    setInstallmentMode,
+    installmentPreview,
+    submitForm,
+  } = useTransactionFormState({
+    active: visible,
+    editId,
+    initialData,
+    defaultType: initialType,
+    defaultDateKey: initialDateKey,
+    installmentEligibility: 'all_types',
+    trimDescription: true,
+    tags,
+    cards,
+    t,
+  });
 
   const [openSection, setOpenSection] = useState<
     null | 'type' | 'card' | 'date' | 'repeat' | 'tags'
@@ -161,70 +188,24 @@ export const MovementModal: React.FC<MovementModalProps> = ({
   const [tagSearch, setTagSearch] = useState('');
   const [newCardName, setNewCardName] = useState('');
 
-  useEffect(() => {
-    if (!visible) return;
-    setOpenSection(null);
-    setTagSearch('');
-    setNewCardName('');
-
-    if (editId && initialData) {
-      setAmount(Number(initialData.amount) || 0);
-      setType((initialData.type as MovementType) || 'expense');
-      setDescription(initialData.description || '');
-      const d = initialData.date ? toLocalNoonDate(initialData.date) : toLocalNoonDate(new Date());
-      setPickerDate(d);
-      setTagId(initialData.tagId || '');
-      setCardId(initialData.cardId || '');
-      if (initialData.isRecurring) {
-        const freq = initialData.recurringFrequency;
-        setRepeatKind(
-          freq === 'yearly'
-            ? 'yearly'
-            : freq === 'weekly'
-              ? 'weekly'
-              : freq === 'daily'
-                ? 'daily'
-                : 'monthly',
-        );
-        setRepeatIndefinite(initialData.recurringIndefinite !== false);
-        setRepeatCount(initialData.recurringCount || 2);
-      } else {
-        setRepeatKind('none');
-      }
-    } else if (!editId) {
-      setAmount(0);
-      setType(initialType);
-      setDescription('');
-      const d = initialDateKey ? parseDateKey(initialDateKey) : toLocalNoonDate(new Date());
-      setPickerDate(d);
-      setTagId('');
-      setCardId('');
-      setRepeatKind('none');
-      setRepeatIndefinite(true);
-      setRepeatCount(2);
-      setInstallmentCount(2);
-      setInstallmentMode('total');
+  const modalSessionKey = visible
+    ? `open:${editId ?? 'new'}:${initialType}:${initialDateKey ?? ''}`
+    : 'closed';
+  const [prevModalSessionKey, setPrevModalSessionKey] = useState(modalSessionKey);
+  if (modalSessionKey !== prevModalSessionKey) {
+    setPrevModalSessionKey(modalSessionKey);
+    if (visible) {
+      setOpenSection(null);
+      setTagSearch('');
+      setNewCardName('');
     }
-  }, [visible, editId, initialData, initialType, initialDateKey]);
-
-  const installmentPreview = useMemo(
-    () => calculateInstallmentPreview(amount, installmentCount, installmentMode),
-    [amount, installmentCount, installmentMode],
-  );
-
-  const selectedTag = useMemo(() => tags.find((tg) => tg.id === tagId), [tags, tagId]);
-  const selectedCard = useMemo(() => cards.find((c) => c.id === cardId), [cards, cardId]);
+  }
 
   const filteredTags = useMemo(() => {
     const q = tagSearch.trim().toLowerCase();
     if (!q) return tags;
     return tags.filter((tg) => tg.name.toLowerCase().includes(q));
   }, [tags, tagSearch]);
-
-  const handleAmountChange = (raw: string) => {
-    const digits = raw.replace(/\D/g, '');
-    setAmount(parseInt(digits || '0', 10) / 100);
-  };
 
   const handleQuickAddCard = async () => {
     const clean = newCardName.trim();
@@ -244,43 +225,20 @@ export const MovementModal: React.FC<MovementModalProps> = ({
     }
   };
 
-  const handleSubmit = async () => {
-    if (!amount || amount <= 0) {
-      appAlert(t('common.error'), t('tx.amount_required'));
-      return;
-    }
-
-    const isInstallment = !editId && repeatKind === 'installment';
-    const isRecurring =
-      repeatKind === 'monthly' ||
-      repeatKind === 'weekly' ||
-      repeatKind === 'daily' ||
-      repeatKind === 'yearly';
-
-    try {
-      await saveTransaction(
-        {
-          amount,
-          type,
-          description: description.trim(),
-          date: pickerDate.toISOString(),
-          tagId: tagId || '',
-          cardId: type === 'credit' ? cardId || null : null,
-          isRecurring,
-          recurringFrequency: isRecurring ? repeatKind : undefined,
-          recurringIndefinite: isRecurring ? repeatIndefinite : true,
-          recurringCount: isRecurring && !repeatIndefinite ? repeatCount : undefined,
-        },
-        isInstallment ? { count: installmentCount, mode: installmentMode } : undefined,
-      );
-      onClose();
-    } catch (err) {
-      appAlert(t('common.error'), err instanceof Error ? err.message : String(err));
-    }
+  const handleSubmit = () => {
+    if (isEditLoading) return;
+    submitForm(async (payload, installments, editScope) => {
+      try {
+        await saveTransaction(payload, installments, editScope);
+        onClose();
+      } catch (err) {
+        appAlert(t('common.error'), err instanceof Error ? err.message : String(err));
+      }
+    });
   };
 
   const handleDelete = () => {
-    if (!editId) return;
+    if (!editId || isEditLoading) return;
     if (initialData?.installmentGroupId) {
       appAlert(t('common.confirm'), t('installment.delete_prompt'), [
         { text: t('common.cancel'), style: 'cancel' },
@@ -359,7 +317,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
           {editId ? (isPt ? 'Editar' : 'Edit') : isPt ? 'Adicionar' : 'Add'}
         </Text>
         <View style={styles.headerRight}>
-          {editId && (
+          {editId && !isEditLoading && (
             <Pressable onPress={handleDelete} hitSlop={8} style={styles.iconBtn}>
               <Trash2 size={18} color={colors.red} />
             </Pressable>
@@ -370,6 +328,11 @@ export const MovementModal: React.FC<MovementModalProps> = ({
         </View>
       </View>
 
+      {isEditLoading ? (
+        <View style={styles.loadingWrap}>
+          <ActivityIndicator size="large" color={colors.textPrimary} />
+        </View>
+      ) : (
       <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
         {/* Amount Input */}
         <View style={[styles.amountBox, { borderBottomColor: colors.border }]}>
@@ -550,20 +513,38 @@ export const MovementModal: React.FC<MovementModalProps> = ({
         )}
 
         {/* Repeat / Installment Selector */}
-        <Pressable
-          onPress={() => toggleSection('repeat')}
-          style={[styles.fieldRow, { borderColor: colors.border, backgroundColor: colors.surface }]}
-        >
-          <View style={styles.fieldLeft}>
-            {repeatKind === 'installment' ? (
+        {editId && initialData?.installmentGroupId ? (
+          <View
+            style={[
+              styles.fieldRow,
+              { borderColor: colors.border, backgroundColor: colors.surface, opacity: 0.9 },
+            ]}
+          >
+            <View style={styles.fieldLeft}>
               <Layers size={16} color={colors.brand} />
-            ) : (
-              <RotateCw size={16} color={colors.textSecondary} />
-            )}
-            <Text style={[styles.fieldText, { color: colors.textPrimary }]}>{repeatLabel}</Text>
+              <Text style={[styles.fieldText, { color: colors.textPrimary }]}>
+                {t('installment.badge_of')
+                  .replace('{index}', String(initialData.installmentIndex ?? 1))
+                  .replace('{total}', String(initialData.installmentTotal ?? 1))}
+              </Text>
+            </View>
           </View>
-          <ChevronDown size={16} color={colors.textSecondary} />
-        </Pressable>
+        ) : (
+          <Pressable
+            onPress={() => toggleSection('repeat')}
+            style={[styles.fieldRow, { borderColor: colors.border, backgroundColor: colors.surface }]}
+          >
+            <View style={styles.fieldLeft}>
+              {repeatKind === 'installment' ? (
+                <Layers size={16} color={colors.brand} />
+              ) : (
+                <RotateCw size={16} color={colors.textSecondary} />
+              )}
+              <Text style={[styles.fieldText, { color: colors.textPrimary }]}>{repeatLabel}</Text>
+            </View>
+            <ChevronDown size={16} color={colors.textSecondary} />
+          </Pressable>
+        )}
 
         {openSection === 'repeat' && (
           <View style={[styles.dropdownCard, { borderColor: colors.border, backgroundColor: colors.cardBg }]}>
@@ -821,6 +802,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
           </Text>
         </Pressable>
       </ScrollView>
+      )}
     </ResponsiveModal>
   );
 };
@@ -837,6 +819,11 @@ const styles = StyleSheet.create({
   headerTitle: { fontSize: 16, fontWeight: '700' },
   headerRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   iconBtn: { padding: 4 },
+  loadingWrap: {
+    paddingVertical: 64,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   body: { padding: 20, gap: 10 },
   amountBox: {
     flexDirection: 'row',

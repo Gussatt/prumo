@@ -5,9 +5,11 @@ import type { ColorSchemeId } from '../context/ThemeContext';
 import {
   buildOnboardingDraftPreview,
   canDisplayOnboardingWizard,
+  consumePendingOnboardingReset,
   consumePendingOnboardingStep,
   decideOnboardingVisibility,
   emitOpenOnboarding,
+  emitResetOnboarding,
   finalizeDayDraftText,
   getNudgeTargetStep,
   getOnboardingSemanticColors,
@@ -16,7 +18,9 @@ import {
   parseDayOfMonthInput,
   resolveNextOccurrenceDate,
   sanitizeDayDraftText,
+  shouldLatchOnboardingAutoOpen,
   subscribeOpenOnboarding,
+  subscribeResetOnboarding,
 } from './onboardingSchedule';
 
 describe('onboardingSchedule', () => {
@@ -268,5 +272,94 @@ describe('onboardingSchedule', () => {
         dismissedAutoOpenSession: false,
       })
     ).toBe(true);
+  });
+
+  it('latches auto-opened wizard session across mid-wizard syncs and Step 1/2 writes until dismissed or completed', () => {
+    // 1) Initial fresh hydrated state latches auto-open
+    let latched = shouldLatchOnboardingAutoOpen({
+      isDbHydrated: true,
+      shouldAutoOpenWizard: true,
+      dismissedAutoOpenSession: false,
+      latchedAutoOpenSession: false,
+    });
+    expect(latched).toBe(true);
+    expect(
+      canDisplayOnboardingWizard({
+        isDbHydrated: true,
+        manualWizardOpen: false,
+        shouldAutoOpenWizard: true,
+        dismissedAutoOpenSession: false,
+        latchedAutoOpenSession: latched,
+      })
+    ).toBe(true);
+
+    // 2) Mid-wizard background cloud sync temporarily un-settles hydration & sets shouldAutoOpenWizard=false
+    latched = shouldLatchOnboardingAutoOpen({
+      isDbHydrated: false,
+      shouldAutoOpenWizard: false,
+      dismissedAutoOpenSession: false,
+      latchedAutoOpenSession: latched,
+    });
+    expect(latched).toBe(true);
+    expect(
+      canDisplayOnboardingWizard({
+        isDbHydrated: false,
+        manualWizardOpen: false,
+        shouldAutoOpenWizard: false,
+        dismissedAutoOpenSession: false,
+        latchedAutoOpenSession: latched,
+      })
+    ).toBe(true);
+
+    // 3) Mid-wizard Step 1/2 transaction write causes txCount > 0 (shouldAutoOpenWizard=false while hydrated)
+    latched = shouldLatchOnboardingAutoOpen({
+      isDbHydrated: true,
+      shouldAutoOpenWizard: false,
+      dismissedAutoOpenSession: false,
+      latchedAutoOpenSession: latched,
+    });
+    expect(latched).toBe(true);
+    expect(
+      canDisplayOnboardingWizard({
+        isDbHydrated: true,
+        manualWizardOpen: false,
+        shouldAutoOpenWizard: false,
+        dismissedAutoOpenSession: false,
+        latchedAutoOpenSession: latched,
+      })
+    ).toBe(true);
+
+    // 4) User explicitly skips/closes or finishes Step 3 -> unlatches and closes immediately
+    latched = shouldLatchOnboardingAutoOpen({
+      isDbHydrated: true,
+      shouldAutoOpenWizard: false,
+      dismissedAutoOpenSession: true,
+      latchedAutoOpenSession: latched,
+    });
+    expect(latched).toBe(false);
+    expect(
+      canDisplayOnboardingWizard({
+        isDbHydrated: true,
+        manualWizardOpen: false,
+        shouldAutoOpenWizard: false,
+        dismissedAutoOpenSession: true,
+        latchedAutoOpenSession: latched,
+      })
+    ).toBe(false);
+  });
+
+  it('delivers or queues reset-onboarding events so Menu -> Reset account re-arms auto-open in the same session', () => {
+    emitResetOnboarding();
+    expect(consumePendingOnboardingReset()).toBe(true);
+    expect(consumePendingOnboardingReset()).toBe(false);
+
+    let resetCount = 0;
+    const unsub = subscribeResetOnboarding(() => {
+      resetCount += 1;
+    });
+    emitResetOnboarding();
+    expect(resetCount).toBe(1);
+    expect(consumePendingOnboardingReset()).toBe(false);
+    unsub();
   });
 });

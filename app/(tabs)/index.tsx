@@ -37,8 +37,11 @@ import {
 } from '../../src/utils/jumpTodayBus';
 import {
   canDisplayOnboardingWizard,
+  consumePendingOnboardingReset,
   consumePendingOnboardingStep,
+  shouldLatchOnboardingAutoOpen,
   subscribeOpenOnboarding,
+  subscribeResetOnboarding,
   type OnboardingStep,
 } from '../../src/utils/onboardingSchedule';
 import { useOnboardingState } from '../../src/hooks/useOnboardingState';
@@ -72,29 +75,66 @@ export default function LedgerScreen() {
   const isDesktop = width >= 900;
   const { checkedDates, toggleDate } = useDailyStatus();
 
+  const [initialJumpPending] = useState<boolean>(
+    () => consumePendingJumpToToday() || Boolean(jumpToday)
+  );
+  const [prevJumpTodayParam, setPrevJumpTodayParam] = useState(jumpToday);
   const [currentDate, setCurrentDate] = useState(() => startOfMonth(new Date()));
   const [filter, setFilter] = useState<FilterType>('all');
   const [isFilterOpen, setIsFilterOpen] = useState(false);
-  const [shouldScrollToToday, setShouldScrollToToday] = useState(false);
-  const [jumpTodayTick, setJumpTodayTick] = useState(0);
-  const [initialPendingStep] = useState<OnboardingStep | null>(() =>
-    consumePendingOnboardingStep()
+  const [shouldScrollToToday, setShouldScrollToToday] = useState<boolean>(
+    () => !isDesktop && initialJumpPending
   );
+  const [jumpTodayTick, setJumpTodayTick] = useState<number>(() =>
+    isDesktop && initialJumpPending ? 1 : 0
+  );
+  const [initialPendingStep] = useState<OnboardingStep | null>(() => {
+    consumePendingOnboardingReset();
+    return consumePendingOnboardingStep();
+  });
   const [manualWizardOpen, setManualWizardOpen] = useState<boolean>(initialPendingStep !== null);
   const [wizardInitialStep, setWizardInitialStep] = useState<OnboardingStep>(
     initialPendingStep ?? 1
   );
   const [wizardSessionKey, setWizardSessionKey] = useState(0);
   const [dismissedAutoOpenSession, setDismissedAutoOpenSession] = useState(false);
+  const [latchedAutoOpenSession, setLatchedAutoOpenSession] = useState(false);
   const listRef = useRef<FlatList<DailyEntry>>(null);
 
+  if (jumpToday !== prevJumpTodayParam) {
+    setPrevJumpTodayParam(jumpToday);
+    if (jumpToday) {
+      const todayMonth = startOfMonth(new Date());
+      if (!isSameYearMonth(currentDate, todayMonth)) {
+        setCurrentDate(todayMonth);
+      }
+      if (isDesktop) {
+        setJumpTodayTick((n) => n + 1);
+      } else {
+        setShouldScrollToToday(true);
+      }
+    }
+  }
+
   const { isDbHydrated, txCount, shouldAutoOpenWizard, nudgeKind, markSeen, dismissNudge } =
-    useOnboardingState(manualWizardOpen);
+    useOnboardingState(manualWizardOpen || latchedAutoOpenSession);
+
+  const nextLatchedAutoOpen = shouldLatchOnboardingAutoOpen({
+    isDbHydrated,
+    shouldAutoOpenWizard,
+    dismissedAutoOpenSession,
+    latchedAutoOpenSession,
+  });
+  if (nextLatchedAutoOpen !== latchedAutoOpenSession) {
+    setLatchedAutoOpenSession(nextLatchedAutoOpen);
+  }
+
   const effectiveWizardOpen = canDisplayOnboardingWizard({
     isDbHydrated,
     manualWizardOpen,
     shouldAutoOpenWizard,
     dismissedAutoOpenSession,
+    latchedAutoOpenSession: nextLatchedAutoOpen,
   });
 
   useEffect(() => {
@@ -102,6 +142,16 @@ export default function LedgerScreen() {
       setWizardInitialStep(step);
       setWizardSessionKey((k) => k + 1);
       setManualWizardOpen(true);
+    });
+  }, []);
+
+  useEffect(() => {
+    return subscribeResetOnboarding(() => {
+      setDismissedAutoOpenSession(false);
+      setLatchedAutoOpenSession(false);
+      setManualWizardOpen(false);
+      setWizardInitialStep(1);
+      setWizardSessionKey((k) => k + 1);
     });
   }, []);
 
@@ -116,17 +166,8 @@ export default function LedgerScreen() {
   }, [isDesktop]);
 
   useEffect(() => {
-    if (consumePendingJumpToToday()) {
-      jumpToToday();
-    }
     return subscribeJumpToToday(jumpToToday);
   }, [jumpToToday]);
-
-  useEffect(() => {
-    if (jumpToday) {
-      jumpToToday();
-    }
-  }, [jumpToday, jumpToToday]);
 
   const monthStart = useMemo(() => startOfMonth(currentDate), [currentDate]);
   const monthEnd = useMemo(() => endOfMonth(currentDate), [currentDate]);
@@ -240,18 +281,20 @@ export default function LedgerScreen() {
   useEffect(() => {
     if (!shouldScrollToToday) return;
     const todayIndex = dailyData.findIndex((d) => isToday(d.date));
-    if (todayIndex >= 0) {
-      const timer = setTimeout(() => {
-        listRef.current?.scrollToIndex({
-          index: todayIndex,
-          animated: true,
-          viewPosition: 0.25,
-        });
+    const timer = setTimeout(
+      () => {
+        if (todayIndex >= 0) {
+          listRef.current?.scrollToIndex({
+            index: todayIndex,
+            animated: true,
+            viewPosition: 0.25,
+          });
+        }
         setShouldScrollToToday(false);
-      }, 120);
-      return () => clearTimeout(timer);
-    }
-    setShouldScrollToToday(false);
+      },
+      todayIndex >= 0 ? 120 : 0
+    );
+    return () => clearTimeout(timer);
   }, [shouldScrollToToday, dailyData]);
 
   const filterLabel = useMemo(() => {
@@ -292,12 +335,14 @@ export default function LedgerScreen() {
   }, []);
 
   const handleCloseWizard = useCallback(() => {
+    setLatchedAutoOpenSession(false);
     setDismissedAutoOpenSession(true);
     setManualWizardOpen(false);
     void markSeen();
   }, [markSeen]);
 
   const handleOnboardingCompleted = useCallback(() => {
+    setLatchedAutoOpenSession(false);
     setDismissedAutoOpenSession(true);
     setManualWizardOpen(false);
     jumpToToday();
@@ -316,20 +361,21 @@ export default function LedgerScreen() {
       />
     ) : null;
 
-  const onboardingModal = isDbHydrated ? (
-    <OnboardingModal
-      key={wizardSessionKey}
-      visible={effectiveWizardOpen}
-      initialStep={manualWizardOpen ? wizardInitialStep : 1}
-      hasExistingTransactions={txCount > 0 || filteredAllTransactions.length > 0}
-      existingTransactions={filteredAllTransactions}
-      existingCategories={categories}
-      creditCards={creditCards}
-      defaultDivisor={dailyDivisor}
-      onClose={handleCloseWizard}
-      onCompleted={handleOnboardingCompleted}
-    />
-  ) : null;
+  const onboardingModal =
+    isDbHydrated || effectiveWizardOpen ? (
+      <OnboardingModal
+        key={wizardSessionKey}
+        visible={effectiveWizardOpen}
+        initialStep={manualWizardOpen ? wizardInitialStep : 1}
+        hasExistingTransactions={txCount > 0 || filteredAllTransactions.length > 0}
+        existingTransactions={filteredAllTransactions}
+        existingCategories={categories}
+        creditCards={creditCards}
+        defaultDivisor={dailyDivisor}
+        onClose={handleCloseWizard}
+        onCompleted={handleOnboardingCompleted}
+      />
+    ) : null;
 
   if (isDesktop) {
     return (
@@ -361,12 +407,22 @@ export default function LedgerScreen() {
           { backgroundColor: colors.bg, borderBottomColor: colors.border },
         ]}
       >
-        <Pressable onPress={jumpToToday} style={styles.todayContainer} accessibilityLabel="Today">
+        <Pressable
+          onPress={jumpToToday}
+          style={styles.todayContainer}
+          accessibilityRole="button"
+          accessibilityLabel={t('desktop.go_today')}
+        >
           <TodayCalendarIcon />
         </Pressable>
 
         <View style={styles.monthSelector}>
-          <Pressable onPress={() => changeMonth(-1)} hitSlop={10}>
+          <Pressable
+            onPress={() => changeMonth(-1)}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel={t('calendar.prev_month')}
+          >
             <ChevronLeft size={24} color={colors.textPrimary} />
           </Pressable>
           <View style={{ overflow: 'hidden' }}>
@@ -382,12 +438,23 @@ export default function LedgerScreen() {
               </Text>
             </FadeSlideIn>
           </View>
-          <Pressable onPress={() => changeMonth(1)} hitSlop={10}>
+          <Pressable
+            onPress={() => changeMonth(1)}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel={t('calendar.next_month')}
+          >
             <ChevronRight size={24} color={colors.textPrimary} />
           </Pressable>
         </View>
 
-        <Pressable onPress={() => router.push('/horizonte')} style={{ padding: 4 }} hitSlop={8}>
+        <Pressable
+          onPress={() => router.push('/horizonte')}
+          style={{ padding: 4 }}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={t('horizonte.title')}
+        >
           <HorizonteGridButton balances={futureBalances} />
         </Pressable>
       </View>

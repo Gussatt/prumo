@@ -1,5 +1,6 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
+  Platform,
   View,
   Text,
   StyleSheet,
@@ -7,6 +8,7 @@ import {
   TextInput,
   ScrollView,
   useWindowDimensions,
+  type PressableStateCallbackType,
 } from 'react-native';
 import { useSQL, useConfigValue, db, nowIso } from '../../src/db/db';
 import type { BudgetCategory, CreditCard, Tag, Transaction } from '../../src/db/db';
@@ -38,7 +40,7 @@ import { computeFutureBalances } from '../../src/utils/ledgerEngine';
 import { useFilteredTransactions } from '../../src/hooks/useFilteredTransactions';
 import { toDateKey } from '../../src/utils/dateKey';
 import { FadeSlideIn } from '../../src/components/ui/Motion';
-import { getDirectionOffset } from '../../src/utils/motionConfig';
+import { getDirectionOffset, MOTION } from '../../src/utils/motionConfig';
 
 const DESKTOP_BREAKPOINT = 900;
 
@@ -56,6 +58,13 @@ export default function TagsScreen() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedTag, setSelectedTag] = useState<Tag | undefined>();
   const [menuTag, setMenuTag] = useState<Tag | null>(null);
+  const modalHandoffTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => {
+    return () => {
+      if (modalHandoffTimerRef.current) clearTimeout(modalHandoffTimerRef.current);
+    };
+  }, []);
 
   const tags = useSQL<Tag>('SELECT * FROM tags WHERE deleted_at IS NULL ORDER BY name ASC');
   const transactions = useSQL<Transaction>(
@@ -151,7 +160,12 @@ export default function TagsScreen() {
           </Text>
 
           <View style={styles.monthSelector}>
-            <Pressable onPress={() => changeMonth(-1)} hitSlop={10}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('calendar.prev_month')}
+              onPress={() => changeMonth(-1)}
+              hitSlop={10}
+            >
               <ChevronLeft size={18} color={colors.textPrimary} />
             </Pressable>
             <View
@@ -172,7 +186,12 @@ export default function TagsScreen() {
                 </Text>
               </FadeSlideIn>
             </View>
-            <Pressable onPress={() => changeMonth(1)} hitSlop={10}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('calendar.next_month')}
+              onPress={() => changeMonth(1)}
+              hitSlop={10}
+            >
               <ChevronRight size={18} color={colors.textPrimary} />
             </Pressable>
           </View>
@@ -186,12 +205,22 @@ export default function TagsScreen() {
             { backgroundColor: colors.bg, borderBottomColor: colors.border },
           ]}
         >
-          <Pressable onPress={() => setCurrentDate(new Date())} style={styles.todayContainer}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('desktop.go_today')}
+            onPress={() => setCurrentDate(new Date())}
+            style={styles.todayContainer}
+          >
             <TodayCalendarIcon />
           </Pressable>
 
           <View style={styles.monthSelector}>
-            <Pressable onPress={() => changeMonth(-1)} hitSlop={10}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('calendar.prev_month')}
+              onPress={() => changeMonth(-1)}
+              hitSlop={10}
+            >
               <ChevronLeft size={24} color={colors.textPrimary} />
             </Pressable>
             <View style={{ overflow: 'hidden' }}>
@@ -207,12 +236,23 @@ export default function TagsScreen() {
                 </Text>
               </FadeSlideIn>
             </View>
-            <Pressable onPress={() => changeMonth(1)} hitSlop={10}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('calendar.next_month')}
+              onPress={() => changeMonth(1)}
+              hitSlop={10}
+            >
               <ChevronRight size={24} color={colors.textPrimary} />
             </Pressable>
           </View>
 
-          <Pressable onPress={() => router.push('/horizonte')} style={{ padding: 4 }} hitSlop={8}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('horizonte.title')}
+            onPress={() => router.push('/horizonte')}
+            style={{ padding: 4 }}
+            hitSlop={8}
+          >
             <HorizonteGridButton balances={futureBalances} />
           </Pressable>
         </View>
@@ -335,7 +375,10 @@ export default function TagsScreen() {
                           `/transactions?tagId=${tag.id}&date=${toDateKey(start)}&month=1`,
                         )
                       }
-                      style={({ pressed, hovered }: any) => [
+                      style={({
+                        pressed,
+                        hovered,
+                      }: PressableStateCallbackType & { hovered?: boolean }) => [
                         styles.tagMainPress,
                         {
                           opacity: pressed ? 0.75 : 1,
@@ -363,7 +406,10 @@ export default function TagsScreen() {
                     </Pressable>
 
                     <Pressable
-                      accessibilityLabel={`Opções da tag ${tag.name}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        isPt ? `Opções da tag ${tag.name}` : `Options for tag ${tag.name}`
+                      }
                       onPress={() => setMenuTag(tag)}
                       style={styles.dotsBtn}
                       hitSlop={8}
@@ -395,7 +441,14 @@ export default function TagsScreen() {
                 const target = menuTag;
                 setMenuTag(null);
                 setSelectedTag(target);
-                setIsModalOpen(true);
+                if (Platform.OS === 'ios') {
+                  if (modalHandoffTimerRef.current) clearTimeout(modalHandoffTimerRef.current);
+                  modalHandoffTimerRef.current = setTimeout(() => {
+                    setIsModalOpen(true);
+                  }, MOTION.modalExit + 80);
+                } else {
+                  setIsModalOpen(true);
+                }
               }}
               style={styles.menuOption}
             >
@@ -408,7 +461,14 @@ export default function TagsScreen() {
               onPress={() => {
                 const targetId = menuTag.id;
                 setMenuTag(null);
-                handleDeleteTag(targetId);
+                if (Platform.OS === 'ios') {
+                  if (modalHandoffTimerRef.current) clearTimeout(modalHandoffTimerRef.current);
+                  modalHandoffTimerRef.current = setTimeout(() => {
+                    handleDeleteTag(targetId);
+                  }, MOTION.modalExit + 80);
+                } else {
+                  handleDeleteTag(targetId);
+                }
               }}
               style={styles.menuOption}
             >

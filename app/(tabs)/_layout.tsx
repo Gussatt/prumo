@@ -135,6 +135,13 @@ export default function TabLayout() {
   const [isPaletteOpen, setIsPaletteOpen] = useState(false);
   const [movementTypeToAdd, setMovementTypeToAdd] = useState<Transaction['type'] | null>(null);
   const [hasOpenedMovement, setHasOpenedMovement] = useState(false);
+  const modalHandoffTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => {
+    return () => {
+      if (modalHandoffTimerRef.current) clearTimeout(modalHandoffTimerRef.current);
+    };
+  }, []);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     if (Platform.OS === 'web' && typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
       try {
@@ -241,7 +248,7 @@ export default function TabLayout() {
     <>
           {/* Prumo Brand Mark & Wordmark */}
           <Pressable
-            accessibilityLabel="Ir para Saldos"
+            accessibilityLabel={language === 'pt' ? 'Ir para Saldos' : 'Go to Balances'}
             onPress={() => {
               if (pathname !== '/' && pathname !== '/index') {
                 router.navigate('/');
@@ -379,7 +386,15 @@ export default function TabLayout() {
             </Pressable>
 
             <Pressable
-              accessibilityLabel={sidebarCollapsed ? 'Abrir menu lateral' : 'Fechar menu lateral'}
+              accessibilityLabel={
+                sidebarCollapsed
+                  ? language === 'pt'
+                    ? 'Abrir menu lateral'
+                    : 'Expand sidebar'
+                  : language === 'pt'
+                    ? 'Fechar menu lateral'
+                    : 'Collapse sidebar'
+              }
               onPress={() => setSidebarCollapsed((prev) => !prev)}
               style={({ hovered }: WebPressableState) => [
                 styles.collapseBtn,
@@ -509,8 +524,16 @@ export default function TabLayout() {
         onSelectType={
           isDesktop
             ? (selectedType) => {
-                setHasOpenedMovement(true);
-                setMovementTypeToAdd(selectedType);
+                const openMovement = () => {
+                  setHasOpenedMovement(true);
+                  setMovementTypeToAdd(selectedType);
+                };
+                if (Platform.OS === 'ios') {
+                  if (modalHandoffTimerRef.current) clearTimeout(modalHandoffTimerRef.current);
+                  modalHandoffTimerRef.current = setTimeout(openMovement, MOTION.modalExit + 80);
+                } else {
+                  openMovement();
+                }
               }
             : undefined
         }

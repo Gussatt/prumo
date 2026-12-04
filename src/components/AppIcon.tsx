@@ -56,9 +56,10 @@ export interface AppIconProps {
 }
 
 type ThemeColors = ReturnType<typeof useAppTheme>['colors'];
+type GlyphIconProps = { size?: number; color?: string; strokeWidth?: number };
 
 interface MovementBadgeSpec {
-  Icon: React.ComponentType<any>;
+  Icon: React.ComponentType<GlyphIconProps>;
   pickColor: (c: ThemeColors, useDark: boolean) => string;
 }
 
@@ -94,7 +95,7 @@ const MOVEMENT_BADGES: Partial<Record<AppIconName, MovementBadgeSpec>> = {
   },
 };
 
-const UTILITY_ICONS: Record<string, React.ComponentType<any>> = {
+const UTILITY_ICONS: Record<string, React.ComponentType<GlyphIconProps>> = {
   ledger: TableProperties,
   totais: BarChart3,
   tags: Tags,

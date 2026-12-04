@@ -1,11 +1,20 @@
 import React from 'react';
-import { View, Text, StyleSheet, Pressable, ScrollView } from 'react-native';
+import {
+  View,
+  Text,
+  StyleSheet,
+  Pressable,
+  ScrollView,
+  type PressableStateCallbackType,
+} from 'react-native';
 import { X, ChevronRight } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
 import { AppIcon, AppIconName } from '../AppIcon';
 import { ResponsiveModal } from '../ui/ResponsiveModal';
+
+type WebPressableState = PressableStateCallbackType & { hovered?: boolean };
 
 interface Props {
   isOpen: boolean;
@@ -96,7 +105,7 @@ export const TransactionTypeModal: React.FC<Props> = ({ isOpen, onClose, onSelec
                 router.push(`/add?type=${opt.type}`);
               }
             }}
-            style={({ pressed, hovered }: any) => [
+            style={({ pressed, hovered }: WebPressableState) => [
               styles.option,
               {
                 borderBottomColor: colors.border,
