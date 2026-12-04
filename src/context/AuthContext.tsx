@@ -180,7 +180,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return { ok: false, error: 'auth.weak_password' };
       }
 
-      const redirectTo = Platform.OS === 'web' ? undefined : ExpoLinking.createURL('auth/login');
+      const redirectTo =
+        Platform.OS === 'web'
+          ? typeof window !== 'undefined'
+            ? window.location.origin
+            : undefined
+          : ExpoLinking.createURL('auth/login');
       const { data, error } = await supabase.auth.signUp({
         email,
         password,
@@ -238,7 +243,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!validateEmail(email)) {
       return { ok: false, error: 'auth.invalid_email' };
     }
-    const { error } = await supabase.auth.resetPasswordForEmail(email);
+    const redirectTo =
+      Platform.OS === 'web'
+        ? typeof window !== 'undefined'
+          ? window.location.origin
+          : undefined
+        : ExpoLinking.createURL('auth/login');
+    const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo });
     if (error) {
       return { ok: false, error: mapSupabaseAuthError(error.message) };
     }
