@@ -8,6 +8,7 @@ import {
   View,
   StyleSheet,
   useWindowDimensions,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   type ViewProps,
@@ -67,6 +68,7 @@ export const ResponsiveModal: React.FC<ResponsiveModalProps> = ({
   const [prevVisible, setPrevVisible] = useState(visible);
   const [rendered, setRendered] = useState(visible);
   const [entered, setEntered] = useState(() => (IS_WEB ? false : visible));
+  const [androidKeyboardHeight, setAndroidKeyboardHeight] = useState(0);
 
   if (visible !== prevVisible) {
     setPrevVisible(visible);
@@ -75,6 +77,7 @@ export const ResponsiveModal: React.FC<ResponsiveModalProps> = ({
       setEntered(false);
     } else {
       setEntered(false);
+      setAndroidKeyboardHeight(0);
     }
   }
 
@@ -93,6 +96,20 @@ export const ResponsiveModal: React.FC<ResponsiveModalProps> = ({
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !visible) return;
+    const showSub = Keyboard.addListener('keyboardDidShow', (e) => {
+      setAndroidKeyboardHeight(Math.max(0, e.endCoordinates.height));
+    });
+    const hideSub = Keyboard.addListener('keyboardDidHide', () => {
+      setAndroidKeyboardHeight(0);
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, [visible]);
 
   useEffect(() => {
     if (exitTimerRef.current) clearTimeout(exitTimerRef.current);
@@ -304,7 +321,12 @@ export const ResponsiveModal: React.FC<ResponsiveModalProps> = ({
             ]
           : [
               styles.mobileSheet,
-              { paddingBottom: Math.max(insets.bottom, 20) },
+              {
+                paddingBottom:
+                  Platform.OS === 'android' && androidKeyboardHeight > 0
+                    ? 12
+                    : Math.max(insets.bottom, 20),
+              },
             ],
         sheetStyle,
       ]}
@@ -406,7 +428,10 @@ export const ResponsiveModal: React.FC<ResponsiveModalProps> = ({
           style={[
             styles.overlay,
             isDesktop ? styles.overlayDesktop : styles.overlayMobile,
-            { opacity: backdropOpacity },
+            {
+              opacity: backdropOpacity,
+              paddingBottom: Platform.OS === 'android' ? androidKeyboardHeight : 0,
+            },
           ]}
         >
           <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
@@ -414,6 +439,8 @@ export const ResponsiveModal: React.FC<ResponsiveModalProps> = ({
             style={[
               {
                 width: '100%',
+                maxHeight: resolvedMaxHeight,
+                flexShrink: 1,
                 alignItems: isDesktop ? 'center' : 'stretch',
               },
               cardAnimatedStyle,
