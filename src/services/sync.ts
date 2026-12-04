@@ -45,6 +45,8 @@ export const LOCAL_ONLY_CONFIG_KEYS = new Set([
   'cloud_migrated_user_id',
   'last_signed_in_user_id',
   'last_synced_at',
+  'onboarding_seen',
+  'onboarding_nudge_dismissed',
 ]);
 
 /**
