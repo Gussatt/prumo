@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Tabs, usePathname, useRouter } from 'expo-router';
 import {
   Animated,
@@ -16,15 +16,14 @@ import Svg, { Rect } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAppTheme } from '../../src/styles/theme';
 import { useLanguage } from '../../src/context/LanguageContext';
-import { TransactionTypeModal } from '../../src/components/Forms/TransactionTypeModal';
 import { MovementModal } from '../../src/components/Forms/MovementModal';
+import { getLastUsedTransactionType } from '../../src/components/Forms/useTransactionFormState';
 import { ResponsiveModal } from '../../src/components/ui/ResponsiveModal';
 import { ThemeSchemePicker } from '../../src/components/ui/ThemeSchemePicker';
 import { AppIcon } from '../../src/components/AppIcon';
 import { HorizonteGridButton } from '../../src/components/Ledger/HorizonteGridButton';
 import { TodayCalendarIcon } from '../../src/components/Ledger/TodayCalendarIcon';
 import { AnimatedChevron } from '../../src/components/ui/Motion';
-import { MOTION } from '../../src/utils/motionConfig';
 import { emitJumpToToday } from '../../src/utils/jumpTodayBus';
 import type { Transaction } from '../../src/db/db';
 import { useFinanceData } from '../../src/context/FinanceDataContext';
@@ -110,17 +109,13 @@ export default function TabLayout() {
   const pathname = usePathname();
   const { width } = useWindowDimensions();
 
-  const [isModalOpen, setIsModalOpen] = useState(false);
   const [isPaletteOpen, setIsPaletteOpen] = useState(false);
-  const [movementTypeToAdd, setMovementTypeToAdd] = useState<Transaction['type'] | null>(null);
+  const [movementModal, setMovementModal] = useState<{
+    visible: boolean;
+    editId?: string;
+    initialType: Transaction['type'];
+  }>({ visible: false, initialType: 'daily' });
   const [hasOpenedMovement, setHasOpenedMovement] = useState(false);
-  const modalHandoffTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-
-  useEffect(() => {
-    return () => {
-      if (modalHandoffTimerRef.current) clearTimeout(modalHandoffTimerRef.current);
-    };
-  }, []);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     if (Platform.OS === 'web' && typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
       try {
@@ -134,6 +129,28 @@ export default function TabLayout() {
 
   const isDesktop = width >= DESKTOP_BREAKPOINT;
   const bottomPad = Math.max(insets.bottom, 8);
+
+  const openQuickAdd = useCallback(() => {
+    if (isDesktop) {
+      setHasOpenedMovement(true);
+      setMovementModal({
+        visible: true,
+        editId: undefined,
+        initialType: getLastUsedTransactionType(),
+      });
+    } else {
+      router.push('/add');
+    }
+  }, [isDesktop, router]);
+
+  const openMovementEdit = useCallback((editId: string) => {
+    setHasOpenedMovement(true);
+    setMovementModal({
+      visible: true,
+      editId,
+      initialType: getLastUsedTransactionType(),
+    });
+  }, []);
 
   const sidebarWidth = useRef(
     new Animated.Value(sidebarCollapsed ? SIDEBAR_COLLAPSED_W : SIDEBAR_EXPANDED_W),
@@ -167,14 +184,14 @@ export default function TabLayout() {
       const tag = target?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || target?.isContentEditable) return;
 
-      if (e.key.toLowerCase() === 'n' && !isModalOpen && !movementTypeToAdd) {
+      if (e.key.toLowerCase() === 'n' && !movementModal.visible) {
         e.preventDefault();
-        setIsModalOpen(true);
+        openQuickAdd();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isModalOpen, movementTypeToAdd]);
+  }, [movementModal.visible, openQuickAdd]);
 
   const navItems = [
     {
@@ -292,7 +309,7 @@ export default function TabLayout() {
           {/* Secondary Actions */}
           <View style={styles.sidebarSection}>
             <Pressable
-              onPress={() => setIsModalOpen(true)}
+              onPress={openQuickAdd}
               style={({ pressed, hovered }: WebPressableState) => [
                 styles.sidebarItem,
                 sidebarCollapsed && styles.sidebarItemCollapsed,
@@ -452,7 +469,7 @@ export default function TabLayout() {
                   <Pressable
                     accessibilityLabel={t('form.add_title')}
                     accessibilityRole="button"
-                    onPress={() => setIsModalOpen(true)}
+                    onPress={() => router.push('/add')}
                     style={({ pressed }) => [
                       styles.fab,
                       {
@@ -461,9 +478,7 @@ export default function TabLayout() {
                       },
                     ]}
                   >
-                    <AnimatedChevron expanded={isModalOpen} fromDeg={0} toDeg={45} duration={MOTION.fast}>
-                      <Plus size={28} color={colors.brandOn} />
-                    </AnimatedChevron>
+                    <Plus size={28} color={colors.brandOn} />
                   </Pressable>
                 </View>
               ),
@@ -497,32 +512,13 @@ export default function TabLayout() {
         </Tabs>
       </View>
 
-      <TransactionTypeModal
-        isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
-        onSelectType={
-          isDesktop
-            ? (selectedType) => {
-                const openMovement = () => {
-                  setHasOpenedMovement(true);
-                  setMovementTypeToAdd(selectedType);
-                };
-                if (Platform.OS === 'ios') {
-                  if (modalHandoffTimerRef.current) clearTimeout(modalHandoffTimerRef.current);
-                  modalHandoffTimerRef.current = setTimeout(openMovement, MOTION.modalExit + 80);
-                } else {
-                  openMovement();
-                }
-              }
-            : undefined
-        }
-      />
-
-      {isDesktop && (hasOpenedMovement || Boolean(movementTypeToAdd)) && (
+      {isDesktop && (hasOpenedMovement || movementModal.visible) && (
         <MovementModal
-          visible={Boolean(movementTypeToAdd)}
-          onClose={() => setMovementTypeToAdd(null)}
-          initialType={movementTypeToAdd ?? 'expense'}
+          visible={movementModal.visible}
+          onClose={() => setMovementModal((prev) => ({ ...prev, visible: false }))}
+          editId={movementModal.editId}
+          initialType={movementModal.initialType}
+          onOpenEdit={openMovementEdit}
         />
       )}
 

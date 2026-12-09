@@ -1,6 +1,8 @@
 import { useCallback, useMemo, useState } from 'react';
+import { Platform } from 'react-native';
 import type { CreditCard, Tag, Transaction } from '../../db/db';
 import type { InstallmentSubmission } from '../../hooks/useTransaction';
+import { findMatchingTagId } from '../../utils/autoTag';
 import { parseDateKey, toLocalNoonDate } from '../../utils/dateKey';
 import {
   calculateInstallmentPreview,
@@ -8,12 +10,52 @@ import {
   type InstallmentEditScope,
   type InstallmentPreview,
 } from '../../utils/installments';
+import type { TransactionPreset } from '../../utils/recentPresets';
 import { appAlert } from '../ui/AppAlertHost';
 
 export type TransactionType = Transaction['type'];
 export type RecurringFrequency = NonNullable<Transaction['recurringFrequency']>;
 export type RepeatKind = 'none' | 'installment' | RecurringFrequency;
 export type InstallmentEligibility = 'all_types' | 'expense_or_credit';
+
+const LAST_TX_TYPE_STORAGE_KEY = '@prumo_last_tx_type';
+let lastUsedTransactionTypeMemory: TransactionType = 'daily';
+
+function isTransactionType(value: unknown): value is TransactionType {
+  return (
+    value === 'income' ||
+    value === 'expense' ||
+    value === 'daily' ||
+    value === 'savings' ||
+    value === 'credit'
+  );
+}
+
+export function getLastUsedTransactionType(): TransactionType {
+  if (Platform.OS === 'web' && typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
+    try {
+      const stored = globalThis.localStorage.getItem(LAST_TX_TYPE_STORAGE_KEY);
+      if (isTransactionType(stored)) {
+        lastUsedTransactionTypeMemory = stored;
+        return stored;
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return lastUsedTransactionTypeMemory;
+}
+
+export function saveLastUsedTransactionType(type: TransactionType): void {
+  lastUsedTransactionTypeMemory = type;
+  if (Platform.OS === 'web' && typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
+    try {
+      globalThis.localStorage.setItem(LAST_TX_TYPE_STORAGE_KEY, type);
+    } catch {
+      // ignore storage errors
+    }
+  }
+}
 
 export function parseAmountDigits(raw: string): number {
   const digits = raw.replace(/\D/g, '');
@@ -134,6 +176,7 @@ export interface UseTransactionFormStateOptions {
   installmentEligibility?: InstallmentEligibility;
   trimDescription?: boolean;
   tags: Tag[];
+  tagKeywords?: { tagId: string; keyword: string }[];
   cards: CreditCard[];
   t: (key: string) => string;
 }
@@ -153,6 +196,7 @@ export interface UseTransactionFormStateReturn {
   tagId: string;
   setTagId: React.Dispatch<React.SetStateAction<string>>;
   selectedTag: Tag | undefined;
+  autoMatchedTag: Tag | undefined;
   cardId: string;
   setCardId: React.Dispatch<React.SetStateAction<string>>;
   selectedCard: CreditCard | undefined;
@@ -174,6 +218,7 @@ export interface UseTransactionFormStateReturn {
   installmentPreview: InstallmentPreview;
   repeatKind: RepeatKind;
   setRepeatKind: (kind: RepeatKind) => void;
+  applyPreset: (preset: TransactionPreset) => void;
   submitForm: (
     onValidSubmit: (
       payload: Partial<Transaction>,
@@ -195,6 +240,7 @@ export function useTransactionFormState(
     installmentEligibility = 'expense_or_credit',
     trimDescription = false,
     tags,
+    tagKeywords,
     cards,
     t,
   } = options;
@@ -307,6 +353,15 @@ export function useTransactionFormState(
     [tags, tagId],
   );
 
+  const autoMatchedTag = useMemo(() => {
+    if (tagId || !description.trim() || !tagKeywords || tagKeywords.length === 0) {
+      return undefined;
+    }
+    const matchedId = findMatchingTagId(description, tagKeywords);
+    if (!matchedId) return undefined;
+    return tags.find((tg) => tg.id === matchedId);
+  }, [tagId, description, tagKeywords, tags]);
+
   const selectedCard = useMemo(
     () => (cardId ? cards.find((c) => c.id === cardId) : undefined),
     [cards, cardId],
@@ -341,6 +396,14 @@ export function useTransactionFormState(
 
   const handleAmountChange = useCallback((raw: string) => {
     setAmount(parseAmountDigits(raw));
+  }, []);
+
+  const applyPreset = useCallback((preset: TransactionPreset) => {
+    setAmount(preset.amount);
+    setType(preset.type);
+    setDescription(preset.description);
+    setTagId(preset.tagId || '');
+    setCardId(preset.type === 'credit' ? preset.cardId || '' : '');
   }, []);
 
   const submitForm = useCallback(
@@ -390,6 +453,10 @@ export function useTransactionFormState(
         return;
       }
 
+      if (!resolvedEditId) {
+        saveLastUsedTransactionType(type);
+      }
+
       void onValidSubmit(payload, effectiveInstallments);
     },
     [
@@ -411,6 +478,7 @@ export function useTransactionFormState(
       recurringIndefinite,
       recurringCount,
       isEditing,
+      resolvedEditId,
     ],
   );
 
@@ -429,6 +497,7 @@ export function useTransactionFormState(
     tagId,
     setTagId,
     selectedTag,
+    autoMatchedTag,
     cardId,
     setCardId,
     selectedCard,
@@ -450,6 +519,7 @@ export function useTransactionFormState(
     installmentPreview,
     repeatKind,
     setRepeatKind,
+    applyPreset,
     submitForm,
   };
 }

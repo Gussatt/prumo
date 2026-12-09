@@ -12,6 +12,7 @@ import {
   Calendar,
   Check,
   ChevronDown,
+  Copy,
   CreditCard as CardIcon,
   Layers,
   Minus,
@@ -23,16 +24,19 @@ import {
 } from 'lucide-react-native';
 import { format } from 'date-fns';
 import * as Crypto from 'expo-crypto';
-import { db, nowIso, useSQL, type CreditCard, type Tag } from '../../db/db';
+import { db, nowIso } from '../../db/db';
 import { useAppTheme, type AppColors } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
+import { useFinanceData } from '../../context/FinanceDataContext';
 import { ResponsiveModal } from '../ui/ResponsiveModal';
 import { appAlert } from '../ui/AppAlertHost';
+import { showToast } from '../ui/ToastHost';
 import { AppIcon, type AppIconName } from '../AppIcon';
 import { TagTrapezoid } from '../Ledger/TagTrapezoid';
 import { CalendarPicker } from './CalendarPicker';
 import { formatAmountDigits, formatCurrency } from '../../utils/format';
 import { toLocalNoonDate } from '../../utils/dateKey';
+import { computeRecentPresets } from '../../utils/recentPresets';
 import { useTransaction } from '../../hooks/useTransaction';
 import {
   useTransactionFormState,
@@ -48,15 +52,28 @@ interface MovementModalProps {
   editId?: string;
   initialType?: MovementType;
   initialDateKey?: string;
+  onOpenEdit?: (id: string) => void;
 }
+
+const TYPE_ORDER: MovementType[] = ['income', 'expense', 'daily', 'savings', 'credit'];
 
 const TYPE_META: Record<
   MovementType,
-  { pt: string; en: string; ctaPt: string; ctaEn: string; icon: AppIconName }
+  {
+    pt: string;
+    en: string;
+    shortPt: string;
+    shortEn: string;
+    ctaPt: string;
+    ctaEn: string;
+    icon: AppIconName;
+  }
 > = {
   income: {
     pt: 'Entrada',
     en: 'Income',
+    shortPt: 'Entrada',
+    shortEn: 'Income',
     ctaPt: 'Adicionar entrada',
     ctaEn: 'Add income',
     icon: 'entradas',
@@ -64,6 +81,8 @@ const TYPE_META: Record<
   expense: {
     pt: 'Saída',
     en: 'Expense',
+    shortPt: 'Saída',
+    shortEn: 'Expense',
     ctaPt: 'Adicionar saída',
     ctaEn: 'Add expense',
     icon: 'saidas',
@@ -71,6 +90,8 @@ const TYPE_META: Record<
   daily: {
     pt: 'Diário',
     en: 'Daily',
+    shortPt: 'Diário',
+    shortEn: 'Daily',
     ctaPt: 'Adicionar diário',
     ctaEn: 'Add daily',
     icon: 'diario',
@@ -78,6 +99,8 @@ const TYPE_META: Record<
   savings: {
     pt: 'Economia',
     en: 'Savings',
+    shortPt: 'Economia',
+    shortEn: 'Savings',
     ctaPt: 'Adicionar economia',
     ctaEn: 'Add savings',
     icon: 'economia',
@@ -85,6 +108,8 @@ const TYPE_META: Record<
   credit: {
     pt: 'Gasto com cartão',
     en: 'Credit card',
+    shortPt: 'Cartão',
+    shortEn: 'Card',
     ctaPt: 'Adicionar cartão',
     ctaEn: 'Add card expense',
     icon: 'cartao',
@@ -125,21 +150,22 @@ export const MovementModal: React.FC<MovementModalProps> = ({
   editId,
   initialType = 'expense',
   initialDateKey,
+  onOpenEdit,
 }) => {
   const { colors } = useAppTheme();
   const { language, t } = useLanguage();
   const isPt = language === 'pt';
 
-  const tags = useSQL<Tag>('SELECT * FROM tags WHERE deleted_at IS NULL ORDER BY name ASC');
-  const cards = useSQL<CreditCard>(
-    'SELECT * FROM credit_cards WHERE deleted_at IS NULL ORDER BY name ASC',
-  );
+  const { transactions, tags, tagKeywords, creditCards: cards } = useFinanceData();
 
-  const { initialData, loading, saveTransaction, deleteTransaction } = useTransaction(
-    editId,
-    initialType,
-    initialDateKey ?? null,
-  );
+  const {
+    initialData,
+    loading,
+    saveTransaction,
+    deleteTransaction,
+    restoreTransactions,
+    duplicateTransaction,
+  } = useTransaction(editId, initialType, initialDateKey ?? null);
   const isEditLoading = Boolean(editId && loading);
 
   const {
@@ -154,6 +180,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
     tagId,
     setTagId,
     selectedTag,
+    autoMatchedTag,
     cardId,
     setCardId,
     selectedCard,
@@ -168,6 +195,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
     installmentMode,
     setInstallmentMode,
     installmentPreview,
+    applyPreset,
     submitForm,
   } = useTransactionFormState({
     active: visible,
@@ -178,12 +206,13 @@ export const MovementModal: React.FC<MovementModalProps> = ({
     installmentEligibility: 'all_types',
     trimDescription: true,
     tags,
+    tagKeywords,
     cards,
     t,
   });
 
   const [openSection, setOpenSection] = useState<
-    null | 'type' | 'card' | 'date' | 'repeat' | 'tags'
+    null | 'card' | 'date' | 'repeat' | 'tags'
   >(null);
   const [tagSearch, setTagSearch] = useState('');
   const [newCardName, setNewCardName] = useState('');
@@ -200,6 +229,22 @@ export const MovementModal: React.FC<MovementModalProps> = ({
       setNewCardName('');
     }
   }
+
+  const validTagIds = useMemo(() => new Set(tags.map((tg) => tg.id)), [tags]);
+  const validCardIds = useMemo(() => new Set(cards.map((c) => c.id)), [cards]);
+
+  const recentPresets = useMemo(
+    () =>
+      editId
+        ? []
+        : computeRecentPresets({
+            transactions,
+            validTagIds,
+            validCardIds,
+            limit: 5,
+          }),
+    [editId, transactions, validTagIds, validCardIds],
+  );
 
   const filteredTags = useMemo(() => {
     const q = tagSearch.trim().toLowerCase();
@@ -237,6 +282,24 @@ export const MovementModal: React.FC<MovementModalProps> = ({
     });
   };
 
+  const runDelete = async (scope: 'single' | 'all') => {
+    try {
+      const deletedIds = await deleteTransaction(scope);
+      onClose();
+      if (deletedIds.length > 0) {
+        showToast({
+          message: t('toast.deleted'),
+          actionLabel: t('toast.undo'),
+          onAction: () => {
+            void restoreTransactions(deletedIds);
+          },
+        });
+      }
+    } catch (err) {
+      appAlert(t('common.error'), err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleDelete = () => {
     if (!editId || isEditLoading) return;
     if (initialData?.installmentGroupId) {
@@ -244,46 +307,43 @@ export const MovementModal: React.FC<MovementModalProps> = ({
         { text: t('common.cancel'), style: 'cancel' },
         {
           text: t('installment.delete_single'),
-          onPress: async () => {
-            try {
-              await deleteTransaction('single');
-              onClose();
-            } catch (err) {
-              appAlert(t('common.error'), err instanceof Error ? err.message : String(err));
-            }
+          onPress: () => {
+            void runDelete('single');
           },
         },
         {
           text: t('installment.delete_all'),
           style: 'destructive',
-          onPress: async () => {
-            try {
-              await deleteTransaction('all');
-              onClose();
-            } catch (err) {
-              appAlert(t('common.error'), err instanceof Error ? err.message : String(err));
-            }
+          onPress: () => {
+            void runDelete('all');
           },
         },
       ]);
       return;
     }
 
-    appAlert(t('common.confirm'), t('tx.delete_confirm'), [
-      { text: t('common.cancel'), style: 'cancel' },
-      {
-        text: t('common.delete'),
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            await deleteTransaction('single');
-            onClose();
-          } catch (err) {
-            appAlert(t('common.error'), err instanceof Error ? err.message : String(err));
-          }
-        },
-      },
-    ]);
+    void runDelete('single');
+  };
+
+  const handleDuplicate = async () => {
+    if (!editId || !initialData || isEditLoading) return;
+    try {
+      const newId = await duplicateTransaction(initialData);
+      onClose();
+      showToast(
+        onOpenEdit
+          ? {
+              message: t('toast.duplicated'),
+              actionLabel: t('toast.edit'),
+              onAction: () => onOpenEdit(newId),
+            }
+          : {
+              message: t('toast.duplicated'),
+            },
+      );
+    } catch (err) {
+      appAlert(t('common.error'), err instanceof Error ? err.message : String(err));
+    }
   };
 
   const meta = TYPE_META[type];
@@ -317,8 +377,27 @@ export const MovementModal: React.FC<MovementModalProps> = ({
           {editId ? (isPt ? 'Editar' : 'Edit') : isPt ? 'Adicionar' : 'Add'}
         </Text>
         <View style={styles.headerRight}>
+          {editId && initialData && !isEditLoading && (
+            <Pressable
+              onPress={() => {
+                void handleDuplicate();
+              }}
+              hitSlop={8}
+              style={styles.iconBtn}
+              accessibilityRole="button"
+              accessibilityLabel={t('form.duplicate')}
+            >
+              <Copy size={18} color={colors.textSecondary} />
+            </Pressable>
+          )}
           {editId && !isEditLoading && (
-            <Pressable onPress={handleDelete} hitSlop={8} style={styles.iconBtn}>
+            <Pressable
+              onPress={handleDelete}
+              hitSlop={8}
+              style={styles.iconBtn}
+              accessibilityRole="button"
+              accessibilityLabel={t('common.delete')}
+            >
               <Trash2 size={18} color={colors.red} />
             </Pressable>
           )}
@@ -338,9 +417,14 @@ export const MovementModal: React.FC<MovementModalProps> = ({
         <View style={[styles.amountBox, { borderBottomColor: colors.border }]}>
           <Text style={[styles.currencyPrefix, { color: colors.textMuted }]}>R$</Text>
           <TextInput
+            autoFocus={!editId}
             value={formatAmountDigits(amount, language)}
             onChangeText={handleAmountChange}
             keyboardType="numeric"
+            returnKeyType="done"
+            onSubmitEditing={() => {
+              if (amount > 0) handleSubmit();
+            }}
             maxLength={14}
             placeholder="0,00"
             placeholderTextColor={colors.textGhost}
@@ -351,46 +435,87 @@ export const MovementModal: React.FC<MovementModalProps> = ({
           />
         </View>
 
-        {/* Type Selector (`mudar para`) */}
-        <Pressable
-          onPress={() => toggleSection('type')}
-          style={[styles.fieldRow, { borderColor: colors.border, backgroundColor: colors.surface }]}
+        {/* 1-Tap Horizontal 5-Pill Type Bar */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.typeBarContent}
+          style={styles.typeBar}
         >
-          <View style={styles.fieldLeft}>
-            <AppIcon name={meta.icon} size={18} />
-            <Text style={[styles.fieldText, { color: colors.textPrimary }]}>
-              {isPt ? meta.pt : meta.en}
-            </Text>
-          </View>
-          <ChevronDown size={16} color={colors.textSecondary} />
-        </Pressable>
-
-        {openSection === 'type' && (
-          <View style={[styles.dropdownCard, { borderColor: colors.border, backgroundColor: colors.cardBg }]}>
-            <Text style={[styles.dropdownHeader, { color: colors.textMuted }]}>
-              {isPt ? 'mudar para' : 'change to'}
-            </Text>
-            {(Object.keys(TYPE_META) as MovementType[]).map((k) => {
-              const m = TYPE_META[k];
-              return (
-                <Pressable
-                  key={k}
-                  onPress={() => {
-                    setType(k);
+          {TYPE_ORDER.map((k) => {
+            const m = TYPE_META[k];
+            const active = type === k;
+            const pillColor = getTypeColor(k, colors);
+            return (
+              <Pressable
+                key={k}
+                onPress={() => {
+                  setType(k);
+                  if (openSection === 'card' && k !== 'credit') {
                     setOpenSection(null);
-                  }}
-                  style={styles.dropdownItem}
+                  }
+                }}
+                style={({ pressed }) => [
+                  styles.typePill,
+                  {
+                    backgroundColor: active ? pillColor : colors.surface,
+                    borderColor: active ? pillColor : colors.border,
+                    opacity: pressed ? 0.8 : 1,
+                  },
+                ]}
+              >
+                <AppIcon name={m.icon} size={14} />
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    styles.typePillText,
+                    { color: active ? getContrastOnHex(pillColor) : colors.textPrimary },
+                  ]}
                 >
-                  <View style={styles.fieldLeft}>
-                    <AppIcon name={m.icon} size={16} />
-                    <Text style={[styles.dropdownItemText, { color: colors.textPrimary }]}>
-                      {isPt ? m.pt : m.en}
-                    </Text>
-                  </View>
-                  {type === k && <Check size={15} color={colors.brand} />}
+                  {isPt ? m.shortPt : m.shortEn}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+
+        {/* Recent Presets (Add mode, empty form) */}
+        {!editId && recentPresets.length > 0 && amount === 0 && !description && (
+          <View style={styles.presetsSection}>
+            <Text style={[styles.presetsLabel, { color: colors.textMuted }]}>
+              {t('form.recent_presets')}
+            </Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.presetsContent}
+            >
+              {recentPresets.map((preset) => (
+                <Pressable
+                  key={preset.key}
+                  onPress={() => applyPreset(preset)}
+                  style={({ pressed }) => [
+                    styles.presetChip,
+                    {
+                      backgroundColor: colors.surface,
+                      borderColor: colors.border,
+                      opacity: pressed ? 0.78 : 1,
+                    },
+                  ]}
+                >
+                  <AppIcon name={TYPE_META[preset.type].icon} size={13} />
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.presetDesc, { color: colors.textPrimary }]}
+                  >
+                    {preset.description}
+                  </Text>
+                  <Text style={[styles.presetAmount, { color: colors.textSecondary }]}>
+                    {formatCurrency(preset.amount, language)}
+                  </Text>
                 </Pressable>
-              );
-            })}
+              ))}
+            </ScrollView>
           </View>
         )}
 
@@ -399,6 +524,10 @@ export const MovementModal: React.FC<MovementModalProps> = ({
           value={description}
           onChangeText={setDescription}
           maxLength={80}
+          returnKeyType="done"
+          onSubmitEditing={() => {
+            if (amount > 0) handleSubmit();
+          }}
           placeholder={isPt ? 'Descrição (opcional)' : 'Description (optional)'}
           placeholderTextColor={colors.textMuted}
           style={[
@@ -726,15 +855,31 @@ export const MovementModal: React.FC<MovementModalProps> = ({
           onPress={() => toggleSection('tags')}
           style={[styles.fieldRow, { borderColor: colors.border, backgroundColor: colors.surface }]}
         >
-          <View style={styles.fieldLeft}>
+          <View style={[styles.fieldLeft, { flex: 1, minWidth: 0 }]}>
             {selectedTag ? (
               <TagTrapezoid color={selectedTag.color || '#ADE695'} size={14} />
             ) : (
               <TagIcon size={16} color={colors.textSecondary} />
             )}
-            <Text style={[styles.fieldText, { color: colors.textPrimary }]}>
+            <Text style={[styles.fieldText, { color: colors.textPrimary }]} numberOfLines={1}>
               {selectedTag ? selectedTag.name : 'Tags'}
             </Text>
+            {!tagId && autoMatchedTag && (
+              <View
+                style={[
+                  styles.autoTagBadge,
+                  { backgroundColor: colors.cardBg, borderColor: colors.border },
+                ]}
+              >
+                <TagTrapezoid color={autoMatchedTag.color || '#ADE695'} size={10} />
+                <Text
+                  numberOfLines={1}
+                  style={[styles.autoTagBadgeText, { color: colors.textSecondary }]}
+                >
+                  {`${t('form.auto_tag_preview')}: ${autoMatchedTag.name}`}
+                </Text>
+              </View>
+            )}
           </View>
           <ChevronDown size={16} color={colors.textSecondary} />
         </Pressable>
@@ -840,6 +985,76 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     textAlign: 'center',
     minWidth: 120,
+  },
+  typeBar: {
+    flexGrow: 0,
+  },
+  typeBarContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 2,
+  },
+  typePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  typePillText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  presetsSection: {
+    gap: 6,
+  },
+  presetsLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  presetsContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  presetChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    maxWidth: 210,
+  },
+  presetDesc: {
+    fontSize: 12,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  presetAmount: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  autoTagBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: 1,
+    flexShrink: 1,
+  },
+  autoTagBadgeText: {
+    fontSize: 11,
+    fontWeight: '600',
+    flexShrink: 1,
   },
   fieldRow: {
     height: 44,

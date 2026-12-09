@@ -1,15 +1,17 @@
 import React from 'react';
 import { View, Text, StyleSheet, Pressable, ActivityIndicator } from 'react-native';
 import { appAlert } from '../src/components/ui/AppAlertHost';
+import { showToast } from '../src/components/ui/ToastHost';
 import { useRouter, useLocalSearchParams } from 'expo-router';
-import { useSQL } from '../src/db/db';
-import type { Tag, Transaction } from '../src/db/db';
+import type { Transaction } from '../src/db/db';
 import { ArrowLeft } from 'lucide-react-native';
 import { TransactionForm } from '../src/components/Forms/TransactionForm';
+import { getLastUsedTransactionType } from '../src/components/Forms/useTransactionFormState';
 import { useTransaction, type InstallmentSubmission } from '../src/hooks/useTransaction';
 import type { InstallmentEditScope } from '../src/utils/installments';
 import { useAppTheme } from '../src/styles/theme';
 import { useLanguage } from '../src/context/LanguageContext';
+import { useFinanceData } from '../src/context/FinanceDataContext';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function AddTransactionScreen() {
@@ -19,13 +21,21 @@ export default function AddTransactionScreen() {
   const { t } = useLanguage();
   const insets = useSafeAreaInsets();
 
-  const tags = useSQL<Tag>('SELECT * FROM tags WHERE deleted_at IS NULL ORDER BY name ASC');
+  const { tags } = useFinanceData();
 
-  const { initialData, loading, saveTransaction, deleteTransaction } = useTransaction(
-    id as string,
-    type as string,
-    date as string
-  );
+  const rawId = Array.isArray(id) ? id[0] : id;
+  const rawType = Array.isArray(type) ? type[0] : type;
+  const rawDate = Array.isArray(date) ? date[0] : date;
+  const effectiveType = rawType ?? (!rawId ? getLastUsedTransactionType() : undefined);
+
+  const {
+    initialData,
+    loading,
+    saveTransaction,
+    deleteTransaction,
+    restoreTransactions,
+    duplicateTransaction,
+  } = useTransaction(rawId, effectiveType, rawDate);
 
   const safeBack = () => {
     if (router.canGoBack()) router.back();
@@ -48,8 +58,17 @@ export default function AddTransactionScreen() {
 
   const runDelete = async (scope: 'single' | 'all') => {
     try {
-      await deleteTransaction(scope);
+      const deletedIds = await deleteTransaction(scope);
       safeBack();
+      if (deletedIds.length > 0) {
+        showToast({
+          message: t('toast.deleted'),
+          actionLabel: t('toast.undo'),
+          onAction: () => {
+            void restoreTransactions(deletedIds);
+          },
+        });
+      }
     } catch (error) {
       console.error('Failed to delete transaction:', error);
       appAlert(t('common.error'), t('tx.delete_error'));
@@ -57,31 +76,46 @@ export default function AddTransactionScreen() {
   };
 
   const handleDelete = () => {
-    if (!id) return;
+    if (!rawId) return;
     if (initialData?.installmentGroupId) {
       appAlert(t('common.confirm'), t('installment.delete_prompt'), [
         { text: t('common.cancel'), style: 'cancel' },
         {
           text: t('installment.delete_single'),
-          onPress: () => runDelete('single'),
+          onPress: () => {
+            void runDelete('single');
+          },
         },
         {
           text: t('installment.delete_all'),
           style: 'destructive',
-          onPress: () => runDelete('all'),
+          onPress: () => {
+            void runDelete('all');
+          },
         },
       ]);
       return;
     }
 
-    appAlert(t('common.confirm'), t('tx.delete_confirm'), [
-      { text: t('common.cancel'), style: 'cancel' },
-      {
-        text: t('common.delete'),
-        style: 'destructive',
-        onPress: () => runDelete('single'),
-      },
-    ]);
+    void runDelete('single');
+  };
+
+  const handleDuplicate = () => {
+    if (!rawId || !initialData) return;
+    void (async () => {
+      try {
+        const newId = await duplicateTransaction(initialData);
+        safeBack();
+        showToast({
+          message: t('toast.duplicated'),
+          actionLabel: t('toast.edit'),
+          onAction: () => router.push(`/add?id=${newId}`),
+        });
+      } catch (error) {
+        console.error('Failed to duplicate transaction:', error);
+        appAlert(t('common.error'), t('tx.save_error'));
+      }
+    })();
   };
 
   if (loading) {
@@ -104,7 +138,7 @@ export default function AddTransactionScreen() {
           <ArrowLeft size={24} color={colors.textPrimary} />
         </Pressable>
         <Text style={[styles.title, { color: colors.textPrimary }]}>
-          {id ? t('tx.edit') : t('tx.new')}
+          {rawId ? t('tx.edit') : t('tx.new')}
         </Text>
       </View>
 
@@ -112,7 +146,8 @@ export default function AddTransactionScreen() {
         initialData={initialData}
         tags={tags}
         onSubmit={handleSubmit}
-        onDelete={id ? handleDelete : undefined}
+        onDelete={rawId ? handleDelete : undefined}
+        onDuplicate={rawId && initialData ? handleDuplicate : undefined}
       />
     </View>
   );

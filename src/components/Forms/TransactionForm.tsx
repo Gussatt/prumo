@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import {
   ChevronDown,
+  Copy,
   X,
   Pencil,
   RotateCw,
@@ -23,16 +24,18 @@ import {
   CreditCard as CardIcon,
   Layers,
 } from 'lucide-react-native';
-import { useSQL, type Transaction, type Tag, type CreditCard } from '../../db/db';
+import type { Transaction, Tag } from '../../db/db';
 import { format } from 'date-fns';
-import { useAppTheme } from '../../styles/theme';
+import { useAppTheme, type AppColors } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
+import { useFinanceData } from '../../context/FinanceDataContext';
 import { AppIcon, AppIconName } from '../AppIcon';
 import { TagTrapezoid } from '../Ledger/TagTrapezoid';
 import { ResponsiveModal } from '../ui/ResponsiveModal';
 import { CalendarPicker } from './CalendarPicker';
 import { formatAmountDigits, formatCurrency } from '../../utils/format';
 import { toLocalNoonDate } from '../../utils/dateKey';
+import { computeRecentPresets } from '../../utils/recentPresets';
 import type { InstallmentEditScope } from '../../utils/installments';
 import type { InstallmentSubmission } from '../../hooks/useTransaction';
 import {
@@ -50,15 +53,58 @@ interface Props {
     editScope?: InstallmentEditScope
   ) => void;
   onDelete?: () => void;
+  onDuplicate?: () => void;
 }
 
-const TYPE_OPTIONS: { type: TransactionType; labelKey: string; iconName: AppIconName }[] = [
-  { type: 'income', labelKey: 'type.income', iconName: 'entradas' },
-  { type: 'expense', labelKey: 'type.expense', iconName: 'saidas' },
-  { type: 'daily', labelKey: 'type.daily', iconName: 'diario' },
-  { type: 'savings', labelKey: 'type.savings', iconName: 'economia' },
-  { type: 'credit', labelKey: 'type.credit', iconName: 'cartao' },
+const TYPE_OPTIONS: {
+  type: TransactionType;
+  labelKey: string;
+  shortPt: string;
+  shortEn: string;
+  iconName: AppIconName;
+}[] = [
+  { type: 'income', labelKey: 'type.income', shortPt: 'Entrada', shortEn: 'Income', iconName: 'entradas' },
+  { type: 'expense', labelKey: 'type.expense', shortPt: 'Saída', shortEn: 'Expense', iconName: 'saidas' },
+  { type: 'daily', labelKey: 'type.daily', shortPt: 'Diário', shortEn: 'Daily', iconName: 'diario' },
+  { type: 'savings', labelKey: 'type.savings', shortPt: 'Economia', shortEn: 'Savings', iconName: 'economia' },
+  { type: 'credit', labelKey: 'type.credit', shortPt: 'Cartão', shortEn: 'Card', iconName: 'cartao' },
 ];
+
+const TYPE_ICON_MAP: Record<TransactionType, AppIconName> = {
+  income: 'entradas',
+  expense: 'saidas',
+  daily: 'diario',
+  savings: 'economia',
+  credit: 'cartao',
+};
+
+function getTypeColor(type: TransactionType, colors: AppColors): string {
+  switch (type) {
+    case 'income':
+      return colors.green;
+    case 'expense':
+      return colors.red;
+    case 'daily':
+      return colors.pink;
+    case 'savings':
+      return colors.lightGreen;
+    case 'credit':
+      return colors.purple;
+  }
+}
+
+function getContrastOnHex(hex: string): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return '#FFFFFF';
+  const toLinear = (c: number) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  const r = toLinear(parseInt(clean.slice(0, 2), 16) / 255);
+  const g = toLinear(parseInt(clean.slice(2, 4), 16) / 255);
+  const b = toLinear(parseInt(clean.slice(4, 6), 16) / 255);
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const whiteContrast = 1.05 / (lum + 0.05);
+  const darkContrast = (lum + 0.05) / 0.05;
+  return whiteContrast >= darkContrast ? '#FFFFFF' : '#111111';
+}
 
 const ModalHeader = ({ title, onClose }: { title: string; onClose: () => void }) => {
   const { colors } = useAppTheme();
@@ -72,13 +118,18 @@ const ModalHeader = ({ title, onClose }: { title: string; onClose: () => void })
   );
 };
 
-export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, onDelete }) => {
+export const TransactionForm: React.FC<Props> = ({
+  initialData,
+  tags,
+  onSubmit,
+  onDelete,
+  onDuplicate,
+}) => {
   const { colors } = useAppTheme();
   const { language, t } = useLanguage();
+  const isPt = language === 'pt';
 
-  const cards = useSQL<CreditCard>(
-    'SELECT * FROM credit_cards WHERE deleted_at IS NULL ORDER BY name ASC'
-  );
+  const { transactions, tagKeywords, creditCards: cards } = useFinanceData();
 
   const {
     amount,
@@ -94,6 +145,7 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
     tagId,
     setTagId,
     selectedTag,
+    autoMatchedTag,
     cardId,
     setCardId,
     selectedCard,
@@ -113,19 +165,37 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
     installmentMode,
     setInstallmentMode,
     installmentPreview,
+    applyPreset,
     submitForm,
   } = useTransactionFormState({
     initialData,
     installmentEligibility: 'expense_or_credit',
     trimDescription: false,
     tags,
+    tagKeywords,
     cards,
     t,
   });
 
   const [activeModal, setActiveModal] = useState<
-    'type' | 'card' | 'date' | 'repeat' | 'tags' | 'until' | null
+    'card' | 'date' | 'repeat' | 'tags' | 'until' | null
   >(null);
+
+  const validTagIds = useMemo(() => new Set(tags.map((tg) => tg.id)), [tags]);
+  const validCardIds = useMemo(() => new Set(cards.map((c) => c.id)), [cards]);
+
+  const recentPresets = useMemo(
+    () =>
+      initialData?.id
+        ? []
+        : computeRecentPresets({
+            transactions,
+            validTagIds,
+            validCardIds,
+            limit: 5,
+          }),
+    [initialData?.id, transactions, validTagIds, validCardIds],
+  );
 
   const handleSubmit = useCallback(() => {
     submitForm((payload, installments, editScope) => {
@@ -182,6 +252,10 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
             <TextInput
               autoFocus={!initialData?.id}
               keyboardType="numeric"
+              returnKeyType="done"
+              onSubmitEditing={() => {
+                if (amount > 0) handleSubmit();
+              }}
               value={formatAmountDigits(amount, language)}
               onChangeText={handleAmountChange}
               style={[
@@ -201,25 +275,94 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
           )}
         </View>
 
-        <View style={styles.formList}>
-          <Pressable
-            onPress={() => setActiveModal('type')}
-            style={[styles.row, { borderBottomColor: colors.border }]}
-          >
-            <View style={[styles.iconCircle, { backgroundColor: colors.surface }]}>
-              <AppIcon name={selectedType.iconName} size={24} />
-            </View>
-            <Text style={[styles.rowLabel, { color: colors.textPrimary }]}>
-              {t(selectedType.labelKey)}
-            </Text>
-            <ChevronDown size={20} color={colors.textSecondary} />
-          </Pressable>
+        {/* 1-Tap Horizontal 5-Pill Type Bar */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.typeBarContent}
+          style={styles.typeBar}
+        >
+          {TYPE_OPTIONS.map((opt) => {
+            const active = type === opt.type;
+            const pillColor = getTypeColor(opt.type, colors);
+            return (
+              <Pressable
+                key={opt.type}
+                onPress={() => setType(opt.type)}
+                style={({ pressed }) => [
+                  styles.typePill,
+                  {
+                    backgroundColor: active ? pillColor : colors.surface,
+                    borderColor: active ? pillColor : colors.border,
+                    opacity: pressed ? 0.8 : 1,
+                  },
+                ]}
+              >
+                <AppIcon name={opt.iconName} size={16} />
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    styles.typePillText,
+                    { color: active ? getContrastOnHex(pillColor) : colors.textPrimary },
+                  ]}
+                >
+                  {isPt ? opt.shortPt : opt.shortEn}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
 
+        {/* Recent Presets (Add mode, empty form) */}
+        {!initialData?.id && recentPresets.length > 0 && amount === 0 && !description && (
+          <View style={styles.presetsSection}>
+            <Text style={[styles.presetsLabel, { color: colors.textMuted }]}>
+              {t('form.recent_presets')}
+            </Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.presetsContent}
+            >
+              {recentPresets.map((preset) => (
+                <Pressable
+                  key={preset.key}
+                  onPress={() => applyPreset(preset)}
+                  style={({ pressed }) => [
+                    styles.recentPresetChip,
+                    {
+                      backgroundColor: colors.surface,
+                      borderColor: colors.border,
+                      opacity: pressed ? 0.78 : 1,
+                    },
+                  ]}
+                >
+                  <AppIcon name={TYPE_ICON_MAP[preset.type]} size={14} />
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.recentPresetDesc, { color: colors.textPrimary }]}
+                  >
+                    {preset.description}
+                  </Text>
+                  <Text style={[styles.recentPresetAmount, { color: colors.textSecondary }]}>
+                    {formatCurrency(preset.amount, language)}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+          </View>
+        )}
+
+        <View style={styles.formList}>
           <View style={[styles.row, { borderBottomColor: colors.border }]}>
             <Pencil size={24} color={colors.textSecondary} />
             <TextInput
               placeholder={t('form.description')}
               placeholderTextColor={colors.textSecondary}
+              returnKeyType="done"
+              onSubmitEditing={() => {
+                if (amount > 0) handleSubmit();
+              }}
               value={description}
               onChangeText={setDescription}
               style={[styles.input, { color: colors.textPrimary }]}
@@ -450,11 +593,28 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
               <Text style={[styles.rowLabel, { color: colors.textPrimary }]}>
                 {selectedTag ? selectedTag.name : t('form.tags')}
               </Text>
-              {!selectedTag && (
+              {!selectedTag && autoMatchedTag ? (
+                <View style={styles.autoTagPreviewRow}>
+                  <View
+                    style={[
+                      styles.autoTagBadge,
+                      { backgroundColor: colors.surface, borderColor: colors.border },
+                    ]}
+                  >
+                    <TagTrapezoid color={autoMatchedTag.color || '#ADE695'} size={11} />
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.autoTagBadgeText, { color: colors.textSecondary }]}
+                    >
+                      {`${t('form.auto_tag_preview')}: ${autoMatchedTag.name}`}
+                    </Text>
+                  </View>
+                </View>
+              ) : !selectedTag ? (
                 <Text style={[styles.hintText, { color: colors.textSecondary }]}>
                   {t('form.auto_tag_hint')}
                 </Text>
-              )}
+              ) : null}
             </View>
             <ChevronDown size={20} color={colors.textSecondary} />
           </Pressable>
@@ -484,6 +644,24 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
                 : `${t('form.add_prefix')} ${t(selectedType.labelKey).toLowerCase()}`}
             </Text>
           </Pressable>
+          {onDuplicate && (
+            <Pressable
+              onPress={onDuplicate}
+              style={({ pressed }) => [
+                styles.duplicateBtn,
+                {
+                  borderColor: colors.border,
+                  backgroundColor: colors.surface,
+                  opacity: pressed ? 0.8 : 1,
+                },
+              ]}
+            >
+              <Copy size={18} color={colors.textPrimary} />
+              <Text style={[styles.duplicateText, { color: colors.textPrimary }]}>
+                {t('form.duplicate')}
+              </Text>
+            </Pressable>
+          )}
           {onDelete && (
             <Pressable onPress={onDelete} style={styles.deleteBtn}>
               <Text style={styles.deleteText}>{t('form.delete')}</Text>
@@ -491,33 +669,6 @@ export const TransactionForm: React.FC<Props> = ({ initialData, tags, onSubmit, 
           )}
         </View>
       </ScrollView>
-
-      {/* TYPE MODAL */}
-      <ResponsiveModal
-        visible={activeModal === 'type'}
-        onClose={() => setActiveModal(null)}
-        maxWidth={440}
-      >
-        <View style={styles.modalBody}>
-          <ModalHeader title={t('form.change_to')} onClose={() => setActiveModal(null)} />
-          {TYPE_OPTIONS.map((opt) => (
-            <Pressable
-              key={opt.type}
-              style={styles.modalOption}
-              onPress={() => {
-                setType(opt.type);
-                setActiveModal(null);
-              }}
-            >
-              <AppIcon name={opt.iconName} size={24} />
-              <Text style={[styles.modalOptionText, { color: colors.textPrimary, flex: 1 }]}>
-                {t(opt.labelKey)}
-              </Text>
-              {type === opt.type && <Check size={20} color={colors.brandText} />}
-            </Pressable>
-          ))}
-        </View>
-      </ResponsiveModal>
 
       {/* CARD MODAL */}
       <ResponsiveModal
@@ -720,6 +871,50 @@ const styles = StyleSheet.create({
   currency: { fontSize: 24, fontWeight: 'bold' },
   amountInput: { fontSize: 44, fontWeight: 'bold', padding: 0, flex: 1 },
   clearBtn: { padding: 4 },
+  typeBar: { flexGrow: 0, marginBottom: 12 },
+  typeBarContent: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 2 },
+  typePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  typePillText: { fontSize: 14, fontWeight: '700' },
+  presetsSection: { gap: 8, marginBottom: 14 },
+  presetsLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  presetsContent: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  recentPresetChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: 1,
+    maxWidth: 240,
+  },
+  recentPresetDesc: { fontSize: 13, fontWeight: '600', flexShrink: 1 },
+  recentPresetAmount: { fontSize: 12, fontWeight: '600' },
+  autoTagPreviewRow: { flexDirection: 'row', marginTop: 4 },
+  autoTagBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+    alignSelf: 'flex-start',
+  },
+  autoTagBadgeText: { fontSize: 12, fontWeight: '600' },
   formList: { gap: 4 },
   row: {
     flexDirection: 'row',
@@ -759,6 +954,18 @@ const styles = StyleSheet.create({
   footer: { paddingVertical: 36 },
   submitBtn: { width: '100%', padding: 18, borderRadius: 40, alignItems: 'center' },
   submitText: { fontSize: 18, fontWeight: 'bold' },
+  duplicateBtn: {
+    width: '100%',
+    padding: 15,
+    marginTop: 12,
+    borderRadius: 40,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  duplicateText: { fontSize: 16, fontWeight: '600' },
   deleteBtn: { width: '100%', padding: 16, marginTop: 12, alignItems: 'center' },
   deleteText: { color: '#E74C3C', fontSize: 17, fontWeight: '500' },
   modalBody: { padding: 22, paddingBottom: 28 },
