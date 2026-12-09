@@ -30,9 +30,18 @@ export const FinanceDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     'SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY date ASC'
   );
   const tags = useSQL<Tag>('SELECT * FROM tags WHERE deleted_at IS NULL ORDER BY name ASC');
-  const tagKeywords = useSQL<{ id: string; tagId: string; keyword: string }>(
+  const rawTagKeywords = useSQL<{ id: string; tagId: string; keyword: string }>(
     'SELECT id, tag_id, keyword FROM tag_keywords WHERE deleted_at IS NULL'
   );
+  const tagKeywords = useMemo(() => {
+    const tagRank = new Map<string, number>();
+    tags.forEach((tg, index) => {
+      tagRank.set(tg.id, index);
+    });
+    return rawTagKeywords
+      .filter((kw) => tagRank.has(kw.tagId))
+      .sort((a, b) => (tagRank.get(a.tagId) ?? 0) - (tagRank.get(b.tagId) ?? 0));
+  }, [rawTagKeywords, tags]);
   const budgetCategories = useSQL<BudgetCategory>(
     'SELECT * FROM budget_categories WHERE deleted_at IS NULL'
   );

@@ -21,10 +21,12 @@ import { AppIcon } from '../AppIcon';
 import { formatCurrency, formatMonthLong } from '../../utils/format';
 import { toDateKey } from '../../utils/dateKey';
 import { expandRecurringTransactions } from '../../utils/recurrence';
+import { isTopWebModalOverlay, registerWebModalOverlay } from '../ui/ResponsiveModal';
 
 export type DrawerFilterType = 'all' | TransactionType;
 
 const IS_WEB = Platform.OS === 'web';
+let nextDrawerOverlayId = 1;
 
 type WebTransitionViewStyle = ViewStyle & {
   transition?: string;
@@ -73,6 +75,7 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
   const [entered, setEntered] = useState(() => (IS_WEB ? false : visible));
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const wasVisibleRef = useRef(visible);
+  const [overlayId] = useState(() => `balance-drawer-${nextDrawerOverlayId++}`);
 
   const dateMs = date.getTime();
   if (visible !== prevVisible || dateMs !== prevDateMs || initialFilter !== prevInitialFilter) {
@@ -132,15 +135,20 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
 
   useEffect(() => {
     if (Platform.OS !== 'web' || !visible || typeof window === 'undefined') return;
+    const unregister = registerWebModalOverlay(overlayId);
     const onKey = (e: KeyboardEvent) => {
+      if (!isTopWebModalOverlay(overlayId)) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [visible, onClose]);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      unregister();
+    };
+  }, [visible, onClose, overlayId]);
 
   const allTransactions = useSQL<Transaction>(
     'SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY date ASC',

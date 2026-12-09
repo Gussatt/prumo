@@ -621,6 +621,13 @@ export default function PerformanceScreen() {
         editId={modalState.editId}
         initialType={modalState.initialType}
         initialDateKey={modalState.initialDateKey}
+        onOpenEdit={(newId) => {
+          setModalState({
+            visible: true,
+            editId: newId,
+            initialType: 'expense',
+          });
+        }}
       />
     </View>
   );

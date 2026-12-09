@@ -130,10 +130,13 @@ export const ToastHost: React.FC = () => {
             hitSlop={8}
             style={({ pressed }) => [
               styles.actionBtn,
-              { opacity: pressed ? 0.72 : 1 },
+              {
+                backgroundColor: colors.brand,
+                opacity: pressed ? 0.8 : 1,
+              },
             ]}
           >
-            <Text style={[styles.actionText, { color: colors.brand }]}>
+            <Text style={[styles.actionText, { color: colors.brandOn }]}>
               {toast.actionLabel}
             </Text>
           </Pressable>
@@ -179,8 +182,8 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   actionBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: 8,
   },
   actionText: {

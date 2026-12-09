@@ -354,13 +354,13 @@ export function useTransactionFormState(
   );
 
   const autoMatchedTag = useMemo(() => {
-    if (tagId || !description.trim() || !tagKeywords || tagKeywords.length === 0) {
+    if (isEditing || tagId || !description.trim() || !tagKeywords || tagKeywords.length === 0) {
       return undefined;
     }
     const matchedId = findMatchingTagId(description, tagKeywords);
     if (!matchedId) return undefined;
     return tags.find((tg) => tg.id === matchedId);
-  }, [tagId, description, tagKeywords, tags]);
+  }, [isEditing, tagId, description, tagKeywords, tags]);
 
   const selectedCard = useMemo(
     () => (cardId ? cards.find((c) => c.id === cardId) : undefined),

@@ -22,6 +22,7 @@ import { ResponsiveModal, isAnyWebModalOpen } from '../../src/components/ui/Resp
 import {
   CommandPaletteModal,
   emitOpenCommandPalette,
+  emitToggleCommandPalette,
 } from '../../src/components/ui/CommandPaletteModal';
 import { ThemeSchemePicker } from '../../src/components/ui/ThemeSchemePicker';
 import { AppIcon } from '../../src/components/AppIcon';
@@ -29,6 +30,7 @@ import { HorizonteGridButton } from '../../src/components/Ledger/HorizonteGridBu
 import { TodayCalendarIcon } from '../../src/components/Ledger/TodayCalendarIcon';
 import { AnimatedChevron } from '../../src/components/ui/Motion';
 import { emitJumpToToday } from '../../src/utils/jumpTodayBus';
+import { MOTION } from '../../src/utils/motionConfig';
 import type { Transaction } from '../../src/db/db';
 import { useFinanceData } from '../../src/context/FinanceDataContext';
 import {
@@ -49,7 +51,7 @@ type WebSidebarStyle = ViewStyle & { transition?: string; willChange?: string };
 
 /**
  * Desktop-only sidebar item for Horizonte 3-band preview.
- * Isolates SQL subscriptions so mobile and TabLayout do not re-render on DB writes.
+ * Consumes useFinanceData() in this leaf so mobile and TabLayout do not re-render on balance updates.
  */
 function SidebarHorizonteItem({ sidebarCollapsed }: { sidebarCollapsed: boolean }) {
   const { colors } = useAppTheme();
@@ -157,16 +159,48 @@ export default function TabLayout() {
     });
   }, []);
 
+  const paletteHandoffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (paletteHandoffTimerRef.current !== null) {
+        clearTimeout(paletteHandoffTimerRef.current);
+      }
+    };
+  }, []);
+
+  const deferFromPaletteOnIos = useCallback((action: () => void) => {
+    if (Platform.OS === 'ios') {
+      if (paletteHandoffTimerRef.current !== null) {
+        clearTimeout(paletteHandoffTimerRef.current);
+      }
+      paletteHandoffTimerRef.current = setTimeout(() => {
+        paletteHandoffTimerRef.current = null;
+        action();
+      }, MOTION.modalExit + 80);
+    } else {
+      action();
+    }
+  }, []);
+
   const handleOpenFromPalette = useCallback(
     (tx: Transaction) => {
       if (isDesktop) {
-        openMovementEdit(tx.id);
+        deferFromPaletteOnIos(() => openMovementEdit(tx.id));
       } else {
         router.push(`/add?id=${tx.id}`);
       }
     },
-    [isDesktop, openMovementEdit, router],
+    [isDesktop, deferFromPaletteOnIos, openMovementEdit, router],
   );
+
+  const handleNewFromPalette = useCallback(() => {
+    if (isDesktop) {
+      deferFromPaletteOnIos(openQuickAdd);
+    } else {
+      router.push('/add');
+    }
+  }, [isDesktop, deferFromPaletteOnIos, openQuickAdd, router]);
 
   const jumpToTodayGlobal = useCallback(() => {
     emitJumpToToday();
@@ -207,13 +241,14 @@ export default function TabLayout() {
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.key || e.isComposing) return;
+      if (pathname.startsWith('/auth')) return;
+
       const keyLower = e.key.toLowerCase();
 
       if ((e.metaKey || e.ctrlKey) && !e.altKey && keyLower === 'k') {
         e.preventDefault();
-        if (!isAnyWebModalOpen()) {
-          emitOpenCommandPalette();
-        }
+        emitToggleCommandPalette();
         return;
       }
 
@@ -245,7 +280,7 @@ export default function TabLayout() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [openQuickAdd, jumpToTodayGlobal]);
+  }, [pathname, openQuickAdd, jumpToTodayGlobal]);
 
   const navItems = [
     {
@@ -627,7 +662,7 @@ export default function TabLayout() {
 
       <CommandPaletteModal
         onOpenTransaction={handleOpenFromPalette}
-        onNewTransaction={openQuickAdd}
+        onNewTransaction={handleNewFromPalette}
       />
     </View>
   );

@@ -39,7 +39,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { TypeIcon, type TransactionType } from './TypeIcon';
 import { BalanceMovementsDrawer, type DrawerFilterType } from './BalanceMovementsDrawer';
 import { MovementModal } from '../Forms/MovementModal';
-import { ResponsiveModal } from '../ui/ResponsiveModal';
+import { ResponsiveModal, isAnyWebModalOpen } from '../ui/ResponsiveModal';
 import { getBalanceSemaphore, type BalanceSemaphore } from '../../utils/balanceStatus';
 import { formatCurrency, formatMonthLong, formatMonthShort } from '../../utils/format';
 import { toDateKey } from '../../utils/dateKey';
@@ -716,8 +716,16 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.key || e.isComposing) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (drawerState.visible || movementModalState.visible || periodModalOpen) return;
+      if (
+        drawerState.visible ||
+        movementModalState.visible ||
+        periodModalOpen ||
+        isAnyWebModalOpen()
+      ) {
+        return;
+      }
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || target?.isContentEditable) return;
@@ -1244,6 +1252,14 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
           editId={movementModalState.editId}
           initialType={movementModalState.initialType}
           initialDateKey={movementModalState.initialDateKey}
+          onOpenEdit={(newId) => {
+            setHasOpenedMovement(true);
+            setMovementModalState({
+              visible: true,
+              editId: newId,
+              initialType: 'expense',
+            });
+          }}
         />
       )}
     </View>

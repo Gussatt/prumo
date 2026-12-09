@@ -36,10 +36,33 @@ type WebDialogProps = Partial<ViewProps> & {
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-const openWebModalStack: symbol[] = [];
+type WebModalOverlayId = symbol | string;
+
+const openWebModalStack: WebModalOverlayId[] = [];
 
 export function isAnyWebModalOpen(): boolean {
   return openWebModalStack.length > 0;
+}
+
+export function registerWebModalOverlay(id: string): () => void {
+  const existingIdx = openWebModalStack.indexOf(id);
+  if (existingIdx !== -1) {
+    openWebModalStack.splice(existingIdx, 1);
+  }
+  openWebModalStack.push(id);
+  return () => {
+    const removeIdx = openWebModalStack.indexOf(id);
+    if (removeIdx !== -1) {
+      openWebModalStack.splice(removeIdx, 1);
+    }
+  };
+}
+
+export function isTopWebModalOverlay(id: string): boolean {
+  return (
+    openWebModalStack.length > 0 &&
+    openWebModalStack[openWebModalStack.length - 1] === id
+  );
 }
 
 interface ResponsiveModalProps {

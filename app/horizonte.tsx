@@ -219,6 +219,13 @@ export default function HorizonteScreen() {
         editId={modalState.editId}
         initialType={modalState.initialType}
         initialDateKey={modalState.initialDateKey}
+        onOpenEdit={(newId) => {
+          setModalState({
+            visible: true,
+            editId: newId,
+            initialType: 'expense',
+          });
+        }}
       />
     </View>
   );

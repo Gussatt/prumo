@@ -26,7 +26,6 @@ import {
 import type { Transaction } from '../../db/db';
 import { useFinanceData } from '../../context/FinanceDataContext';
 import { useLanguage } from '../../context/LanguageContext';
-import { useTheme } from '../../context/ThemeContext';
 import { useAppTheme } from '../../styles/theme';
 import { toLocalNoonDate } from '../../utils/dateKey';
 import { formatCurrency } from '../../utils/format';
@@ -37,13 +36,20 @@ import {
   type TransactionSearchHit,
 } from '../../utils/transactionSearch';
 import { TypeIcon } from '../Ledger/TypeIcon';
-import { ResponsiveModal } from './ResponsiveModal';
+import { ResponsiveModal, isAnyWebModalOpen } from './ResponsiveModal';
 
 type OpenListener = () => void;
 const openListeners = new Set<OpenListener>();
+const toggleListeners = new Set<OpenListener>();
 
 export function emitOpenCommandPalette(): void {
   for (const listener of openListeners) {
+    listener();
+  }
+}
+
+export function emitToggleCommandPalette(): void {
+  for (const listener of toggleListeners) {
     listener();
   }
 }
@@ -52,6 +58,13 @@ function subscribeOpenCommandPalette(listener: OpenListener): () => void {
   openListeners.add(listener);
   return () => {
     openListeners.delete(listener);
+  };
+}
+
+function subscribeToggleCommandPalette(listener: OpenListener): () => void {
+  toggleListeners.add(listener);
+  return () => {
+    toggleListeners.delete(listener);
   };
 }
 
@@ -79,8 +92,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onOpenTransaction,
   onNewTransaction,
 }) => {
-  const { colors, isDark } = useAppTheme();
-  const { toggleTheme } = useTheme();
+  const { colors, isDark, toggleTheme } = useAppTheme();
   const { language, t } = useLanguage();
   const router = useRouter();
   const pathname = usePathname();
@@ -90,6 +102,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<TextInput>(null);
+  const visibleRef = useRef(visible);
+
+  useEffect(() => {
+    visibleRef.current = visible;
+  }, [visible]);
 
   const handleClose = useCallback(() => {
     setVisible(false);
@@ -104,6 +121,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       setVisible(true);
     });
   }, []);
+
+  useEffect(() => {
+    return subscribeToggleCommandPalette(() => {
+      if (visibleRef.current) {
+        handleClose();
+      } else if (!isAnyWebModalOpen()) {
+        setQuery('');
+        setSelectedIndex(0);
+        setVisible(true);
+      }
+    });
+  }, [handleClose]);
 
   useEffect(() => {
     if (!visible) return;
@@ -277,6 +306,16 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         return;
       }
       if (e.key === 'Enter') {
+        if (e.isComposing) return;
+        const target = e.target;
+        if (
+          typeof HTMLElement !== 'undefined' &&
+          target instanceof HTMLElement &&
+          target.tagName !== 'INPUT' &&
+          Boolean(target.closest('button, [role="button"]'))
+        ) {
+          return;
+        }
         if (activeIndex < 0 || activeIndex >= flatEntries.length) return;
         e.preventDefault();
         executeEntry(flatEntries[activeIndex]);
