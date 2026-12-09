@@ -261,6 +261,9 @@ export const TransactionForm: React.FC<Props> = ({
               style={[
                 styles.amountInput,
                 { color: amount === 0 ? colors.textSecondary : colors.textPrimary },
+                Platform.OS === 'web'
+                  ? ({ outlineStyle: 'none' } as unknown as Record<string, unknown>)
+                  : null,
               ]}
             />
           </View>
@@ -866,18 +869,18 @@ export const TransactionForm: React.FC<Props> = ({
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  scrollContent: { padding: 20, maxWidth: 680, width: '100%', alignSelf: 'center' },
+  scrollContent: { padding: 20, maxWidth: 680, width: '100%', alignSelf: 'center', minWidth: 0 },
   amountHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingVertical: 28,
   },
-  amountRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8, flex: 1 },
+  amountRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8, flex: 1, minWidth: 0 },
   currency: { fontSize: 24, fontWeight: 'bold' },
-  amountInput: { fontSize: 44, fontWeight: 'bold', padding: 0, flex: 1 },
+  amountInput: { fontSize: 44, fontWeight: 'bold', padding: 0, flex: 1, minWidth: 0 },
   clearBtn: { padding: 4 },
-  typeBar: { flexGrow: 0, marginBottom: 12 },
+  typeBar: { flexGrow: 0, width: '100%', maxWidth: '100%', marginBottom: 12 },
   typeBarContent: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 2 },
   typePill: {
     flexDirection: 'row',
@@ -889,7 +892,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   typePillText: { fontSize: 14, fontWeight: '700' },
-  presetsSection: { gap: 8, marginBottom: 14 },
+  presetsSection: { gap: 8, marginBottom: 14, width: '100%', minWidth: 0 },
   presetsLabel: {
     fontSize: 12,
     fontWeight: '700',

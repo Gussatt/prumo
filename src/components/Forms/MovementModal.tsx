@@ -7,6 +7,7 @@ import {
   Pressable,
   TextInput,
   ScrollView,
+  Platform,
 } from 'react-native';
 import {
   Calendar,
@@ -389,7 +390,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
   })();
 
   return (
-    <ResponsiveModal visible={visible} onClose={onClose} maxWidth={416} sheetStyle={{ borderRadius: 16 }}>
+    <ResponsiveModal visible={visible} onClose={onClose} maxWidth={460} sheetStyle={{ borderRadius: 16 }}>
       <View style={[styles.header, { borderBottomColor: colors.border }]}>
         <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>
           {editId ? (isPt ? 'Editar' : 'Edit') : isPt ? 'Adicionar' : 'Add'}
@@ -449,17 +450,15 @@ export const MovementModal: React.FC<MovementModalProps> = ({
             style={[
               styles.amountInput,
               { color: amount > 0 ? colors.textPrimary : colors.textMuted },
+              Platform.OS === 'web'
+                ? ({ outlineStyle: 'none' } as unknown as Record<string, unknown>)
+                : null,
             ]}
           />
         </View>
 
-        {/* 1-Tap Horizontal 5-Pill Type Bar */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.typeBarContent}
-          style={styles.typeBar}
-        >
+        {/* 1-Tap 5-Pill Type Bar */}
+        <View style={styles.typeBar}>
           {TYPE_ORDER.map((k) => {
             const m = TYPE_META[k];
             const active = type === k;
@@ -497,7 +496,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
               </Pressable>
             );
           })}
-        </ScrollView>
+        </View>
 
         {/* Recent Presets (Add mode, empty form) */}
         {!editId && recentPresets.length > 0 && amount === 0 && !description && (
@@ -1007,20 +1006,20 @@ const styles = StyleSheet.create({
     minWidth: 120,
   },
   typeBar: {
-    flexGrow: 0,
-  },
-  typeBarContent: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: 6,
+    justifyContent: 'center',
+    gap: 5,
     paddingVertical: 2,
+    width: '100%',
   },
   typePill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
     borderRadius: 999,
     borderWidth: 1,
   },

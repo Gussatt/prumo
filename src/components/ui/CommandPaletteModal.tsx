@@ -311,8 +311,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         if (
           typeof HTMLElement !== 'undefined' &&
           target instanceof HTMLElement &&
-          target.tagName !== 'INPUT' &&
-          Boolean(target.closest('button, [role="button"]'))
+          (target.tagName === 'INPUT' || Boolean(target.closest('button, [role="button"]')))
         ) {
           return;
         }
@@ -383,7 +382,12 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             placeholderTextColor={colors.textMuted}
             autoCorrect={false}
             autoCapitalize="none"
-            returnKeyType="search"
+            returnKeyType="go"
+            onSubmitEditing={() => {
+              if (activeIndex >= 0 && activeIndex < flatEntries.length) {
+                executeEntry(flatEntries[activeIndex]);
+              }
+            }}
             accessibilityLabel={t('search.trigger')}
             style={[
               styles.searchInput,
