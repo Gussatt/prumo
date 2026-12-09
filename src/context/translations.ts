@@ -36,6 +36,9 @@ export const translations = {
     'ledger.welcome_sub': 'Adicione sua primeira movimentação ou configure sua meta diária.',
     'ledger.welcome_add': 'Nova movimentação',
     'ledger.welcome_daily': 'Meta diária',
+    'ledger.compact_mode': 'Modo compacto',
+    'ledger.expanded_mode': 'Modo expandido',
+    'ledger.quick_add_day': 'Adicionar lançamento',
 
     // Performance
     'perf.calculations_title': 'Resumo do mês',
@@ -374,6 +377,9 @@ export const translations = {
     'ledger.welcome_sub': 'Add your first entry or set up your daily spending target.',
     'ledger.welcome_add': 'New entry',
     'ledger.welcome_daily': 'Daily target',
+    'ledger.compact_mode': 'Compact mode',
+    'ledger.expanded_mode': 'Expanded mode',
+    'ledger.quick_add_day': 'Add entry',
 
     // Performance
     'perf.calculations_title': 'Monthly summary',

@@ -32,7 +32,8 @@ import {
   isWeekend,
   startOfMonth,
 } from 'date-fns';
-import { useSQL, type CreditCard, type Transaction } from '../../db/db';
+import type { Transaction } from '../../db/db';
+import { useFinanceData } from '../../context/FinanceDataContext';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
 import { TypeIcon, type TransactionType } from './TypeIcon';
@@ -45,6 +46,7 @@ import { toDateKey } from '../../utils/dateKey';
 import { AnimatedPop, FadeSlideIn } from '../ui/Motion';
 import { computeHorizontalMonthStep, getDirectionOffset } from '../../utils/motionConfig';
 import { computeDailyLedger } from '../../utils/ledgerEngine';
+import { shouldMountMonthBody } from '../../utils/ledgerWindow';
 
 export type PeriodPreset = 'current_plus_11' | 'prev_plus_11' | 'current_year';
 
@@ -563,7 +565,7 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
   const [visibleMonthIdx, setVisibleMonthIdx] = useState(0);
   const [viewportW, setViewportW] = useState(0);
 
-  const creditCards = useSQL<CreditCard>('SELECT * FROM credit_cards WHERE deleted_at IS NULL');
+  const { creditCards } = useFinanceData();
 
   const [hasOpenedDrawer, setHasOpenedDrawer] = useState(false);
   const [drawerState, setDrawerState] = useState<{
@@ -1107,9 +1109,7 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
           }}
         >
           {monthBlocks.map((block, idx) => {
-            const isRendered =
-              (idx >= visibleMonthIdx - 1 && idx <= visibleMonthIdx + 2) ||
-              idx === todayMonthIndex;
+            const isRendered = shouldMountMonthBody(idx, visibleMonthIdx, todayMonthIndex);
             return (
               <MonthCard
                 key={`${block.year}-${block.month}`}

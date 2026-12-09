@@ -6,8 +6,10 @@ import {
   Pressable,
   FlatList,
   LayoutAnimation,
+  Platform,
   useWindowDimensions,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { Transaction } from '../../src/db/db';
 import { useFinanceData } from '../../src/context/FinanceDataContext';
 import {
@@ -20,7 +22,7 @@ import { DesktopLedgerGrid } from '../../src/components/Ledger/DesktopLedgerGrid
 import { FilterSheet, type FilterType } from '../../src/components/Ledger/FilterSheet';
 import { OnboardingModal } from '../../src/components/Onboarding/OnboardingModal';
 import { OnboardingNudgeBanner } from '../../src/components/Onboarding/OnboardingNudgeBanner';
-import { ChevronLeft, ChevronRight, ChevronDown } from 'lucide-react-native';
+import { ChevronLeft, ChevronRight, ChevronDown, Rows2, Rows3 } from 'lucide-react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FadeSlideIn } from '../../src/components/ui/Motion';
@@ -50,6 +52,9 @@ import { toDateKey } from '../../src/utils/dateKey';
 import { formatCurrency, formatMonthShort } from '../../src/utils/format';
 import { computeDailyLedger } from '../../src/utils/ledgerEngine';
 
+const COMPACT_DAYS_KEY = '@prumo_mobile_compact_days';
+const SINGLE_FILTER_ROW_HEIGHT = 49;
+
 interface DailyEntry {
   date: Date;
   dateKey: string;
@@ -75,6 +80,18 @@ export default function LedgerScreen() {
   const [currentDate, setCurrentDate] = useState(() => startOfMonth(new Date()));
   const [filter, setFilter] = useState<FilterType>('all');
   const [isFilterOpen, setIsFilterOpen] = useState(false);
+  const [compactDays, setCompactDays] = useState<boolean>(() => {
+    if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
+      try {
+        const saved = localStorage.getItem(COMPACT_DAYS_KEY);
+        if (saved === 'false') return false;
+        if (saved === 'true') return true;
+      } catch {
+        // Ignore storage read errors
+      }
+    }
+    return true;
+  });
   const [shouldScrollToToday, setShouldScrollToToday] = useState<boolean>(
     () => !isDesktop && initialJumpPending
   );
@@ -162,6 +179,39 @@ export default function LedgerScreen() {
     return subscribeJumpToToday(jumpToToday);
   }, [jumpToToday]);
 
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    let cancelled = false;
+    AsyncStorage.getItem(COMPACT_DAYS_KEY)
+      .then((saved) => {
+        if (cancelled) return;
+        if (saved === 'false') setCompactDays(false);
+        else if (saved === 'true') setCompactDays(true);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const toggleCompactDays = useCallback(() => {
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    setCompactDays((prev) => {
+      const next = !prev;
+      const serialized = next ? 'true' : 'false';
+      if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem(COMPACT_DAYS_KEY, serialized);
+        } catch {
+          // Ignore storage write errors
+        }
+      } else {
+        AsyncStorage.setItem(COMPACT_DAYS_KEY, serialized).catch(() => {});
+      }
+      return next;
+    });
+  }, []);
+
   const monthStart = useMemo(() => startOfMonth(currentDate), [currentDate]);
   const monthEnd = useMemo(() => endOfMonth(currentDate), [currentDate]);
 
@@ -224,8 +274,13 @@ export default function LedgerScreen() {
   }, [mobileLedger, checkedDates, t]);
 
   const handleCellClick = useCallback(
-    (type: TransactionType, date: Date) => {
-      router.push(`/transactions?type=${type}&date=${toDateKey(date)}`);
+    (type: TransactionType, date: Date, total?: number, isVirtual?: boolean) => {
+      const dateKey = toDateKey(date);
+      if (total === 0 && !isVirtual) {
+        router.push(`/add?type=${type}&date=${dateKey}`);
+        return;
+      }
+      router.push(`/transactions?date=${dateKey}&type=${type}`);
     },
     [router]
   );
@@ -233,6 +288,13 @@ export default function LedgerScreen() {
   const handleCellLongPress = useCallback(
     (type: TransactionType, date: Date) => {
       router.push(`/add?type=${type}&date=${toDateKey(date)}`);
+    },
+    [router]
+  );
+
+  const handleQuickAddDay = useCallback(
+    (date: Date) => {
+      router.push(`/add?type=daily&date=${toDateKey(date)}`);
     },
     [router]
   );
@@ -291,15 +353,26 @@ export default function LedgerScreen() {
         balance={item.balance}
         isCheckedIn={item.isChecked}
         filter={filter}
+        compactMode={compactDays}
         onCellClick={handleCellClick}
         onCellLongPress={handleCellLongPress}
+        onQuickAddDay={handleQuickAddDay}
         onToggleCheckIn={toggleDate}
       />
     ),
-    [filter, handleCellClick, handleCellLongPress, toggleDate]
+    [filter, compactDays, handleCellClick, handleCellLongPress, handleQuickAddDay, toggleDate]
   );
 
   const keyExtractor = useCallback((item: DailyEntry) => item.dateKey, []);
+
+  const getSingleFilterItemLayout = useCallback(
+    (_data: ArrayLike<DailyEntry> | null | undefined, index: number) => ({
+      length: SINGLE_FILTER_ROW_HEIGHT,
+      offset: SINGLE_FILTER_ROW_HEIGHT * index,
+      index,
+    }),
+    []
+  );
 
   const handleOpenWizardAtStep = useCallback((step: OnboardingStep) => {
     setWizardInitialStep(step);
@@ -446,7 +519,7 @@ export default function LedgerScreen() {
           {t('ledger.day')}
         </Text>
 
-        <View style={{ flex: 1, paddingHorizontal: 4 }}>
+        <View style={styles.filterHeaderControls}>
           <Pressable
             onPress={() => setIsFilterOpen(true)}
             style={[
@@ -470,6 +543,28 @@ export default function LedgerScreen() {
             </Text>
             <ChevronDown size={14} color={colors.textSecondary} />
           </Pressable>
+
+          <Pressable
+            onPress={toggleCompactDays}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel={compactDays ? t('ledger.expanded_mode') : t('ledger.compact_mode')}
+            accessibilityState={{ selected: compactDays }}
+            style={({ pressed }) => [
+              styles.compactToggleBtn,
+              {
+                backgroundColor: compactDays ? colors.brandSoft : colors.bg,
+                borderColor: compactDays ? colors.brand : colors.border,
+                opacity: pressed ? 0.65 : 1,
+              },
+            ]}
+          >
+            {compactDays ? (
+              <Rows2 size={15} color={colors.brandText} />
+            ) : (
+              <Rows3 size={15} color={colors.textSecondary} />
+            )}
+          </Pressable>
         </View>
 
         <Text style={[styles.colText, { width: '40%', textAlign: 'right', paddingRight: 14 }]}>
@@ -487,9 +582,10 @@ export default function LedgerScreen() {
         <FlatList
           ref={listRef}
           data={dailyData}
-        renderItem={renderItem}
-        keyExtractor={keyExtractor}
-        style={styles.ledgerList}
+          renderItem={renderItem}
+          keyExtractor={keyExtractor}
+          getItemLayout={filter !== 'all' ? getSingleFilterItemLayout : undefined}
+          style={styles.ledgerList}
         initialNumToRender={16}
         maxToRenderPerBatch={12}
         windowSize={7}
@@ -610,15 +706,30 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#888',
   },
+  filterHeaderControls: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 4,
+  },
   filterBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     borderWidth: 1,
     paddingVertical: 7,
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     borderRadius: 40,
-    width: '100%',
+  },
+  compactToggleBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   filterIconWrapper: {
     width: 22,
