@@ -26,16 +26,8 @@ import { TodayCalendarIcon } from '../../src/components/Ledger/TodayCalendarIcon
 import { AnimatedChevron } from '../../src/components/ui/Motion';
 import { MOTION } from '../../src/utils/motionConfig';
 import { emitJumpToToday } from '../../src/utils/jumpTodayBus';
-import {
-  useSQL,
-  useConfigValue,
-  type BudgetCategory,
-  type CreditCard,
-  type Transaction,
-} from '../../src/db/db';
-import { useFilteredTransactions } from '../../src/hooks/useFilteredTransactions';
-import { calculateDailyBudget } from '../../src/utils/budgetCalc';
-import { computeFutureBalances } from '../../src/utils/ledgerEngine';
+import type { Transaction } from '../../src/db/db';
+import { useFinanceData } from '../../src/context/FinanceDataContext';
 import {
   Plus,
   Menu as MenuIcon,
@@ -60,21 +52,8 @@ function SidebarHorizonteItem({ sidebarCollapsed }: { sidebarCollapsed: boolean 
   const { t } = useLanguage();
   const router = useRouter();
 
-  const allTransactions = useSQL<Transaction>('SELECT * FROM transactions WHERE deleted_at IS NULL');
-  const filteredTxs = useFilteredTransactions(allTransactions, 'calcSaldos');
-  const categories = useSQL<BudgetCategory>('SELECT * FROM budget_categories WHERE deleted_at IS NULL');
-  const creditCards = useSQL<CreditCard>('SELECT * FROM credit_cards WHERE deleted_at IS NULL');
-  const divisorStr = useConfigValue('daily_divisor', '30');
-
-  const nextThreeBalances = useMemo(() => {
-    const { daily } = calculateDailyBudget(categories, Math.max(1, Number(divisorStr) || 30));
-    return computeFutureBalances({
-      transactions: filteredTxs,
-      creditCards,
-      dailyAllowance: daily,
-      count: 3,
-    });
-  }, [filteredTxs, categories, creditCards, divisorStr]);
+  const { futureBalances9 } = useFinanceData();
+  const nextThreeBalances = useMemo(() => futureBalances9.slice(0, 3), [futureBalances9]);
 
   return (
     <Pressable

@@ -8,13 +8,8 @@ import {
   LayoutAnimation,
   useWindowDimensions,
 } from 'react-native';
-import {
-  useSQL,
-  useConfigValue,
-  type Transaction,
-  type BudgetCategory,
-  type CreditCard,
-} from '../../src/db/db';
+import type { Transaction } from '../../src/db/db';
+import { useFinanceData } from '../../src/context/FinanceDataContext';
 import {
   startOfMonth,
   endOfMonth,
@@ -47,15 +42,13 @@ import {
 import { useOnboardingState } from '../../src/hooks/useOnboardingState';
 import { HorizonteGridButton } from '../../src/components/Ledger/HorizonteGridButton';
 import { TodayCalendarIcon } from '../../src/components/Ledger/TodayCalendarIcon';
-import { useFilteredTransactions } from '../../src/hooks/useFilteredTransactions';
 import { useDailyStatus } from '../../src/hooks/useDailyStatus';
 import { useLanguage } from '../../src/context/LanguageContext';
 import { TypeIcon } from '../../src/components/Ledger/TypeIcon';
-import { calculateDailyBudget } from '../../src/utils/budgetCalc';
 import { useAppTheme } from '../../src/styles/theme';
 import { toDateKey } from '../../src/utils/dateKey';
 import { formatCurrency, formatMonthShort } from '../../src/utils/format';
-import { computeDailyLedger, computeFutureBalances } from '../../src/utils/ledgerEngine';
+import { computeDailyLedger } from '../../src/utils/ledgerEngine';
 
 interface DailyEntry {
   date: Date;
@@ -172,24 +165,14 @@ export default function LedgerScreen() {
   const monthStart = useMemo(() => startOfMonth(currentDate), [currentDate]);
   const monthEnd = useMemo(() => endOfMonth(currentDate), [currentDate]);
 
-  // Load all active transactions so opening balance carry-over and recurring rules work accurately
-  const allTransactions = useSQL<Transaction>(
-    'SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY date ASC'
-  );
-  const filteredAllTransactions = useFilteredTransactions(allTransactions, 'calcSaldos');
-
-  const categories = useSQL<BudgetCategory>(
-    'SELECT * FROM budget_categories WHERE deleted_at IS NULL'
-  );
-  const creditCards = useSQL<CreditCard>(
-    'SELECT * FROM credit_cards WHERE deleted_at IS NULL'
-  );
-  const divisorStr = useConfigValue('daily_divisor', '30');
-  const dailyDivisor = Math.max(1, Number(divisorStr) || 30);
-  const { daily: dailyPredictionValue } = useMemo(
-    () => calculateDailyBudget(categories, dailyDivisor),
-    [categories, dailyDivisor]
-  );
+  const {
+    saldosTransactions: filteredAllTransactions,
+    budgetCategories: categories,
+    creditCards,
+    dailyDivisor,
+    dailyAllowance: dailyPredictionValue,
+    futureBalances9: futureBalances,
+  } = useFinanceData();
 
   const mobileLedger = useMemo(() => {
     if (isDesktop) return null;
@@ -239,16 +222,6 @@ export default function LedgerScreen() {
       };
     });
   }, [mobileLedger, checkedDates, t]);
-
-  const futureBalances = useMemo(() => {
-    if (isDesktop) return [];
-    return computeFutureBalances({
-      transactions: filteredAllTransactions,
-      creditCards,
-      dailyAllowance: dailyPredictionValue,
-      count: 9,
-    });
-  }, [isDesktop, filteredAllTransactions, creditCards, dailyPredictionValue]);
 
   const handleCellClick = useCallback(
     (type: TransactionType, date: Date) => {

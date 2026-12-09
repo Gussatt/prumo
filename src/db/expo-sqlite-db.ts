@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
 import * as SQLite from 'expo-sqlite';
 import { WebStorageSQLFallback, type SqlValue } from './webStorageFallback';
+import { sqlQueryCache, makeQueryCacheKey } from './queryCache';
 
 export type SqlParam = SqlValue;
 
@@ -115,6 +116,7 @@ export const dbEvents = {
   next: (changedTables?: Iterable<string>) => {
     const changedSet = changedTables ? new Set(changedTables) : undefined;
     const hasScopedChanges = Boolean(changedSet && changedSet.size > 0);
+    sqlQueryCache.invalidate(hasScopedChanges ? changedSet : undefined);
     listeners.forEach(({ listener, tables }) => {
       if (!hasScopedChanges || !tables) {
         listener(changedSet);
@@ -422,6 +424,7 @@ class SheetingSQLiteDB {
       await this.exec('DELETE FROM daily_status');
       await this.exec('DELETE FROM credit_cards');
       await this.exec('DELETE FROM config');
+      this.pendingChangedTables = null;
     });
   }
 }
@@ -429,8 +432,8 @@ class SheetingSQLiteDB {
 export const db = new SheetingSQLiteDB();
 
 export function useSQL<T>(query: string, params?: SqlParam[]): T[] {
-  const [results, setResults] = useState<T[]>([]);
-  const paramsStr = JSON.stringify(params ?? []);
+  const cacheKey = makeQueryCacheKey(query, params);
+  const [results, setResults] = useState<T[]>(() => sqlQueryCache.get<T>(cacheKey) ?? []);
   const paramsRef = useRef(params);
   paramsRef.current = params;
   const requestIdRef = useRef(0);
@@ -438,11 +441,14 @@ export function useSQL<T>(query: string, params?: SqlParam[]): T[] {
   useEffect(() => {
     let cancelled = false;
     const watchedTables = extractQueriedTables(query);
+    const watchedTableSet = new Set(watchedTables);
 
     const fetchResults = async () => {
       const reqId = ++requestIdRef.current;
       try {
-        const res = await db.query<T>(query, paramsRef.current);
+        const res = await sqlQueryCache.getOrFetch<T>(cacheKey, watchedTableSet, () =>
+          db.query<T>(query, paramsRef.current)
+        );
         if (!cancelled && reqId === requestIdRef.current) {
           setResults(res);
         }
@@ -453,17 +459,17 @@ export function useSQL<T>(query: string, params?: SqlParam[]): T[] {
       }
     };
 
-    fetchResults();
+    void fetchResults();
 
     const subscription = dbEvents.subscribe(() => {
-      fetchResults();
+      void fetchResults();
     }, watchedTables);
 
     return () => {
       cancelled = true;
       subscription.unsubscribe();
     };
-  }, [query, paramsStr]);
+  }, [query, cacheKey]);
 
   return results;
 }

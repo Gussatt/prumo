@@ -4,6 +4,7 @@ import { StatusBar } from 'expo-status-bar';
 import { ThemeProvider, useTheme, type ColorSchemeId } from '../src/context/ThemeContext';
 import { LanguageProvider, useLanguage } from '../src/context/LanguageContext';
 import { AuthProvider } from '../src/context/AuthContext';
+import { FinanceDataProvider } from '../src/context/FinanceDataContext';
 import { Platform, UIManager } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { COLOR_SCHEMES } from '../src/styles/theme';
@@ -194,9 +195,11 @@ export default function RootLayout() {
       <LanguageProvider>
         <ThemeProvider>
           <AuthProvider>
-            <ErrorBoundary>
-              <RootNavigator />
-            </ErrorBoundary>
+            <FinanceDataProvider>
+              <ErrorBoundary>
+                <RootNavigator />
+              </ErrorBoundary>
+            </FinanceDataProvider>
           </AuthProvider>
         </ThemeProvider>
       </LanguageProvider>

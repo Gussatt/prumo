@@ -10,8 +10,9 @@ import {
   useWindowDimensions,
   type PressableStateCallbackType,
 } from 'react-native';
-import { useSQL, useConfigValue, db, nowIso } from '../../src/db/db';
-import type { BudgetCategory, CreditCard, Tag, Transaction } from '../../src/db/db';
+import { db, nowIso } from '../../src/db/db';
+import type { Tag } from '../../src/db/db';
+import { useFinanceData } from '../../src/context/FinanceDataContext';
 import {
   Search,
   ChevronLeft,
@@ -35,9 +36,6 @@ import { ResponsiveModal } from '../../src/components/ui/ResponsiveModal';
 import { appAlert } from '../../src/components/ui/AppAlertHost';
 import { formatCurrency, formatMonthShort } from '../../src/utils/format';
 import { expandRecurringTransactions } from '../../src/utils/recurrence';
-import { calculateDailyBudget } from '../../src/utils/budgetCalc';
-import { computeFutureBalances } from '../../src/utils/ledgerEngine';
-import { useFilteredTransactions } from '../../src/hooks/useFilteredTransactions';
 import { toDateKey } from '../../src/utils/dateKey';
 import { FadeSlideIn } from '../../src/components/ui/Motion';
 import { getDirectionOffset, MOTION } from '../../src/utils/motionConfig';
@@ -66,29 +64,7 @@ export default function TagsScreen() {
     };
   }, []);
 
-  const tags = useSQL<Tag>('SELECT * FROM tags WHERE deleted_at IS NULL ORDER BY name ASC');
-  const transactions = useSQL<Transaction>(
-    'SELECT * FROM transactions WHERE deleted_at IS NULL',
-  );
-  const creditCards = useSQL<CreditCard>(
-    'SELECT * FROM credit_cards WHERE deleted_at IS NULL',
-  );
-  const budgets = useSQL<BudgetCategory>(
-    'SELECT * FROM budget_categories WHERE deleted_at IS NULL',
-  );
-  const divisorStr = useConfigValue('daily_divisor', '30');
-  const dailyDivisor = Math.max(1, Number(divisorStr) || 30);
-  const saldosTransactions = useFilteredTransactions(transactions, 'calcSaldos');
-
-  const futureBalances = useMemo(() => {
-    const { daily } = calculateDailyBudget(budgets, dailyDivisor);
-    return computeFutureBalances({
-      transactions: saldosTransactions,
-      creditCards,
-      dailyAllowance: daily,
-      count: 9,
-    });
-  }, [budgets, dailyDivisor, saldosTransactions, creditCards]);
+  const { tags, transactions, futureBalances9: futureBalances } = useFinanceData();
 
   const start = useMemo(() => startOfMonth(currentDate), [currentDate]);
   const end = useMemo(() => endOfMonth(currentDate), [currentDate]);

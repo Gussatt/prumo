@@ -8,9 +8,8 @@ import {
   useWindowDimensions,
   type PressableStateCallbackType,
 } from 'react-native';
-import { useSQL, useConfigValue } from '../../src/db/db';
-import type { BudgetCategory, Transaction } from '../../src/db/db';
-import { calculateDailyBudget } from '../../src/utils/budgetCalc';
+import type { Transaction } from '../../src/db/db';
+import { useFinanceData } from '../../src/context/FinanceDataContext';
 import {
   startOfMonth,
   endOfMonth,
@@ -25,7 +24,7 @@ import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAppTheme } from '../../src/styles/theme';
 import { useLanguage } from '../../src/context/LanguageContext';
-import { useFilteredTransactions } from '../../src/hooks/useFilteredTransactions';
+import { filterTransactionsByMetric } from '../../src/hooks/useFilteredTransactions';
 import { AppIcon, type AppIconName } from '../../src/components/AppIcon';
 import { HorizonteGridButton } from '../../src/components/Ledger/HorizonteGridButton';
 import { TodayCalendarIcon } from '../../src/components/Ledger/TodayCalendarIcon';
@@ -199,24 +198,33 @@ export default function PerformanceScreen() {
   const start = useMemo(() => startOfMonth(currentDate), [currentDate]);
   const end = useMemo(() => endOfMonth(currentDate), [currentDate]);
 
-  const allTransactions = useSQL<Transaction>(
-    'SELECT * FROM transactions WHERE deleted_at IS NULL',
-  );
-  const budgets = useSQL<BudgetCategory>(
-    'SELECT * FROM budget_categories WHERE deleted_at IS NULL',
-  );
-  const divisorStr = useConfigValue('daily_divisor', '30');
-  const dailyDivisor = Math.max(1, Number(divisorStr) || 30);
+  const {
+    transactions: allTransactions,
+    tags,
+    dailyAllowance: dailyPlanned,
+  } = useFinanceData();
 
   const expandedMonth = useMemo(
     () => expandRecurringTransactions(allTransactions, start, end),
     [allTransactions, start, end],
   );
 
-  const perfTxs = useFilteredTransactions(expandedMonth, 'calcPerformance');
-  const savedTxs = useFilteredTransactions(expandedMonth, 'calcEconomizado');
-  const costTxs = useFilteredTransactions(expandedMonth, 'calcCustoVida');
-  const dailyTxs = useFilteredTransactions(expandedMonth, 'calcDiarioMedio');
+  const perfTxs = useMemo(
+    () => filterTransactionsByMetric(expandedMonth, tags, 'calcPerformance'),
+    [expandedMonth, tags],
+  );
+  const savedTxs = useMemo(
+    () => filterTransactionsByMetric(expandedMonth, tags, 'calcEconomizado'),
+    [expandedMonth, tags],
+  );
+  const costTxs = useMemo(
+    () => filterTransactionsByMetric(expandedMonth, tags, 'calcCustoVida'),
+    [expandedMonth, tags],
+  );
+  const dailyTxs = useMemo(
+    () => filterTransactionsByMetric(expandedMonth, tags, 'calcDiarioMedio'),
+    [expandedMonth, tags],
+  );
 
   const income = useMemo(() => sumByType(perfTxs, 'income'), [perfTxs]);
   const expense = useMemo(() => sumByType(perfTxs, 'expense'), [perfTxs]);
@@ -229,10 +237,6 @@ export default function PerformanceScreen() {
   const dailyForAvg = useMemo(() => sumByType(dailyTxs, 'daily'), [dailyTxs]);
 
   const daysInMonth = getDaysInMonth(currentDate);
-  const { daily: dailyPlanned } = useMemo(
-    () => calculateDailyBudget(budgets, dailyDivisor),
-    [budgets, dailyDivisor],
-  );
 
   const { remainingVirtualDaily, remainingDailyCount } = useMemo(
     () => computeRemainingVirtualDaily(perfTxs, dailyPlanned, start, end),
