@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Linking,
@@ -8,6 +8,7 @@ import {
   Share,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -19,6 +20,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardPaste,
   Copy,
   ExternalLink,
   KeyRound,
@@ -31,10 +33,14 @@ import {
 import { useAppTheme } from '../src/styles/theme';
 import { useLanguage } from '../src/context/LanguageContext';
 import { useAuth } from '../src/context/AuthContext';
+import { useFinanceData } from '../src/context/FinanceDataContext';
 import { AppIcon, type AppIconName } from '../src/components/AppIcon';
 import { appAlert } from '../src/components/ui/AppAlertHost';
 import { showToast } from '../src/components/ui/ToastHost';
 import { formatCurrency } from '../src/utils/format';
+import { toDateKey } from '../src/utils/dateKey';
+import { parsePastedReceiptText } from '../src/utils/receiptTextParser';
+import { createQuickTransaction, softDeleteTransactions } from '../src/hooks/useTransaction';
 import {
   disconnectTelegram,
   fetchTelegramStatus,
@@ -75,11 +81,16 @@ export default function TelegramIntegrationScreen() {
   const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
   const { user, syncNow, syncState } = useAuth();
+  const { tags, tagKeywords, creditCards } = useFinanceData();
   const isPt = language === 'pt';
 
   const userId = user?.id ?? null;
   const requestIdRef = useRef(0);
   const openingTxRef = useRef(false);
+  const savingPasteRef = useRef(false);
+
+  const [pasteInput, setPasteInput] = useState('');
+  const [savingPaste, setSavingPaste] = useState(false);
 
   const [loading, setLoading] = useState(Boolean(userId));
   const [schemaMissing, setSchemaMissing] = useState(false);
@@ -281,6 +292,47 @@ export default function TelegramIntegrationScreen() {
 
   const successColor = isDark ? colors.greenDark : colors.green;
   const dangerColor = isDark ? colors.redDark : colors.red;
+
+  const parsedPaste = useMemo(() => {
+    if (!pasteInput.trim()) return null;
+    return parsePastedReceiptText(pasteInput, {
+      todayYmd: toDateKey(new Date()),
+      defaultType: link?.defaultType ?? 'daily',
+      tags,
+      tagKeywords,
+      creditCards,
+    });
+  }, [pasteInput, link?.defaultType, tags, tagKeywords, creditCards]);
+
+  const handleSavePastedReceipt = async () => {
+    if (!parsedPaste || savingPasteRef.current) return;
+    savingPasteRef.current = true;
+    setSavingPaste(true);
+    try {
+      const createdIds = await createQuickTransaction({
+        amount: parsedPaste.amount,
+        type: parsedPaste.type,
+        dateYmd: parsedPaste.dateYmd,
+        description: parsedPaste.description,
+        tagId: parsedPaste.tagId,
+        cardId: parsedPaste.cardId,
+        installments: parsedPaste.installments,
+      });
+      setPasteInput('');
+      showToast({
+        message: `${parsedPaste.description} · ${formatCurrency(parsedPaste.amount, language)}`,
+        actionLabel: t('toast.undo'),
+        onAction: () => {
+          void softDeleteTransactions(createdIds);
+        },
+      });
+    } catch {
+      showToast({ message: t('tx.save_error') });
+    } finally {
+      savingPasteRef.current = false;
+      setSavingPaste(false);
+    }
+  };
 
   const renderStatusPill = (status: TelegramImportItem['status']) => {
     const bg =
@@ -696,6 +748,66 @@ export default function TelegramIntegrationScreen() {
           </View>
         )}
 
+        {/* In-App Receipt / SMS Quick-Paste Parser */}
+        <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <View style={styles.heroHeader}>
+            <ClipboardPaste size={18} color={colors.brandText} />
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
+                {t('telegram.paste_title')}
+              </Text>
+              <Text style={[styles.cardSubtitle, { color: colors.textSecondary }]}>
+                {t('telegram.paste_subtitle')}
+              </Text>
+            </View>
+          </View>
+
+          <TextInput
+            value={pasteInput}
+            onChangeText={setPasteInput}
+            multiline
+            numberOfLines={3}
+            placeholder={t('telegram.paste_placeholder')}
+            placeholderTextColor={colors.textMuted}
+            style={[
+              styles.pasteInput,
+              {
+                color: colors.textPrimary,
+                backgroundColor: colors.bg,
+                borderColor: parsedPaste ? colors.brand : colors.border,
+              },
+            ]}
+          />
+
+          {parsedPaste && (
+            <View style={[styles.pastePreview, { backgroundColor: colors.bg, borderColor: colors.border }]}>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text numberOfLines={1} style={[styles.importDesc, { color: colors.textPrimary }]}>
+                  {parsedPaste.description}
+                </Text>
+                <Text style={[styles.importProvider, { color: colors.textSecondary, marginTop: 2 }]}>
+                  {formatCurrency(parsedPaste.amount, language)}
+                  {parsedPaste.tagName ? ` • ${parsedPaste.tagName}` : ''}
+                  {parsedPaste.cardName ? ` • ${parsedPaste.cardName}` : ''}
+                  {parsedPaste.installments ? ` • ${parsedPaste.installments}x` : ''}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => void handleSavePastedReceipt()}
+                disabled={savingPaste}
+                style={({ pressed }) => [
+                  styles.pasteSaveBtn,
+                  { backgroundColor: colors.brand, opacity: pressed || savingPaste ? 0.8 : 1 },
+                ]}
+              >
+                <Text style={[styles.pasteSaveText, { color: colors.brandOn }]}>
+                  {t('telegram.paste_save')}
+                </Text>
+              </Pressable>
+            </View>
+          )}
+        </View>
+
         {/* Collapsible Setup & Usage Guide */}
         <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
           <Pressable
@@ -919,4 +1031,29 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   guideStep: { fontSize: 13, lineHeight: 19 },
+  pasteInput: {
+    marginTop: 12,
+    minHeight: 74,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13,
+    textAlignVertical: 'top',
+  },
+  pastePreview: {
+    marginTop: 10,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  pasteSaveBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 10,
+  },
+  pasteSaveText: { fontSize: 13, fontWeight: '700' },
 });

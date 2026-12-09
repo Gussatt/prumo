@@ -40,6 +40,7 @@ import { computeMonthlySpendingInsights } from '../../src/utils/spendingInsights
 import { SpendingInsightsSection } from '../../src/components/Performance/SpendingInsightsSection';
 import { computeSixMonthComparison } from '../../src/utils/spendingCharts';
 import { SixMonthComparisonChart } from '../../src/components/Charts/SixMonthComparisonChart';
+import { SavingsGoalsSection } from '../../src/components/Performance/SavingsGoalsSection';
 
 const DESKTOP_BREAKPOINT = 900;
 
@@ -570,6 +571,9 @@ export default function PerformanceScreen() {
               activeMonthKey={activeMonthKey}
               onSelectMonth={handleSelectChartMonth}
             />
+
+            {/* Savings Goals & Reserve Buckets */}
+            <SavingsGoalsSection />
 
             {/* Monthly Movements Card */}
             <Text style={[styles.sectionHeader, { color: colors.textSecondary, marginTop: 22 }]}>

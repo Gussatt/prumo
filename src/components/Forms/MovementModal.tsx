@@ -13,6 +13,7 @@ import {
   Calendar,
   Check,
   ChevronDown,
+  ClipboardPaste,
   Copy,
   CreditCard as CardIcon,
   Layers,
@@ -36,8 +37,9 @@ import { AppIcon, type AppIconName } from '../AppIcon';
 import { TagTrapezoid } from '../Ledger/TagTrapezoid';
 import { CalendarPicker } from './CalendarPicker';
 import { formatAmountDigits, formatCurrency } from '../../utils/format';
-import { toLocalNoonDate } from '../../utils/dateKey';
+import { toDateKey, toLocalNoonDate } from '../../utils/dateKey';
 import { computeRecentPresets } from '../../utils/recentPresets';
+import { parsePastedReceiptText } from '../../utils/receiptTextParser';
 import { useTransaction } from '../../hooks/useTransaction';
 import {
   useTransactionFormState,
@@ -217,7 +219,41 @@ export const MovementModal: React.FC<MovementModalProps> = ({
   >(null);
   const [tagSearch, setTagSearch] = useState('');
   const [newCardName, setNewCardName] = useState('');
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteText, setPasteText] = useState('');
   const busyRef = useRef(false);
+
+  const parsedReceipt = useMemo(() => {
+    if (!pasteOpen || !pasteText.trim()) return null;
+    return parsePastedReceiptText(pasteText, {
+      todayYmd: toDateKey(pickerDate),
+      defaultType: type,
+      tags,
+      tagKeywords,
+      creditCards: cards,
+    });
+  }, [pasteOpen, pasteText, pickerDate, type, tags, tagKeywords, cards]);
+
+  const handleApplyPastedReceipt = () => {
+    if (!parsedReceipt) return;
+    applyPreset({
+      key: 'pasted-receipt',
+      description: parsedReceipt.description,
+      amount: parsedReceipt.amount,
+      type: parsedReceipt.type,
+      tagId: parsedReceipt.tagId ?? '',
+      cardId: parsedReceipt.cardId ?? null,
+      count: 1,
+      lastDate: parsedReceipt.dateYmd,
+    });
+    setPickerDate(toLocalNoonDate(parsedReceipt.dateYmd));
+    if (parsedReceipt.installments && parsedReceipt.installments >= 2) {
+      setRepeatKind('installment');
+      setInstallmentCount(parsedReceipt.installments);
+    }
+    setPasteText('');
+    setPasteOpen(false);
+  };
 
   useEffect(() => {
     if (visible) {
@@ -554,6 +590,51 @@ export const MovementModal: React.FC<MovementModalProps> = ({
             { color: colors.textPrimary, borderColor: colors.border, backgroundColor: colors.surface },
           ]}
         />
+
+        {/* Compact Receipt / SMS Paste Helper (Add mode only) */}
+        {!editId && (
+          <View style={styles.pasteWrap}>
+            <Pressable
+              onPress={() => setPasteOpen((prev) => !prev)}
+              accessibilityRole="button"
+              style={({ pressed }) => [
+                styles.pasteToggle,
+                { borderColor: colors.border, backgroundColor: colors.surface, opacity: pressed ? 0.8 : 1 },
+              ]}
+            >
+              <ClipboardPaste size={13} color={colors.brandText} />
+              <Text style={[styles.pasteToggleText, { color: colors.textSecondary }]}>
+                {t('form.paste_receipt_toggle')}
+              </Text>
+            </Pressable>
+            {pasteOpen && (
+              <View style={[styles.pasteBox, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+                <TextInput
+                  value={pasteText}
+                  onChangeText={setPasteText}
+                  multiline
+                  numberOfLines={2}
+                  placeholder={t('telegram.paste_placeholder')}
+                  placeholderTextColor={colors.textMuted}
+                  style={[styles.pasteBoxInput, { color: colors.textPrimary }]}
+                />
+                {parsedReceipt && (
+                  <Pressable
+                    onPress={handleApplyPastedReceipt}
+                    style={({ pressed }) => [
+                      styles.pasteApplyBtn,
+                      { backgroundColor: colors.brand, opacity: pressed ? 0.85 : 1 },
+                    ]}
+                  >
+                    <Text style={[styles.pasteApplyText, { color: colors.brandOn }]}>
+                      {`${t('form.paste_receipt_apply')} · ${parsedReceipt.description} (${formatCurrency(parsedReceipt.amount, language)})`}
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+            )}
+          </View>
+        )}
 
         {/* Credit Card Selector (only for `credit`) */}
         {type === 'credit' && (
@@ -1179,4 +1260,34 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   submitBtnText: { fontSize: 15, fontWeight: '700' },
+  pasteWrap: { gap: 6 },
+  pasteToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  pasteToggleText: { fontSize: 12, fontWeight: '600' },
+  pasteBox: {
+    borderRadius: 10,
+    borderWidth: 1,
+    padding: 8,
+    gap: 8,
+  },
+  pasteBoxInput: {
+    fontSize: 12.5,
+    minHeight: 48,
+    textAlignVertical: 'top',
+  },
+  pasteApplyBtn: {
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  pasteApplyText: { fontSize: 12, fontWeight: '700' },
 });

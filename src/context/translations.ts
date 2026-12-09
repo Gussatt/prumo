@@ -652,6 +652,38 @@ export const translations = {
       'Gráfico de barras comparando entradas e gastos dos últimos 6 meses',
     'charts.a11y_toggle_series': 'Alternar série {series}',
     'charts.a11y_view_month': 'Abrir mês {month}',
+
+    // In-App Receipt / SMS Quick-Paste Parser
+    'form.paste_receipt_toggle': 'Colar recibo / SMS',
+    'form.paste_receipt_apply': 'Aplicar',
+    'telegram.paste_title': 'Colar recibo, SMS ou texto rápido',
+    'telegram.paste_subtitle':
+      'Cole uma notificação de Pix/cartão ou digite "café 18,50" para lançar direto no Prumo.',
+    'telegram.paste_placeholder':
+      'Ex: Compra aprovada no cartão Nubank de R$ 47,90 em PADARIA ESTRELA',
+    'telegram.paste_save': 'Lançar',
+
+    // Savings Goals & Reserve Buckets
+    'goals.section_title': 'Metas de economia',
+    'goals.add_cta': 'Nova meta',
+    'goals.empty_title': 'Crie sua primeira meta de economia',
+    'goals.empty_body':
+      'Acompanhe reserva de emergência, viagem ou investimentos com ritmo mensal e previsão de conclusão.',
+    'goals.completed_label': 'Meta atingida!',
+    'goals.pace_label': 'Ritmo (3m)',
+    'goals.eta_label': 'Previsão',
+    'goals.no_pace_label': 'Registre lançamentos de Economia para projetar a conclusão.',
+    'goals.modal_title_new': 'Nova meta de economia',
+    'goals.modal_title_edit': 'Editar meta',
+    'goals.field_name': 'Nome da meta',
+    'goals.field_name_placeholder': 'Ex: Reserva de emergência',
+    'goals.field_target': 'Valor objetivo (R$)',
+    'goals.field_initial': 'Saldo inicial já guardado (opcional)',
+    'goals.field_tag_optional': 'Vincular a uma tag (opcional)',
+    'goals.all_savings': 'Todas as economias',
+    'goals.validation_error': 'Informe um nome e um valor objetivo maior que zero.',
+    'goals.delete_title': 'Excluir meta?',
+    'goals.delete_confirm': 'A meta será removida, mas seus lançamentos continuam intactos.',
   },
   en: {
     // Tabs
@@ -1302,6 +1334,38 @@ export const translations = {
       'Bar chart comparing income and spending over the last 6 months',
     'charts.a11y_toggle_series': 'Toggle {series} series',
     'charts.a11y_view_month': 'Open month {month}',
+
+    // In-App Receipt / SMS Quick-Paste Parser
+    'form.paste_receipt_toggle': 'Paste receipt / SMS',
+    'form.paste_receipt_apply': 'Apply',
+    'telegram.paste_title': 'Paste receipt, SMS, or quick text',
+    'telegram.paste_subtitle':
+      'Paste a bank/Pix notification or type "coffee 18.50" to log directly into Prumo.',
+    'telegram.paste_placeholder':
+      'e.g. Approved card purchase of R$ 47,90 at PADARIA ESTRELA',
+    'telegram.paste_save': 'Log entry',
+
+    // Savings Goals & Reserve Buckets
+    'goals.section_title': 'Savings goals',
+    'goals.add_cta': 'New goal',
+    'goals.empty_title': 'Create your first savings goal',
+    'goals.empty_body':
+      'Track an emergency fund, trip, or investment target with monthly pace and projected completion.',
+    'goals.completed_label': 'Goal reached!',
+    'goals.pace_label': 'Pace (3m)',
+    'goals.eta_label': 'ETA',
+    'goals.no_pace_label': 'Record Savings entries to project your completion date.',
+    'goals.modal_title_new': 'New savings goal',
+    'goals.modal_title_edit': 'Edit goal',
+    'goals.field_name': 'Goal name',
+    'goals.field_name_placeholder': 'e.g. Emergency fund',
+    'goals.field_target': 'Target amount',
+    'goals.field_initial': 'Initial saved balance (optional)',
+    'goals.field_tag_optional': 'Link to a tag (optional)',
+    'goals.all_savings': 'All savings',
+    'goals.validation_error': 'Enter a name and a target amount greater than zero.',
+    'goals.delete_title': 'Delete goal?',
+    'goals.delete_confirm': 'The goal will be removed, while your transactions stay intact.',
   },
 } as const;
 

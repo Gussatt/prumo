@@ -164,7 +164,11 @@ function parseFlexibleAmount(raw: unknown): number | null {
         : cleaned.replace(/,/g, '');
   } else if (lastComma > -1) {
     const decimals = cleaned.length - lastComma - 1;
-    normalized = decimals === 3 ? cleaned.replace(/,/g, '') : cleaned.replace(',', '.');
+    const intPart = cleaned.slice(0, lastComma);
+    normalized =
+      decimals === 3 && intPart !== '0' && intPart !== '-0'
+        ? cleaned.replace(/,/g, '')
+        : cleaned.replace(',', '.');
   } else if (lastDot > -1) {
     const decimals = cleaned.length - lastDot - 1;
     if (decimals === 3 && cleaned.split('.').length >= 2) {
@@ -174,7 +178,8 @@ function parseFlexibleAmount(raw: unknown): number | null {
 
   const parsed = Number(normalized);
   if (!Number.isFinite(parsed) || parsed <= 0 || parsed > MAX_TRANSACTION_AMOUNT) return null;
-  return Math.round(parsed * 100) / 100;
+  const rounded = Math.round(parsed * 100) / 100;
+  return rounded > 0 ? rounded : null;
 }
 
 function normalizeDateYmd(raw: unknown, fallbackYmd: string): string {
