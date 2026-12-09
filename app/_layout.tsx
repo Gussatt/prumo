@@ -144,6 +144,7 @@ function WebDocumentTitle() {
     else if (pathname === '/diario-medio') section = t('diario_medio.title');
     else if (pathname === '/daily-calculation') section = t('daily_calc.title');
     else if (pathname === '/credit-cards') section = t('routes.cards');
+    else if (pathname === '/telegram') section = t('telegram.title');
     else if (pathname === '/transactions') section = t('routes.transactions');
     else if (pathname === '/add') section = t('tx.new');
     else if (pathname === '/add-budget-category') section = t('routes.add_budget_category');
@@ -183,6 +184,7 @@ function RootNavigator() {
         <Stack.Screen name="diario-medio" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="daily-calculation" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="credit-cards" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="telegram" options={{ animation: 'slide_from_right' }} />
       </Stack>
       <ResetPasswordModal />
       <AppAlertHost />

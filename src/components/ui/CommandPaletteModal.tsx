@@ -12,6 +12,7 @@ import {
 import { usePathname, useRouter } from 'expo-router';
 import { format } from 'date-fns';
 import {
+  Bot,
   Calendar,
   CreditCard as CreditCardIcon,
   Moon,
@@ -202,6 +203,16 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         run: () => {
           handleClose();
           router.push('/credit-cards');
+        },
+      },
+      {
+        id: 'telegram',
+        label: t('search.action_telegram'),
+        keywords: 'telegram bot ia ai print screenshot comprovante recibo foto',
+        renderIcon: (color) => <Bot size={17} color={color} strokeWidth={2} />,
+        run: () => {
+          handleClose();
+          router.push('/telegram');
         },
       },
       {

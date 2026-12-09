@@ -35,6 +35,7 @@ import {
   Compass,
   Sparkles,
   Palette,
+  Bot,
 } from 'lucide-react-native';
 import { ThemeSchemePicker } from '../../src/components/ui/ThemeSchemePicker';
 import { emitOpenOnboarding, emitResetOnboarding } from '../../src/utils/onboardingSchedule';
@@ -513,6 +514,13 @@ export default function MenuScreen() {
                   : 'Manage cards and due dates'
               }
               onClick={() => router.push('/credit-cards')}
+            />
+            <SettingItem
+              icon={Bot}
+              label={t('menu.telegram')}
+              value={t('menu.telegram_sub')}
+              color={colors.brandText}
+              onClick={() => router.push('/telegram')}
             />
             <SettingItem
               icon={isDark ? Moon : Sun}

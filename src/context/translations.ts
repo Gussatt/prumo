@@ -369,6 +369,63 @@ export const translations = {
     'shortcuts.hint_navigate': '↑↓ navegar',
     'shortcuts.hint_select': '↵ abrir',
     'shortcuts.hint_close': 'Esc fechar',
+
+    // Telegram + AI Bot Integration
+    'menu.telegram': 'Bot do Telegram (IA)',
+    'menu.telegram_sub': 'Envie prints de compras e comprovantes para lançar com IA',
+    'search.action_telegram': 'Bot do Telegram (IA)',
+    'telegram.title': 'Bot do Telegram (IA)',
+    'telegram.back': 'Voltar',
+    'telegram.hero_title': 'Lance compras mandando prints',
+    'telegram.hero_subtitle':
+      'Envie prints de Pix, notificações de cartão, cupons fiscais ou textos curtos no Telegram. A IA extrai valor, data, descrição e tag automaticamente.',
+    'telegram.feature_screenshots': 'Prints e cupons',
+    'telegram.feature_text': 'Texto rápido',
+    'telegram.feature_autotag': 'Auto-tag e cartão',
+    'telegram.login_required_title': 'Entre na sua conta Prumo',
+    'telegram.login_required_desc':
+      'O bot do Telegram salva seus lançamentos na nuvem e sincroniza automaticamente com o app. Faça login para conectar.',
+    'telegram.login_cta': 'Entrar ou criar conta',
+    'telegram.schema_missing_title': 'Configuração do servidor pendente',
+    'telegram.schema_missing_desc':
+      'Aplique a migração 0006_telegram_bot.sql no Supabase e faça deploy da Edge Function telegram-webhook para ativar o bot.',
+    'telegram.view_setup_guide': 'Ver passo a passo de configuração',
+    'telegram.connected_title': 'Telegram conectado',
+    'telegram.connected_badge': 'Ativo',
+    'telegram.default_type_label': 'Tipo padrão para prints ambíguos',
+    'telegram.default_type_saved': 'Tipo padrão atualizado',
+    'telegram.sync_now': 'Sincronizar agora',
+    'telegram.synced': 'Sincronizado com a nuvem',
+    'telegram.disconnect_btn': 'Desconectar',
+    'telegram.disconnect_title': 'Desconectar Telegram?',
+    'telegram.disconnect_confirm':
+      'O bot deixará de registrar novas mensagens na sua conta. Seus lançamentos já salvos continuam intactos.',
+    'telegram.disconnected': 'Telegram desconectado',
+    'telegram.connect_title': 'Conectar seu Telegram',
+    'telegram.connect_desc':
+      'Gere um código temporário de 8 caracteres e envie para o seu bot do Prumo no Telegram.',
+    'telegram.generate_code': 'Gerar código de conexão',
+    'telegram.send_command_hint': 'Envie este comando no chat com o bot:',
+    'telegram.code_ttl': 'Válido por 10 minutos • uso único',
+    'telegram.copy_command': 'Copiar comando',
+    'telegram.copied': 'Comando copiado!',
+    'telegram.open_telegram': 'Abrir Telegram',
+    'telegram.open_failed': 'Não foi possível abrir o Telegram.',
+    'telegram.check_connection': 'Já enviei, verificar conexão',
+    'telegram.recent_imports': 'Importações recentes do Telegram',
+    'telegram.no_imports': 'Nenhum print ou mensagem importada ainda.',
+    'telegram.source_screenshot': 'Print enviado no Telegram',
+    'telegram.status_imported': 'Importado',
+    'telegram.status_undone': 'Desfeito',
+    'telegram.status_failed': 'Falhou',
+    'telegram.guide_title': 'Como configurar e usar o bot',
+    'telegram.guide_step_1': 'Crie um bot no @BotFather do Telegram e copie o TELEGRAM_BOT_TOKEN.',
+    'telegram.guide_step_2':
+      'Aplique supabase/migrations/0006_telegram_bot.sql no seu projeto Supabase.',
+    'telegram.guide_step_3':
+      'Configure GEMINI_API_KEY (ou OPENAI_API_KEY), TELEGRAM_BOT_TOKEN e TELEGRAM_WEBHOOK_SECRET no Supabase e faça deploy de telegram-webhook.',
+    'telegram.guide_step_4':
+      'Rode node scripts/setup-telegram-bot.mjs para registrar o webhook e depois gere o código acima. Veja docs/telegram-ai-setup.md para detalhes.',
   },
   en: {
     // Tabs
@@ -738,6 +795,62 @@ export const translations = {
     'shortcuts.hint_navigate': '↑↓ navigate',
     'shortcuts.hint_select': '↵ open',
     'shortcuts.hint_close': 'Esc close',
+
+    // Telegram + AI Bot Integration
+    'menu.telegram': 'Telegram Bot (AI)',
+    'menu.telegram_sub': 'Send purchase screenshots & receipts to log with AI',
+    'search.action_telegram': 'Telegram Bot (AI)',
+    'telegram.title': 'Telegram Bot (AI)',
+    'telegram.back': 'Back',
+    'telegram.hero_title': 'Log purchases by sending screenshots',
+    'telegram.hero_subtitle':
+      'Send Pix receipts, card notifications, receipt photos, or short text messages on Telegram. Vision AI extracts amount, date, merchant, and tag automatically.',
+    'telegram.feature_screenshots': 'Screenshots & receipts',
+    'telegram.feature_text': 'Quick text',
+    'telegram.feature_autotag': 'Auto-tag & card',
+    'telegram.login_required_title': 'Sign in to your Prumo account',
+    'telegram.login_required_desc':
+      'The Telegram bot saves entries to your cloud account and syncs them to the app automatically. Sign in to connect.',
+    'telegram.login_cta': 'Sign in or create account',
+    'telegram.schema_missing_title': 'Server setup pending',
+    'telegram.schema_missing_desc':
+      'Apply migration 0006_telegram_bot.sql in Supabase and deploy the telegram-webhook Edge Function to enable the bot.',
+    'telegram.view_setup_guide': 'View setup guide',
+    'telegram.connected_title': 'Telegram connected',
+    'telegram.connected_badge': 'Active',
+    'telegram.default_type_label': 'Default type for ambiguous screenshots',
+    'telegram.default_type_saved': 'Default type updated',
+    'telegram.sync_now': 'Sync now',
+    'telegram.synced': 'Synced with cloud',
+    'telegram.disconnect_btn': 'Disconnect',
+    'telegram.disconnect_title': 'Disconnect Telegram?',
+    'telegram.disconnect_confirm':
+      'The bot will stop logging new messages to your account. Existing entries remain intact.',
+    'telegram.disconnected': 'Telegram disconnected',
+    'telegram.connect_title': 'Connect your Telegram',
+    'telegram.connect_desc':
+      'Generate a temporary 8-character code and send it to your Prumo bot on Telegram.',
+    'telegram.generate_code': 'Generate pairing code',
+    'telegram.send_command_hint': 'Send this command in your bot chat:',
+    'telegram.code_ttl': 'Valid for 10 minutes • single use',
+    'telegram.copy_command': 'Copy command',
+    'telegram.copied': 'Command copied!',
+    'telegram.open_telegram': 'Open Telegram',
+    'telegram.open_failed': 'Could not open Telegram.',
+    'telegram.check_connection': 'I sent it, check connection',
+    'telegram.recent_imports': 'Recent Telegram imports',
+    'telegram.no_imports': 'No screenshots or messages imported yet.',
+    'telegram.source_screenshot': 'Screenshot sent on Telegram',
+    'telegram.status_imported': 'Imported',
+    'telegram.status_undone': 'Undone',
+    'telegram.status_failed': 'Failed',
+    'telegram.guide_title': 'How to set up and use the bot',
+    'telegram.guide_step_1': 'Create a bot via @BotFather on Telegram and copy TELEGRAM_BOT_TOKEN.',
+    'telegram.guide_step_2': 'Apply supabase/migrations/0006_telegram_bot.sql in your Supabase project.',
+    'telegram.guide_step_3':
+      'Set GEMINI_API_KEY (or OPENAI_API_KEY), TELEGRAM_BOT_TOKEN, and TELEGRAM_WEBHOOK_SECRET in Supabase and deploy telegram-webhook.',
+    'telegram.guide_step_4':
+      'Run node scripts/setup-telegram-bot.mjs to register the webhook, then generate your pairing code above. See docs/telegram-ai-setup.md for details.',
   },
 } as const;
 

@@ -5,7 +5,7 @@ const tseslint = require('typescript-eslint');
 const { defineConfig, globalIgnores } = require('eslint/config');
 
 module.exports = defineConfig([
-  globalIgnores(['dist', '.expo', 'node_modules', 'scripts']),
+  globalIgnores(['dist', '.expo', 'node_modules', 'scripts', 'supabase/functions']),
   {
     files: ['**/*.{ts,tsx}'],
     extends: [
