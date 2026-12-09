@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   ActivityIndicator,
   View,
@@ -216,6 +216,13 @@ export const MovementModal: React.FC<MovementModalProps> = ({
   >(null);
   const [tagSearch, setTagSearch] = useState('');
   const [newCardName, setNewCardName] = useState('');
+  const busyRef = useRef(false);
+
+  useEffect(() => {
+    if (visible) {
+      busyRef.current = false;
+    }
+  }, [visible]);
 
   const modalSessionKey = visible
     ? `open:${editId ?? 'new'}:${initialType}:${initialDateKey ?? ''}`
@@ -271,18 +278,24 @@ export const MovementModal: React.FC<MovementModalProps> = ({
   };
 
   const handleSubmit = () => {
-    if (isEditLoading) return;
+    if (isEditLoading || busyRef.current) return;
     submitForm(async (payload, installments, editScope) => {
+      if (busyRef.current) return;
+      busyRef.current = true;
       try {
         await saveTransaction(payload, installments, editScope);
         onClose();
       } catch (err) {
         appAlert(t('common.error'), err instanceof Error ? err.message : String(err));
+      } finally {
+        busyRef.current = false;
       }
     });
   };
 
   const runDelete = async (scope: 'single' | 'all') => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     try {
       const deletedIds = await deleteTransaction(scope);
       onClose();
@@ -297,11 +310,13 @@ export const MovementModal: React.FC<MovementModalProps> = ({
       }
     } catch (err) {
       appAlert(t('common.error'), err instanceof Error ? err.message : String(err));
+    } finally {
+      busyRef.current = false;
     }
   };
 
   const handleDelete = () => {
-    if (!editId || isEditLoading) return;
+    if (!editId || isEditLoading || busyRef.current) return;
     if (initialData?.installmentGroupId) {
       appAlert(t('common.confirm'), t('installment.delete_prompt'), [
         { text: t('common.cancel'), style: 'cancel' },
@@ -326,7 +341,8 @@ export const MovementModal: React.FC<MovementModalProps> = ({
   };
 
   const handleDuplicate = async () => {
-    if (!editId || !initialData || isEditLoading) return;
+    if (!editId || !initialData || isEditLoading || busyRef.current) return;
+    busyRef.current = true;
     try {
       const newId = await duplicateTransaction(initialData);
       onClose();
@@ -343,6 +359,8 @@ export const MovementModal: React.FC<MovementModalProps> = ({
       );
     } catch (err) {
       appAlert(t('common.error'), err instanceof Error ? err.message : String(err));
+    } finally {
+      busyRef.current = false;
     }
   };
 
@@ -449,6 +467,8 @@ export const MovementModal: React.FC<MovementModalProps> = ({
             return (
               <Pressable
                 key={k}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
                 onPress={() => {
                   setType(k);
                   if (openSection === 'card' && k !== 'credit') {
@@ -464,7 +484,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                   },
                 ]}
               >
-                <AppIcon name={m.icon} size={14} />
+                <AppIcon name={m.icon} size={14} color={active ? getContrastOnHex(pillColor) : undefined} />
                 <Text
                   numberOfLines={1}
                   style={[

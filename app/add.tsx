@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import { View, Text, StyleSheet, Pressable, ActivityIndicator } from 'react-native';
 import { appAlert } from '../src/components/ui/AppAlertHost';
 import { showToast } from '../src/components/ui/ToastHost';
@@ -23,10 +23,13 @@ export default function AddTransactionScreen() {
 
   const { tags } = useFinanceData();
 
+  const [defaultType] = useState(() => getLastUsedTransactionType());
+  const busyRef = useRef(false);
+
   const rawId = Array.isArray(id) ? id[0] : id;
   const rawType = Array.isArray(type) ? type[0] : type;
   const rawDate = Array.isArray(date) ? date[0] : date;
-  const effectiveType = rawType ?? (!rawId ? getLastUsedTransactionType() : undefined);
+  const effectiveType = rawType ?? (!rawId ? defaultType : undefined);
 
   const {
     initialData,
@@ -47,16 +50,22 @@ export default function AddTransactionScreen() {
     installments?: InstallmentSubmission,
     editScope?: InstallmentEditScope
   ) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     try {
       await saveTransaction(data, installments, editScope);
       safeBack();
     } catch (error) {
       console.error('Failed to save transaction:', error);
       appAlert(t('common.error'), t('tx.save_error'));
+    } finally {
+      busyRef.current = false;
     }
   };
 
   const runDelete = async (scope: 'single' | 'all') => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     try {
       const deletedIds = await deleteTransaction(scope);
       safeBack();
@@ -72,11 +81,13 @@ export default function AddTransactionScreen() {
     } catch (error) {
       console.error('Failed to delete transaction:', error);
       appAlert(t('common.error'), t('tx.delete_error'));
+    } finally {
+      busyRef.current = false;
     }
   };
 
   const handleDelete = () => {
-    if (!rawId) return;
+    if (!rawId || busyRef.current) return;
     if (initialData?.installmentGroupId) {
       appAlert(t('common.confirm'), t('installment.delete_prompt'), [
         { text: t('common.cancel'), style: 'cancel' },
@@ -101,7 +112,8 @@ export default function AddTransactionScreen() {
   };
 
   const handleDuplicate = () => {
-    if (!rawId || !initialData) return;
+    if (!rawId || !initialData || busyRef.current) return;
+    busyRef.current = true;
     void (async () => {
       try {
         const newId = await duplicateTransaction(initialData);
@@ -114,6 +126,8 @@ export default function AddTransactionScreen() {
       } catch (error) {
         console.error('Failed to duplicate transaction:', error);
         appAlert(t('common.error'), t('tx.save_error'));
+      } finally {
+        busyRef.current = false;
       }
     })();
   };

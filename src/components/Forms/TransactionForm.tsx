@@ -288,6 +288,8 @@ export const TransactionForm: React.FC<Props> = ({
             return (
               <Pressable
                 key={opt.type}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
                 onPress={() => setType(opt.type)}
                 style={({ pressed }) => [
                   styles.typePill,
@@ -298,7 +300,11 @@ export const TransactionForm: React.FC<Props> = ({
                   },
                 ]}
               >
-                <AppIcon name={opt.iconName} size={16} />
+                <AppIcon
+                  name={opt.iconName}
+                  size={16}
+                  color={active ? getContrastOnHex(pillColor) : undefined}
+                />
                 <Text
                   numberOfLines={1}
                   style={[
