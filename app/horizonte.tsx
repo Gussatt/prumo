@@ -1,13 +1,15 @@
-import React, { useMemo, useState, useRef, useEffect } from 'react';
+import React, { useMemo, useState, useRef, useEffect, useCallback } from 'react';
 import { Platform, View, Text, StyleSheet, Pressable, useWindowDimensions } from 'react-native';
 import { useSQL, useConfigValue } from '../src/db/db';
 import type { BudgetCategory, CreditCard, Transaction } from '../src/db/db';
 import { calculateProjection } from '../src/utils/projection';
 import { HorizonteGrid } from '../src/components/Ledger/HorizonteGrid';
 import { BalanceMovementsDrawer } from '../src/components/Ledger/BalanceMovementsDrawer';
+import { UpcomingBillsStrip } from '../src/components/Ledger/UpcomingBillsStrip';
 import { MovementModal } from '../src/components/Forms/MovementModal';
 import { calculateDailyBudget } from '../src/utils/budgetCalc';
 import { calculateOpeningBalance } from '../src/utils/recurrence';
+import { aggregateUpcomingBills } from '../src/utils/upcomingBills';
 import { useRouter } from 'expo-router';
 import { ArrowLeft, ChevronLeft, Plus } from 'lucide-react-native';
 import { useFilteredTransactions } from '../src/hooks/useFilteredTransactions';
@@ -97,6 +99,38 @@ export default function HorizonteScreen() {
     ],
   );
 
+  const upcomingBillsSummary = useMemo(
+    () =>
+      aggregateUpcomingBills({
+        transactions: filteredTransactions,
+        creditCards,
+        today: now,
+      }),
+    [filteredTransactions, creditCards, now],
+  );
+
+  const handlePressUpcomingTransaction = useCallback(
+    (sourceId: string) => {
+      if (isDesktop) {
+        setModalState({
+          visible: true,
+          editId: sourceId,
+          initialType: 'expense',
+        });
+      } else {
+        router.push(`/add?id=${encodeURIComponent(sourceId)}`);
+      }
+    },
+    [isDesktop, router],
+  );
+
+  const handlePressUpcomingCard = useCallback(
+    (cardId: string) => {
+      router.push(`/credit-cards?cardId=${encodeURIComponent(cardId)}`);
+    },
+    [router],
+  );
+
   const handleBack = () => {
     if (router.canGoBack()) router.back();
     else router.replace('/');
@@ -159,6 +193,13 @@ export default function HorizonteScreen() {
           })}
         </View>
       )}
+
+      <UpcomingBillsStrip
+        summary={upcomingBillsSummary}
+        onPressTransaction={handlePressUpcomingTransaction}
+        onPressCard={handlePressUpcomingCard}
+        isDesktop={isDesktop}
+      />
 
       <HorizonteGrid
         projections={projections}

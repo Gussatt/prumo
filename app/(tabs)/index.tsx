@@ -19,6 +19,7 @@ import {
 } from 'date-fns';
 import { LedgerRow, type TransactionType } from '../../src/components/Ledger/LedgerRow';
 import { DesktopLedgerGrid } from '../../src/components/Ledger/DesktopLedgerGrid';
+import { UpcomingBillsStrip } from '../../src/components/Ledger/UpcomingBillsStrip';
 import { FilterSheet, type FilterType } from '../../src/components/Ledger/FilterSheet';
 import { OnboardingModal } from '../../src/components/Onboarding/OnboardingModal';
 import { OnboardingNudgeBanner } from '../../src/components/Onboarding/OnboardingNudgeBanner';
@@ -52,6 +53,7 @@ import { useAppTheme } from '../../src/styles/theme';
 import { toDateKey } from '../../src/utils/dateKey';
 import { formatCurrency, formatMonthShort } from '../../src/utils/format';
 import { computeDailyLedger } from '../../src/utils/ledgerEngine';
+import { aggregateUpcomingBills } from '../../src/utils/upcomingBills';
 
 const COMPACT_DAYS_KEY = '@prumo_mobile_compact_days';
 const SINGLE_FILTER_ROW_HEIGHT = 49;
@@ -224,6 +226,32 @@ export default function LedgerScreen() {
     dailyAllowance: dailyPredictionValue,
     futureBalances9: futureBalances,
   } = useFinanceData();
+
+  const todayKey = useMemo(() => toDateKey(new Date()), []);
+
+  const upcomingBillsSummary = useMemo(
+    () =>
+      aggregateUpcomingBills({
+        transactions: filteredAllTransactions,
+        creditCards,
+        today: todayKey,
+      }),
+    [filteredAllTransactions, creditCards, todayKey],
+  );
+
+  const handlePressUpcomingTransaction = useCallback(
+    (sourceId: string) => {
+      router.push(`/add?id=${encodeURIComponent(sourceId)}`);
+    },
+    [router],
+  );
+
+  const handlePressUpcomingCard = useCallback(
+    (cardId: string) => {
+      router.push(`/credit-cards?cardId=${encodeURIComponent(cardId)}`);
+    },
+    [router],
+  );
 
   const mobileLedger = useMemo(() => {
     if (isDesktop) return null;
@@ -440,6 +468,8 @@ export default function LedgerScreen() {
           onShiftMonths={changeMonth}
           onSelectStartMonth={(nextDate) => setCurrentDate(startOfMonth(nextDate))}
           jumpTodayTick={jumpTodayTick}
+          upcomingBillsSummary={upcomingBillsSummary}
+          onPressUpcomingCard={handlePressUpcomingCard}
         />
         {onboardingModal}
       </View>
@@ -519,6 +549,12 @@ export default function LedgerScreen() {
           </Pressable>
         </View>
       </View>
+
+      <UpcomingBillsStrip
+        summary={upcomingBillsSummary}
+        onPressTransaction={handlePressUpcomingTransaction}
+        onPressCard={handlePressUpcomingCard}
+      />
 
       <View
         style={[

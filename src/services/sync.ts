@@ -49,6 +49,7 @@ export const LOCAL_ONLY_CONFIG_KEYS = new Set([
   'last_synced_at',
   'onboarding_seen',
   'onboarding_nudge_dismissed',
+  'imported_statement_refs',
 ]);
 
 /**

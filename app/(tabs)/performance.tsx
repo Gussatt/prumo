@@ -35,7 +35,11 @@ import { getDirectionOffset } from '../../src/utils/motionConfig';
 import { formatCurrency, formatMonthShort } from '../../src/utils/format';
 import { expandRecurringTransactions } from '../../src/utils/recurrence';
 import { computeDailyAverage } from '../../src/utils/ledgerEngine';
-import { getDateKey, toDateKey } from '../../src/utils/dateKey';
+import { getDateKey, parseDateKey, toDateKey } from '../../src/utils/dateKey';
+import { computeMonthlySpendingInsights } from '../../src/utils/spendingInsights';
+import { SpendingInsightsSection } from '../../src/components/Performance/SpendingInsightsSection';
+import { computeSixMonthComparison } from '../../src/utils/spendingCharts';
+import { SixMonthComparisonChart } from '../../src/components/Charts/SixMonthComparisonChart';
 
 const DESKTOP_BREAKPOINT = 900;
 
@@ -269,8 +273,33 @@ export default function PerformanceScreen() {
     : `${savedPercentNum.toFixed(2)}%`;
 
   const today = new Date();
+  const todayKey = toDateKey(today);
   const elapsedDays = isSameMonth(currentDate, today) ? Math.max(1, today.getDate()) : daysInMonth;
   const avgDaily = computeDailyAverage(dailyForAvg, currentDate, today);
+
+  const insights = useMemo(
+    () =>
+      computeMonthlySpendingInsights({
+        transactions: allTransactions,
+        tags,
+        monthDate: currentDate,
+        dailyAllowance: dailyPlanned,
+        today: parseDateKey(todayKey),
+      }),
+    [allTransactions, tags, currentDate, dailyPlanned, todayKey],
+  );
+
+  const sixMonthComparison = useMemo(
+    () =>
+      computeSixMonthComparison({
+        transactions: allTransactions,
+        tags,
+        anchorMonth: currentDate,
+      }),
+    [allTransactions, tags, currentDate],
+  );
+
+  const activeMonthKey = useMemo(() => toDateKey(start).slice(0, 7), [start]);
 
   const perfSubtitle = !hasAnyActivity
     ? t('perf.no_activity')
@@ -312,6 +341,17 @@ export default function PerformanceScreen() {
     setMonthDir(delta > 0 ? 1 : -1);
     setCurrentDate((prev) => new Date(prev.getFullYear(), prev.getMonth() + delta, 1));
   }, []);
+
+  const handleSelectChartMonth = useCallback(
+    (targetDate: Date) => {
+      const targetOrd = targetDate.getFullYear() * 12 + targetDate.getMonth();
+      const currentOrd = currentDate.getFullYear() * 12 + currentDate.getMonth();
+      if (targetOrd === currentOrd) return;
+      setMonthDir(targetOrd > currentOrd ? 1 : -1);
+      setCurrentDate(new Date(targetDate.getFullYear(), targetDate.getMonth(), 1));
+    },
+    [currentDate],
+  );
 
   const openMovement = (filterType: DrawerFilterType) => {
     if (isDesktop) {
@@ -503,6 +543,33 @@ export default function PerformanceScreen() {
                 }
               />
             </View>
+
+            {/* Monthly Spending Insights & Burn-Rate Forecast */}
+            <SpendingInsightsSection
+              insights={insights}
+              onPressDailyTarget={() => router.push('/daily-calculation')}
+              onPressTag={(tagId) =>
+                router.push(`/transactions?tagId=${tagId}&date=${toDateKey(start)}&month=1`)
+              }
+              onPressLargestOutflow={(sourceId) => {
+                if (isDesktop) {
+                  setModalState({
+                    visible: true,
+                    editId: sourceId,
+                    initialType: 'expense',
+                  });
+                } else {
+                  router.push(`/add?id=${sourceId}`);
+                }
+              }}
+            />
+
+            {/* 6-Month Stacked Income vs Spending Comparison Chart */}
+            <SixMonthComparisonChart
+              data={sixMonthComparison}
+              activeMonthKey={activeMonthKey}
+              onSelectMonth={handleSelectChartMonth}
+            />
 
             {/* Monthly Movements Card */}
             <Text style={[styles.sectionHeader, { color: colors.textSecondary, marginTop: 22 }]}>

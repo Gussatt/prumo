@@ -67,7 +67,8 @@ const MAX_ITEMS_PER_MESSAGE = 25;
 export function parseFlexibleAmount(raw: unknown): number | null {
   if (typeof raw === 'number') {
     if (!Number.isFinite(raw) || raw <= 0 || raw > MAX_TRANSACTION_AMOUNT) return null;
-    return Math.round(raw * 100) / 100;
+    const rounded = Math.round(raw * 100) / 100;
+    return rounded > 0 ? rounded : null;
   }
   if (typeof raw !== 'string') return null;
 
@@ -102,7 +103,8 @@ export function parseFlexibleAmount(raw: unknown): number | null {
 
   const parsed = Number(normalized);
   if (!Number.isFinite(parsed) || parsed <= 0 || parsed > MAX_TRANSACTION_AMOUNT) return null;
-  return Math.round(parsed * 100) / 100;
+  const rounded = Math.round(parsed * 100) / 100;
+  return rounded > 0 ? rounded : null;
 }
 
 function normalizeDateYmd(raw: unknown, fallbackYmd: string): string {

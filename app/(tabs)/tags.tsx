@@ -39,6 +39,11 @@ import { expandRecurringTransactions } from '../../src/utils/recurrence';
 import { toDateKey } from '../../src/utils/dateKey';
 import { FadeSlideIn } from '../../src/components/ui/Motion';
 import { getDirectionOffset, MOTION } from '../../src/utils/motionConfig';
+import {
+  computeTagSpendingSparklines,
+  formatSparklineA11yLabel,
+} from '../../src/utils/spendingCharts';
+import { TagSparkline } from '../../src/components/Charts/TagSparkline';
 
 const DESKTOP_BREAKPOINT = 900;
 
@@ -81,6 +86,18 @@ export default function TagsScreen() {
     }
     return map;
   }, [transactions, start, end]);
+
+  const tagSparklines = useMemo(
+    () =>
+      computeTagSpendingSparklines({
+        transactions,
+        tags,
+        anchorMonth: currentDate,
+      }),
+    [transactions, tags, currentDate],
+  );
+
+  const sparklineWidth = isDesktop ? 76 : 60;
 
   const filteredTags = useMemo(
     () => tags.filter((tg) => tg.name.toLowerCase().includes(searchQuery.toLowerCase())),
@@ -332,8 +349,39 @@ export default function TagsScreen() {
                 { backgroundColor: colors.cardBg, borderColor: colors.border },
               ]}
             >
+              <View style={[styles.listHeaderRow, { borderBottomColor: colors.border }]}>
+                <Text style={[styles.listHeaderTag, { color: colors.textMuted }]}>
+                  {t('charts.tag_col')}
+                </Text>
+                <Text
+                  style={[
+                    styles.listHeaderSpark,
+                    { color: colors.textMuted, width: sparklineWidth },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {t('charts.sparkline_col')}
+                </Text>
+                <Text
+                  style={[styles.listHeaderAmount, { color: colors.textMuted }]}
+                  numberOfLines={1}
+                >
+                  {formatMonthShort(currentDate, language)}
+                </Text>
+                <View style={styles.listHeaderDotsSpacer} />
+              </View>
+
               {filteredTags.map((tag, idx) => {
                 const stats = tagStats.get(tag.id) ?? { total: 0, count: 0 };
+                const sparkline = tagSparklines.byTagId[tag.id];
+                const formattedAmount = formatCurrency(stats.total, language);
+                const sparkSummary = sparkline
+                  ? formatSparklineA11yLabel({ tagName: tag.name, series: sparkline, language })
+                  : '';
+                const rowA11yLabel = sparkSummary
+                  ? `${tag.name}, ${formattedAmount}. ${sparkSummary}`
+                  : `${tag.name}, ${formattedAmount}`;
+
                 return (
                   <View
                     key={tag.id}
@@ -346,6 +394,8 @@ export default function TagsScreen() {
                     ]}
                   >
                     <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={rowA11yLabel}
                       onPress={() =>
                         router.push(
                           `/transactions?tagId=${tag.id}&date=${toDateKey(start)}&month=1`,
@@ -364,20 +414,40 @@ export default function TagsScreen() {
                     >
                       <View style={styles.tagInfo}>
                         <TagTrapezoid color={tag.color || '#ADE695'} size={18} />
-                        <View>
-                          <Text style={[styles.tagName, { color: colors.textPrimary }]}>
+                        <View style={styles.tagNameCol}>
+                          <Text
+                            style={[styles.tagName, { color: colors.textPrimary }]}
+                            numberOfLines={1}
+                          >
                             {tag.name}
                           </Text>
                           {stats.count > 0 && (
-                            <Text style={[styles.tagCount, { color: colors.textMuted }]}>
+                            <Text
+                              style={[styles.tagCount, { color: colors.textMuted }]}
+                              numberOfLines={1}
+                            >
                               {stats.count} {t('tags.tx_count')}
                             </Text>
                           )}
                         </View>
                       </View>
 
-                      <Text style={[styles.tagAmount, { color: colors.textPrimary }]}>
-                        {formatCurrency(stats.total, language)}
+                      {sparkline && (
+                        <TagSparkline
+                          series={sparkline}
+                          tagName={tag.name}
+                          color={tag.color || '#ADE695'}
+                          width={sparklineWidth}
+                          height={24}
+                          accessible={false}
+                        />
+                      )}
+
+                      <Text
+                        style={[styles.tagAmount, { color: colors.textPrimary }]}
+                        numberOfLines={1}
+                      >
+                        {formattedAmount}
                       </Text>
                     </Pressable>
 
@@ -537,6 +607,37 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     overflow: 'hidden',
   },
+  listHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: 16,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    gap: 10,
+  },
+  listHeaderTag: {
+    flex: 1,
+    fontSize: 11,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  listHeaderSpark: {
+    fontSize: 11,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  listHeaderAmount: {
+    minWidth: 78,
+    fontSize: 11,
+    fontWeight: '700',
+    textAlign: 'right',
+    paddingRight: 8,
+  },
+  listHeaderDotsSpacer: {
+    width: 38,
+    flexShrink: 0,
+  },
   tagRow: {
     minHeight: 57,
     flexDirection: 'row',
@@ -550,11 +651,28 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 10,
   },
-  tagInfo: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  tagInfo: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  tagNameCol: {
+    flex: 1,
+    minWidth: 0,
+  },
   tagName: { fontSize: 15, fontWeight: '700' },
   tagCount: { fontSize: 12, marginTop: 1 },
-  tagAmount: { fontSize: 15, fontWeight: '700' },
+  tagAmount: {
+    minWidth: 78,
+    textAlign: 'right',
+    flexShrink: 0,
+    fontSize: 14,
+    fontWeight: '700',
+  },
   dotsBtn: {
     width: 38,
     height: 57,

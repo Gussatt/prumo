@@ -36,6 +36,119 @@ export async function restoreTransactions(ids: string[]): Promise<void> {
   });
 }
 
+export async function softDeleteTransactions(ids: string[]): Promise<void> {
+  const uniqueIds = Array.from(new Set(ids.filter((rowId) => Boolean(rowId))));
+  if (uniqueIds.length === 0) return;
+
+  const now = nowIso();
+  await db.withTransactionAsync(async () => {
+    for (const rowId of uniqueIds) {
+      await db.exec(
+        'UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
+        [now, now, rowId]
+      );
+    }
+  });
+}
+
+export interface QuickTransactionInput {
+  amount: number;
+  description: string;
+  dateYmd: string;
+  type: Transaction['type'];
+  tagId?: string | null;
+  cardId?: string | null;
+  installments?: number | null;
+}
+
+export async function createQuickTransaction(input: QuickTransactionInput): Promise<string[]> {
+  const amount = Number(input.amount);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error('Invalid quick transaction amount');
+  }
+
+  const parsedDate = parseDateKey(input.dateYmd);
+  if (Number.isNaN(parsedDate.getTime())) {
+    throw new Error('Invalid quick transaction date');
+  }
+
+  const currentUserId = await getCurrentUserId();
+  const now = nowIso();
+  const cleanDescription = input.description.trim();
+  const tagId = input.tagId || null;
+  const cardId = input.type === 'credit' ? (input.cardId || null) : null;
+
+  if (input.installments && input.installments >= 2) {
+    const count = Math.min(48, Math.trunc(input.installments));
+    const groupId = Crypto.randomUUID();
+    const generated = generateInstallmentTransactions({
+      amount,
+      count,
+      mode: 'total',
+      startDate: parsedDate,
+      type: input.type,
+      description: cleanDescription,
+      tagId,
+      groupId,
+      idGenerator: () => Crypto.randomUUID(),
+    });
+
+    await db.withTransactionAsync(async () => {
+      for (const tx of generated) {
+        await db.exec(
+          `INSERT INTO transactions (
+             id, user_id, amount, type, date, description, tag_id, card_id, is_recurring,
+             recurring_frequency, recurring_indefinite, recurring_count,
+             installment_group_id, installment_index, installment_total,
+             updated_at, deleted_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 1, NULL, ?, ?, ?, ?, NULL)`,
+          [
+            tx.id,
+            currentUserId,
+            tx.amount,
+            tx.type,
+            tx.date instanceof Date ? tx.date.toISOString() : tx.date,
+            tx.description,
+            tx.tagId || null,
+            cardId,
+            tx.installmentGroupId,
+            tx.installmentIndex,
+            tx.installmentTotal,
+            now,
+          ]
+        );
+      }
+    });
+
+    return generated.map((tx) => tx.id);
+  }
+
+  const newId = Crypto.randomUUID();
+  const dateIso = toLocalNoonIso(parsedDate);
+
+  await db.exec(
+    `INSERT INTO transactions (
+       id, user_id, amount, type, date, description, tag_id, card_id, is_recurring,
+       recurring_frequency, recurring_indefinite, recurring_count,
+       installment_group_id, installment_index, installment_total,
+       updated_at, deleted_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 1, NULL, NULL, NULL, NULL, ?, NULL)`,
+    [
+      newId,
+      currentUserId,
+      amount,
+      input.type,
+      dateIso,
+      cleanDescription,
+      tagId,
+      cardId,
+      now,
+    ]
+  );
+
+  return [newId];
+}
+
 export async function duplicateTransaction(data: Partial<Transaction>): Promise<string> {
   const newId = Crypto.randomUUID();
   const type: Transaction['type'] = data.type ?? 'expense';

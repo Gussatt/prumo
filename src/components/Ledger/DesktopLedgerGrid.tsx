@@ -47,6 +47,8 @@ import { AnimatedPop, FadeSlideIn } from '../ui/Motion';
 import { computeHorizontalMonthStep, getDirectionOffset } from '../../utils/motionConfig';
 import { computeDailyLedger } from '../../utils/ledgerEngine';
 import { shouldMountMonthBody } from '../../utils/ledgerWindow';
+import type { UpcomingBillsSummary } from '../../utils/upcomingBills';
+import { UpcomingBillsStrip } from './UpcomingBillsStrip';
 
 export type PeriodPreset = 'current_plus_11' | 'prev_plus_11' | 'current_year';
 
@@ -73,6 +75,8 @@ interface DesktopLedgerGridProps {
   onShiftMonths: (delta: number) => void;
   onSelectStartMonth?: (date: Date) => void;
   jumpTodayTick?: number;
+  upcomingBillsSummary?: UpcomingBillsSummary;
+  onPressUpcomingCard?: (cardId: string) => void;
 }
 
 const COLUMNS: { type: TransactionType; pt: string; en: string }[] = [
@@ -554,6 +558,8 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
   onShiftMonths,
   onSelectStartMonth,
   jumpTodayTick = 0,
+  upcomingBillsSummary,
+  onPressUpcomingCard,
 }) => {
   const { colors, isDark, colorScheme } = useAppTheme();
   const { language, t } = useLanguage();
@@ -1022,6 +1028,22 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
   const dayHeaderLabel = t('ledger.day');
   const balancesHeaderLabel = t('ledger.balances');
 
+  const handleOpenUpcomingTransaction = useCallback((sourceId: string) => {
+    setHasOpenedMovement(true);
+    setMovementModalState({
+      visible: true,
+      editId: sourceId,
+      initialType: 'expense',
+    });
+  }, []);
+
+  const handleOpenUpcomingCard = useCallback(
+    (cardId: string) => {
+      onPressUpcomingCard?.(cardId);
+    },
+    [onPressUpcomingCard],
+  );
+
   return (
     <View style={[styles.root, { backgroundColor: colors.bg }]}>
       {/* Desktop Top Bar (56px) */}
@@ -1082,6 +1104,15 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
 
         <View style={styles.rightSpacer} />
       </View>
+
+      {upcomingBillsSummary && (
+        <UpcomingBillsStrip
+          summary={upcomingBillsSummary}
+          onPressTransaction={handleOpenUpcomingTransaction}
+          onPressCard={handleOpenUpcomingCard}
+          isDesktop
+        />
+      )}
 
       {/* Horizontal Multi-Month Spreadsheet Viewport */}
       <FadeSlideIn

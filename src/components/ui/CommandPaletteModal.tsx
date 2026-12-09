@@ -27,8 +27,14 @@ import {
 import type { Transaction } from '../../db/db';
 import { useFinanceData } from '../../context/FinanceDataContext';
 import { useLanguage } from '../../context/LanguageContext';
+import { createQuickTransaction, softDeleteTransactions } from '../../hooks/useTransaction';
 import { useAppTheme } from '../../styles/theme';
-import { toLocalNoonDate } from '../../utils/dateKey';
+import {
+  formatQuickAddToastMessage,
+  parseCommandPaletteQuickAdd,
+  type QuickAddPreview,
+} from '../../utils/commandPaletteQuickAdd';
+import { toDateKey, toLocalNoonDate } from '../../utils/dateKey';
 import { formatCurrency } from '../../utils/format';
 import { emitJumpToToday } from '../../utils/jumpTodayBus';
 import {
@@ -37,7 +43,9 @@ import {
   type TransactionSearchHit,
 } from '../../utils/transactionSearch';
 import { TypeIcon } from '../Ledger/TypeIcon';
+import { appAlert } from './AppAlertHost';
 import { ResponsiveModal, isAnyWebModalOpen } from './ResponsiveModal';
+import { showToast } from './ToastHost';
 
 type OpenListener = () => void;
 const openListeners = new Set<OpenListener>();
@@ -81,6 +89,7 @@ interface QuickActionItem {
 }
 
 type PaletteEntry =
+  | { kind: 'quick_add'; key: string; preview: QuickAddPreview }
   | { kind: 'tx'; key: string; hit: TransactionSearchHit }
   | { kind: 'action'; key: string; action: QuickActionItem };
 
@@ -97,13 +106,14 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const { language, t } = useLanguage();
   const router = useRouter();
   const pathname = usePathname();
-  const { transactions, tags, creditCards } = useFinanceData();
+  const { transactions, tags, tagKeywords, creditCards } = useFinanceData();
 
   const [visible, setVisible] = useState(false);
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<TextInput>(null);
   const visibleRef = useRef(visible);
+  const savingRef = useRef(false);
 
   useEffect(() => {
     visibleRef.current = visible;
@@ -137,6 +147,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
   useEffect(() => {
     if (!visible) return;
+    savingRef.current = false;
     const timer = setTimeout(() => {
       inputRef.current?.focus();
     }, 60);
@@ -247,6 +258,17 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const trimmedQuery = query.trim();
   const normalizedQuery = useMemo(() => normalizeSearchText(query), [query]);
 
+  const quickAddPreview = useMemo<QuickAddPreview | null>(() => {
+    if (!visible || !trimmedQuery) return null;
+    return parseCommandPaletteQuickAdd({
+      query: trimmedQuery,
+      todayYmd: toDateKey(new Date()),
+      tags,
+      tagKeywords,
+      creditCards,
+    });
+  }, [visible, trimmedQuery, tags, tagKeywords, creditCards]);
+
   const txHits = useMemo(() => {
     if (!visible || !trimmedQuery) return [];
     return searchTransactions({
@@ -277,6 +299,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       }));
     }
     const items: PaletteEntry[] = [];
+    if (quickAddPreview) {
+      items.push({ kind: 'quick_add', key: 'quick-add', preview: quickAddPreview });
+    }
     for (const hit of txHits) {
       items.push({ kind: 'tx', key: `tx-${hit.transaction.id}`, hit });
     }
@@ -284,21 +309,63 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       items.push({ kind: 'action', key: `action-${action.id}`, action });
     }
     return items;
-  }, [trimmedQuery, txHits, filteredActions]);
+  }, [trimmedQuery, quickAddPreview, txHits, filteredActions]);
 
   const activeIndex =
     flatEntries.length === 0 ? -1 : Math.min(selectedIndex, flatEntries.length - 1);
 
+  const handleQuickAdd = useCallback(
+    async (preview: QuickAddPreview) => {
+      if (savingRef.current) return;
+      savingRef.current = true;
+      try {
+        const createdIds = await createQuickTransaction({
+          amount: preview.amount,
+          description: preview.description,
+          dateYmd: preview.dateYmd,
+          type: preview.type,
+          tagId: preview.tagId,
+          cardId: preview.cardId,
+          installments: preview.installments,
+        });
+        handleClose();
+        showToast({
+          message: formatQuickAddToastMessage({
+            templateSingle: t('toast.quick_added'),
+            templateInstallments: t('toast.quick_added_installments'),
+            description: preview.description,
+            formattedAmount: formatCurrency(preview.amount, language),
+            installments: preview.installments,
+            tagName: preview.tagName,
+          }),
+          actionLabel: t('toast.undo'),
+          onAction: () => {
+            void softDeleteTransactions(createdIds).catch(() => {
+              appAlert(t('common.error'), t('tx.delete_error'));
+            });
+          },
+        });
+      } catch {
+        appAlert(t('common.error'), t('tx.save_error'));
+      } finally {
+        savingRef.current = false;
+      }
+    },
+    [handleClose, language, t],
+  );
+
   const executeEntry = useCallback(
     (entry: PaletteEntry) => {
-      if (entry.kind === 'action') {
+      if (entry.kind === 'quick_add') {
+        void handleQuickAdd(entry.preview);
+      } else if (entry.kind === 'action') {
         entry.action.run();
       } else {
         handleClose();
         onOpenTransaction(entry.hit.transaction);
       }
     },
-    [handleClose, onOpenTransaction],
+    [handleClose, handleQuickAdd, onOpenTransaction],
   );
 
   useEffect(() => {
@@ -371,7 +438,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     return format(parsed, 'dd/MM/yyyy');
   };
 
-  const actionStartIndex = trimmedQuery ? txHits.length : 0;
+  const txStartIndex = quickAddPreview ? 1 : 0;
+  const actionStartIndex = trimmedQuery ? txStartIndex + txHits.length : 0;
+  const isQuickAddActive = activeIndex >= 0 && flatEntries[activeIndex]?.kind === 'quick_add';
 
   return (
     <ResponsiveModal
@@ -430,13 +499,174 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           contentContainerStyle={styles.resultsContent}
           keyboardShouldPersistTaps="handled"
         >
+          {quickAddPreview && (
+            <View style={styles.section}>
+              <Text style={[styles.sectionTitle, { color: colors.brandText }]}>
+                {t('search.quick_add_section')}
+              </Text>
+              {(() => {
+                const isSelected = activeIndex === 0;
+                const formattedTotal = formatCurrency(quickAddPreview.amount, language);
+                const typeLabel = getTypeFallbackLabel(quickAddPreview.type);
+                const a11yLabel = t('search.quick_add_a11y')
+                  .replace('{description}', quickAddPreview.description)
+                  .replace('{amount}', formattedTotal)
+                  .replace('{type}', typeLabel);
+
+                return (
+                  <Pressable
+                    onPress={() => {
+                      void handleQuickAdd(quickAddPreview);
+                    }}
+                    onHoverIn={Platform.OS === 'web' ? () => setSelectedIndex(0) : undefined}
+                    accessibilityRole="button"
+                    accessibilityLabel={a11yLabel}
+                    style={({ pressed, hovered }: WebPressableState) => [
+                      styles.row,
+                      {
+                        backgroundColor: isSelected
+                          ? colors.brandSoft
+                          : hovered
+                            ? colors.surface
+                            : 'transparent',
+                        borderColor: isSelected ? colors.brand : colors.border,
+                        opacity: pressed ? 0.78 : 1,
+                      },
+                    ]}
+                  >
+                    <View style={styles.txLeft}>
+                      <View
+                        style={[
+                          styles.quickAddBadge,
+                          {
+                            backgroundColor: isSelected ? colors.brand : colors.brandSoft,
+                          },
+                        ]}
+                      >
+                        <Plus
+                          size={16}
+                          color={isSelected ? colors.brandOn : colors.brandText}
+                          strokeWidth={2.4}
+                        />
+                      </View>
+                      <View style={styles.txInfo}>
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.rowTitle, { color: colors.textPrimary }]}
+                        >
+                          {quickAddPreview.description}
+                        </Text>
+                        <View style={styles.txMetaRow}>
+                          <View style={styles.quickAddTypeMeta}>
+                            <TypeIcon type={quickAddPreview.type} size={13} />
+                            <Text style={[styles.metaText, { color: colors.textSecondary }]}>
+                              {typeLabel}
+                            </Text>
+                          </View>
+                          {quickAddPreview.tagName ? (
+                            <View
+                              style={[
+                                styles.tagPill,
+                                {
+                                  backgroundColor: colors.surface,
+                                  borderColor: colors.border,
+                                },
+                              ]}
+                            >
+                              {quickAddPreview.tagColor ? (
+                                <View
+                                  style={[
+                                    styles.tagDot,
+                                    { backgroundColor: quickAddPreview.tagColor },
+                                  ]}
+                                />
+                              ) : null}
+                              <Text
+                                numberOfLines={1}
+                                style={[styles.tagText, { color: colors.textSecondary }]}
+                              >
+                                {quickAddPreview.tagName}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {quickAddPreview.cardName ? (
+                            <Text
+                              numberOfLines={1}
+                              style={[styles.metaText, { color: colors.textSecondary }]}
+                            >
+                              · {quickAddPreview.cardName}
+                            </Text>
+                          ) : null}
+                          {quickAddPreview.installments &&
+                          quickAddPreview.perInstallmentAmount !== null ? (
+                            <View
+                              style={[
+                                styles.tagPill,
+                                {
+                                  backgroundColor: colors.surface,
+                                  borderColor: colors.border,
+                                },
+                              ]}
+                            >
+                              <Text
+                                numberOfLines={1}
+                                style={[styles.tagText, { color: colors.textSecondary }]}
+                              >
+                                {quickAddPreview.installments}x ·{' '}
+                                {formatCurrency(quickAddPreview.perInstallmentAmount, language)}
+                              </Text>
+                            </View>
+                          ) : null}
+                          <Text style={[styles.metaText, { color: colors.textMuted }]}>
+                            · {t('search.quick_add_today')}
+                          </Text>
+                        </View>
+                      </View>
+                    </View>
+                    <View style={styles.quickAddRight}>
+                      <Text
+                        style={[
+                          styles.txAmount,
+                          { color: getAmountColor(quickAddPreview.type) },
+                        ]}
+                      >
+                        {formattedTotal}
+                      </Text>
+                      {Platform.OS === 'web' && (
+                        <View
+                          style={[
+                            styles.kbdBadge,
+                            {
+                              backgroundColor: isSelected ? colors.brand : colors.surface,
+                              borderColor: isSelected ? colors.brand : colors.border,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.kbdText,
+                              { color: isSelected ? colors.brandOn : colors.textSecondary },
+                            ]}
+                          >
+                            ↵
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                  </Pressable>
+                );
+              })()}
+            </View>
+          )}
+
           {trimmedQuery.length > 0 && txHits.length > 0 && (
             <View style={styles.section}>
               <Text style={[styles.sectionTitle, { color: colors.textMuted }]}>
                 {t('search.transactions')} ({txHits.length})
               </Text>
               {txHits.map((hit, idx) => {
-                const isSelected = activeIndex === idx;
+                const flatIdx = txStartIndex + idx;
+                const isSelected = activeIndex === flatIdx;
                 const label = hit.transaction.description?.trim()
                   ? hit.transaction.description
                   : getTypeFallbackLabel(hit.transaction.type);
@@ -449,7 +679,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                       handleClose();
                       onOpenTransaction(hit.transaction);
                     }}
-                    onHoverIn={Platform.OS === 'web' ? () => setSelectedIndex(idx) : undefined}
+                    onHoverIn={Platform.OS === 'web' ? () => setSelectedIndex(flatIdx) : undefined}
                     accessibilityRole="button"
                     accessibilityLabel={`${label} ${formatCurrency(hit.transaction.amount, language)}`}
                     style={({ pressed, hovered }: WebPressableState) => [
@@ -627,7 +857,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             </Text>
             <Text style={[styles.footerDot, { color: colors.textGhost }]}>·</Text>
             <Text style={[styles.footerHint, { color: colors.textMuted }]}>
-              {t('shortcuts.hint_select')}
+              {isQuickAddActive ? t('shortcuts.hint_quick_add') : t('shortcuts.hint_select')}
             </Text>
             <Text style={[styles.footerDot, { color: colors.textGhost }]}>·</Text>
             <Text style={[styles.footerHint, { color: colors.textMuted }]}>
@@ -706,6 +936,23 @@ const styles = StyleSheet.create({
     height: 28,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  quickAddBadge: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quickAddTypeMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  quickAddRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   txInfo: {
     flex: 1,

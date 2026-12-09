@@ -1,0 +1,634 @@
+import { describe, expect, it } from 'vitest';
+import type { CreditCard, Transaction } from '../db/db';
+import {
+  aggregateUpcomingBills,
+  DEFAULT_UPCOMING_WINDOW_DAYS,
+  resolveUpcomingCardDueDates,
+} from './upcomingBills';
+import { parseDateKey } from './dateKey';
+
+function makeTx(overrides: Partial<Transaction> = {}): Transaction {
+  return {
+    id: overrides.id ?? 'tx-1',
+    amount: overrides.amount ?? 100,
+    type: overrides.type ?? 'expense',
+    date: overrides.date ?? '2026-12-10',
+    tagId: overrides.tagId ?? '',
+    isRecurring: overrides.isRecurring ?? false,
+    description: overrides.description ?? 'Bill',
+    ...overrides,
+  };
+}
+
+function makeCard(overrides: Partial<CreditCard> = {}): CreditCard {
+  return {
+    id: overrides.id ?? 'card-1',
+    name: overrides.name ?? 'Nubank',
+    closingDay: overrides.closingDay ?? null,
+    dueDay: overrides.dueDay ?? 15,
+    color: overrides.color ?? '#9333EA',
+    ...overrides,
+  };
+}
+
+describe('resolveUpcomingCardDueDates', () => {
+  it('resolves due dates within the same month', () => {
+    const card = makeCard({ dueDay: 15 });
+    const result = resolveUpcomingCardDueDates(
+      card,
+      parseDateKey('2026-12-09'),
+      parseDateKey('2026-12-23'),
+    );
+    expect(result).toHaveLength(1);
+    expect(result[0].dueDateKey).toBe('2026-12-15');
+    expect(result[0].cardId).toBe('card-1');
+  });
+
+  it('clamps dueDay=31 to Feb 28 in non-leap year, Feb 29 in leap year, and Apr 30', () => {
+    const card = makeCard({ dueDay: 31 });
+
+    const nonLeap = resolveUpcomingCardDueDates(
+      card,
+      parseDateKey('2026-02-20'),
+      parseDateKey('2026-03-06'),
+    );
+    expect(nonLeap.map((o) => o.dueDateKey)).toEqual(['2026-02-28']);
+
+    const leap = resolveUpcomingCardDueDates(
+      card,
+      parseDateKey('2024-02-20'),
+      parseDateKey('2024-03-05'),
+    );
+    expect(leap.map((o) => o.dueDateKey)).toEqual(['2024-02-29']);
+
+    const april = resolveUpcomingCardDueDates(
+      card,
+      parseDateKey('2026-04-20'),
+      parseDateKey('2026-05-04'),
+    );
+    expect(april.map((o) => o.dueDateKey)).toEqual(['2026-04-30']);
+  });
+
+  it('handles December -> January year rollover', () => {
+    const card = makeCard({ dueDay: 5 });
+    const result = resolveUpcomingCardDueDates(
+      card,
+      parseDateKey('2026-12-25'),
+      parseDateKey('2027-01-08'),
+    );
+    expect(result.map((o) => o.dueDateKey)).toEqual(['2027-01-05']);
+  });
+
+  it('skips cards with missing, zero, negative, or soft-deleted metadata', () => {
+    const rangeStart = parseDateKey('2026-12-09');
+    const rangeEnd = parseDateKey('2026-12-23');
+
+    expect(resolveUpcomingCardDueDates(makeCard({ dueDay: null }), rangeStart, rangeEnd)).toEqual(
+      [],
+    );
+    expect(resolveUpcomingCardDueDates(makeCard({ dueDay: 0 }), rangeStart, rangeEnd)).toEqual([]);
+    expect(resolveUpcomingCardDueDates(makeCard({ dueDay: -3 }), rangeStart, rangeEnd)).toEqual([]);
+    expect(
+      resolveUpcomingCardDueDates(
+        makeCard({ dueDay: 15, deletedAt: '2026-12-01T12:00:00.000Z' }),
+        rangeStart,
+        rangeEnd,
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe('aggregateUpcomingBills', () => {
+  it('handles empty inputs, invalid today, negative/fractional windowDays, and soft-deleted rows', () => {
+    const empty = aggregateUpcomingBills({ transactions: [], creditCards: [], today: '2026-12-09' });
+    expect(empty.windowDays).toBe(DEFAULT_UPCOMING_WINDOW_DAYS);
+    expect(empty.todayKey).toBe('2026-12-09');
+    expect(empty.windowEndKey).toBe('2026-12-23');
+    expect(empty.items).toEqual([]);
+    expect(empty.totalAmount).toBe(0);
+    expect(empty.itemCount).toBe(0);
+
+    const invalidToday = aggregateUpcomingBills({
+      transactions: [makeTx({ isRecurring: true, recurringFrequency: 'monthly' })],
+      today: 'not-a-date',
+    });
+    expect(invalidToday.items).toEqual([]);
+    expect(invalidToday.todayKey).toBe('');
+
+    const negativeWindow = aggregateUpcomingBills({
+      transactions: [
+        makeTx({
+          id: 'today-bill',
+          date: '2026-12-09',
+          isRecurring: true,
+          recurringFrequency: 'monthly',
+          amount: 50,
+        }),
+        makeTx({
+          id: 'tomorrow-bill',
+          date: '2026-12-10',
+          isRecurring: true,
+          recurringFrequency: 'monthly',
+          amount: 60,
+        }),
+      ],
+      today: '2026-12-09',
+      windowDays: -5,
+    });
+    expect(negativeWindow.windowDays).toBe(0);
+    expect(negativeWindow.items.map((i) => i.sourceId)).toEqual(['today-bill']);
+
+    const fractionalWindow = aggregateUpcomingBills({
+      transactions: [
+        makeTx({
+          id: 'day-2',
+          date: '2026-12-11',
+          isRecurring: true,
+          recurringFrequency: 'monthly',
+        }),
+        makeTx({
+          id: 'day-3',
+          date: '2026-12-12',
+          isRecurring: true,
+          recurringFrequency: 'monthly',
+        }),
+      ],
+      today: '2026-12-09',
+      windowDays: 2.9,
+    });
+    expect(fractionalWindow.windowDays).toBe(2);
+    expect(fractionalWindow.items.map((i) => i.sourceId)).toEqual(['day-2']);
+
+    const filteredOut = aggregateUpcomingBills({
+      transactions: [
+        makeTx({
+          id: 'deleted',
+          date: '2026-12-10',
+          isRecurring: true,
+          recurringFrequency: 'monthly',
+          deletedAt: '2026-12-01',
+        }),
+        makeTx({
+          id: 'zero',
+          date: '2026-12-10',
+          amount: 0,
+          isRecurring: true,
+          recurringFrequency: 'monthly',
+        }),
+        makeTx({
+          id: 'negative',
+          date: '2026-12-10',
+          amount: -20,
+          isRecurring: true,
+          recurringFrequency: 'monthly',
+        }),
+        makeTx({
+          id: 'one-off-expense',
+          date: '2026-12-10',
+          amount: 80,
+          isRecurring: false,
+        }),
+      ],
+      creditCards: [makeCard({ dueDay: 12, deletedAt: '2026-12-01' })],
+      today: '2026-12-09',
+    });
+    expect(filteredOut.items).toEqual([]);
+  });
+
+  it('enforces exact inclusive 14-day window boundaries and urgency tiers', () => {
+    const transactions: Transaction[] = [
+      makeTx({
+        id: 'yesterday',
+        date: '2026-12-08',
+        description: 'Yesterday',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'today',
+        date: '2026-12-09',
+        description: 'Today',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'day-1',
+        date: '2026-12-10',
+        description: 'Tomorrow',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'day-3',
+        date: '2026-12-12',
+        description: 'Day 3',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'day-4',
+        date: '2026-12-13',
+        description: 'Day 4',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'day-14',
+        date: '2026-12-23',
+        description: 'Day 14',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'day-15',
+        date: '2026-12-24',
+        description: 'Day 15',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+    ];
+
+    const summary = aggregateUpcomingBills({ transactions, today: '2026-12-09' });
+    expect(summary.items.map((i) => [i.sourceId, i.daysUntil, i.urgency])).toEqual([
+      ['today', 0, 'today'],
+      ['day-1', 1, 'soon'],
+      ['day-3', 3, 'soon'],
+      ['day-4', 4, 'upcoming'],
+      ['day-14', 14, 'upcoming'],
+    ]);
+    expect(summary.dueTodayCount).toBe(1);
+    expect(summary.dueSoonCount).toBe(2);
+    expect(summary.itemCount).toBe(5);
+  });
+
+  it('expands recurring expenses across daily, weekly, monthly, yearly, finite and past-started series', () => {
+    const transactions: Transaction[] = [
+      makeTx({
+        id: 'rent-past-start',
+        date: '2025-01-12',
+        description: 'Aluguel',
+        amount: 2200,
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        recurringIndefinite: true,
+      }),
+      makeTx({
+        id: 'gym-weekly',
+        date: '2026-11-26',
+        description: 'Academia',
+        amount: 50,
+        isRecurring: true,
+        recurringFrequency: 'weekly',
+        recurringIndefinite: true,
+      }),
+      makeTx({
+        id: 'domain-yearly',
+        date: '2024-12-20',
+        description: 'Dominio',
+        amount: 90,
+        isRecurring: true,
+        recurringFrequency: 'yearly',
+        recurringIndefinite: true,
+      }),
+      makeTx({
+        id: 'finished-finite',
+        date: '2026-09-15',
+        description: 'Curso',
+        amount: 300,
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        recurringIndefinite: false,
+        recurringCount: 3, // Sep, Oct, Nov — done before Dec 9
+      }),
+      makeTx({
+        id: 'daily-2x',
+        date: '2026-12-09',
+        description: 'Pedagio',
+        amount: 10,
+        isRecurring: true,
+        recurringFrequency: 'daily',
+        recurringIndefinite: false,
+        recurringCount: 2, // Dec 9, Dec 10
+      }),
+    ];
+
+    const summary = aggregateUpcomingBills({ transactions, today: '2026-12-09' });
+    const entries = summary.items.map((i) => ({
+      sourceId: i.sourceId,
+      dueDateKey: i.dueDateKey,
+      amount: i.amount,
+      freq: i.recurringFrequency,
+    }));
+
+    expect(entries).toEqual([
+      { sourceId: 'daily-2x', dueDateKey: '2026-12-09', amount: 10, freq: 'daily' },
+      { sourceId: 'gym-weekly', dueDateKey: '2026-12-10', amount: 50, freq: 'weekly' },
+      { sourceId: 'daily-2x', dueDateKey: '2026-12-10', amount: 10, freq: 'daily' },
+      { sourceId: 'rent-past-start', dueDateKey: '2026-12-12', amount: 2200, freq: 'monthly' },
+      { sourceId: 'gym-weekly', dueDateKey: '2026-12-17', amount: 50, freq: 'weekly' },
+      { sourceId: 'domain-yearly', dueDateKey: '2026-12-20', amount: 90, freq: 'yearly' },
+    ]);
+    expect(summary.countsByKind).toEqual({ recurring: 6, cardDue: 0, installment: 0 });
+    expect(summary.totalAmount).toBe(2410);
+  });
+
+  it('filters to expense and credit outflow types only (excludes income, savings, daily)', () => {
+    const transactions: Transaction[] = [
+      makeTx({
+        id: 'salary',
+        type: 'income',
+        date: '2026-12-10',
+        amount: 8000,
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'invest',
+        type: 'savings',
+        date: '2026-12-10',
+        amount: 1000,
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'coffee',
+        type: 'daily',
+        date: '2026-12-10',
+        amount: 25,
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'internet',
+        type: 'expense',
+        date: '2026-12-10',
+        amount: 120,
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'unlinked-card-bill',
+        type: 'credit',
+        cardId: null,
+        date: '2026-12-11',
+        amount: 45,
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+    ];
+
+    const summary = aggregateUpcomingBills({ transactions, today: '2026-12-09' });
+    expect(summary.items.map((i) => i.sourceId)).toEqual(['internet', 'unlinked-card-bill']);
+    expect(summary.totalAmount).toBe(165);
+  });
+
+  it('aggregates credit card statement totals, supports zero-charge cards, and prevents double-counting', () => {
+    const cards: CreditCard[] = [
+      makeCard({ id: 'nubank', name: 'Nubank', closingDay: 8, dueDay: 15, color: '#9333EA' }),
+      makeCard({ id: 'itau', name: 'Itau', closingDay: null, dueDay: 18, color: '#EA580C' }),
+      makeCard({ id: 'no-due', name: 'Sem vencimento', closingDay: 5, dueDay: null }),
+    ];
+
+    const transactions: Transaction[] = [
+      // One-off purchase before closing (Nov 25 <= closingDay 8? No, 25 > 8 -> Dec cycle -> Dec 15!)
+      makeTx({
+        id: 'nb-oneoff',
+        type: 'credit',
+        cardId: 'nubank',
+        date: '2026-11-25',
+        amount: 199.9,
+        description: 'Supermercado',
+      }),
+      // Recurring subscription on Nubank: base 2026-10-05 (<= 8 -> due 2026-10-15) -> expands to 2026-12-15!
+      makeTx({
+        id: 'nb-netflix',
+        type: 'credit',
+        cardId: 'nubank',
+        date: '2026-10-05',
+        amount: 55.9,
+        description: 'Netflix',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      // Installment on Nubank purchased Dec 2 (<= 8 -> due Dec 15)
+      makeTx({
+        id: 'nb-phone-2',
+        type: 'credit',
+        cardId: 'nubank',
+        date: '2026-12-02',
+        amount: 250.2,
+        description: 'Celular (2/10)',
+        installmentGroupId: 'grp-phone',
+        installmentIndex: 2,
+        installmentTotal: 10,
+      }),
+      // Unlinked credit installment (cardId null) -> MUST appear standalone!
+      makeTx({
+        id: 'unlinked-inst',
+        type: 'credit',
+        cardId: null,
+        date: '2026-12-16',
+        amount: 100,
+        description: 'Monitor (3/6)',
+        installmentGroupId: 'grp-mon',
+        installmentIndex: 3,
+        installmentTotal: 6,
+      }),
+      // Credit recurring on card without closingDay whose date is NOT the dueDay (Dec 12 != Dec 18) -> standalone!
+      makeTx({
+        id: 'itau-unshifted-sub',
+        type: 'credit',
+        cardId: 'itau',
+        date: '2026-12-12',
+        amount: 39.9,
+        description: 'Spotify',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+    ];
+
+    const summary = aggregateUpcomingBills({
+      transactions,
+      creditCards: cards,
+      today: '2026-12-09',
+    });
+
+    // Verify Nubank statement sums all 3 charges (199.90 + 55.90 + 250.20 = 506.00) and NO double-counted children
+    const nubankItem = summary.items.find((i) => i.kind === 'card_due' && i.cardId === 'nubank');
+    expect(nubankItem).toBeDefined();
+    expect(nubankItem?.dueDateKey).toBe('2026-12-15');
+    expect(nubankItem?.amount).toBe(506);
+    expect(nubankItem?.statementChargeCount).toBe(3);
+
+    expect(summary.items.some((i) => i.sourceId === 'nb-netflix')).toBe(false);
+    expect(summary.items.some((i) => i.sourceId === 'nb-phone-2')).toBe(false);
+
+    // Verify Itau zero-charge card still appears on dueDay=18
+    const itauItem = summary.items.find((i) => i.kind === 'card_due' && i.cardId === 'itau');
+    expect(itauItem).toBeDefined();
+    expect(itauItem?.dueDateKey).toBe('2026-12-18');
+    expect(itauItem?.amount).toBe(0);
+    expect(itauItem?.statementChargeCount).toBe(0);
+
+    // Verify unlinked installment and unshifted credit recurring appear standalone
+    const unlinkedInst = summary.items.find((i) => i.sourceId === 'unlinked-inst');
+    expect(unlinkedInst?.kind).toBe('installment');
+    expect(unlinkedInst?.title).toBe('Monitor');
+    expect(unlinkedInst?.installmentIndex).toBe(3);
+    expect(unlinkedInst?.installmentTotal).toBe(6);
+
+    const itauSub = summary.items.find((i) => i.sourceId === 'itau-unshifted-sub');
+    expect(itauSub?.kind).toBe('recurring');
+
+    // Total must equal 506 + 100 + 39.90 = 645.90 (zero double counting!)
+    expect(summary.totalAmount).toBe(645.9);
+    expect(summary.countsByKind).toEqual({ recurring: 1, cardDue: 2, installment: 1 });
+  });
+
+  it('strips trailing installment suffix cleanly and emits dual-flagged malformed rows only once', () => {
+    const transactions: Transaction[] = [
+      makeTx({
+        id: 'inst-1',
+        date: '2026-12-11',
+        amount: 333.34,
+        description: 'Notebook Pro (2/6)',
+        installmentGroupId: 'grp-nb',
+        installmentIndex: 2,
+        installmentTotal: 6,
+      }),
+      makeTx({
+        id: 'dual-flag',
+        date: '2026-12-12',
+        amount: 150,
+        description: 'Seguro (1/4)',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        installmentGroupId: 'grp-seg',
+        installmentIndex: 1,
+        installmentTotal: 4,
+      }),
+    ];
+
+    const summary = aggregateUpcomingBills({ transactions, today: '2026-12-09' });
+    expect(summary.items).toHaveLength(2);
+    expect(summary.items[0].title).toBe('Notebook Pro');
+    expect(summary.items[0].installmentIndex).toBe(2);
+    expect(summary.items[0].installmentTotal).toBe(6);
+    expect(summary.items[1].kind).toBe('installment');
+    expect(summary.items[1].sourceId).toBe('dual-flag');
+  });
+
+  it('sorts deterministically and uses integer-cent precision for totalAmount', () => {
+    const cards: CreditCard[] = [
+      makeCard({ id: 'card-a', name: 'Card A', closingDay: null, dueDay: 10 }),
+    ];
+    const transactions: Transaction[] = [
+      makeTx({
+        id: 'rec-b',
+        date: '2026-12-10',
+        amount: 10.01,
+        description: 'Beta',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'inst-a',
+        date: '2026-12-10',
+        amount: 10.01,
+        description: 'Alpha (1/3)',
+        installmentGroupId: 'g1',
+        installmentIndex: 1,
+        installmentTotal: 3,
+      }),
+      makeTx({
+        id: 'card-lump',
+        type: 'credit',
+        cardId: 'card-a',
+        date: '2026-12-10',
+        amount: 10.01,
+        description: 'Lump',
+      }),
+      makeTx({
+        id: 'rec-big',
+        date: '2026-12-10',
+        amount: 19.99,
+        description: 'Big Bill',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'float-1',
+        date: '2026-12-11',
+        amount: 0.1,
+        description: 'Cent 1',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'float-2',
+        date: '2026-12-11',
+        amount: 0.2,
+        description: 'Cent 2',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+    ];
+
+    const summary = aggregateUpcomingBills({
+      transactions,
+      creditCards: cards,
+      today: '2026-12-09',
+    });
+
+    // On Dec 10: 19.99 first, then 10.01 ties broken by kind (card_due -> installment -> recurring)
+    const dec10 = summary.items.filter((i) => i.dueDateKey === '2026-12-10');
+    expect(dec10.map((i) => [i.kind, i.title, i.amount])).toEqual([
+      ['recurring', 'Big Bill', 19.99],
+      ['card_due', 'Card A', 10.01],
+      ['installment', 'Alpha', 10.01],
+      ['recurring', 'Beta', 10.01],
+    ]);
+
+    // 19.99 + 10.01 + 10.01 + 10.01 + 0.10 + 0.20 = 50.32 exact
+    expect(summary.totalAmount).toBe(50.32);
+  });
+
+  it('is timezone-safe across YYYY-MM-DD, T00:00:00.000Z, and T12:00:00.000Z date inputs', () => {
+    const transactions: Transaction[] = [
+      makeTx({
+        id: 'd1',
+        date: '2026-12-10',
+        description: 'Plain date',
+        amount: 100,
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'd2',
+        date: '2026-12-10T00:00:00.000Z',
+        description: 'Midnight UTC',
+        amount: 100,
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'd3',
+        date: '2026-12-10T12:00:00.000Z',
+        description: 'Noon UTC',
+        amount: 100,
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+    ];
+
+    const summary = aggregateUpcomingBills({
+      transactions,
+      today: '2026-12-09T00:00:00.000Z',
+    });
+
+    expect(summary.todayKey).toBe('2026-12-09');
+    expect(summary.items.every((i) => i.dueDateKey === '2026-12-10' && i.daysUntil === 1)).toBe(
+      true,
+    );
+  });
+});

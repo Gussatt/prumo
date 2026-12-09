@@ -18,6 +18,7 @@ import {
   User,
   Database,
   Upload,
+  FileUp,
   FileSpreadsheet,
   Check,
   ChevronRight,
@@ -66,6 +67,7 @@ import {
   type SheetingBackup,
 } from '../../src/utils/dataExport';
 import { restoreBackup, type BackupRestoreMode } from '../../src/services/backupRestore';
+import { BankImportModal } from '../../src/components/Import/BankImportModal';
 
 type SettingIconProps = { size?: number; color?: string };
 
@@ -141,6 +143,7 @@ export default function MenuScreen() {
   const [emailInput, setEmailInput] = useState('');
 
   const [isImportOpen, setIsImportOpen] = useState(false);
+  const [isStatementImportOpen, setIsStatementImportOpen] = useState(false);
   const [importJsonInput, setImportJsonInput] = useState('');
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
   const [parsedBackup, setParsedBackup] = useState<SheetingBackup | null>(null);
@@ -580,6 +583,12 @@ export default function MenuScreen() {
               onClick={openImportModal}
             />
             <SettingItem
+              icon={FileUp}
+              label={t('menu.import_statement')}
+              value={t('menu.import_statement_sub')}
+              onClick={() => setIsStatementImportOpen(true)}
+            />
+            <SettingItem
               icon={FileSpreadsheet}
               label={t('menu.export_csv')}
               value={t('menu.export_csv_sub')}
@@ -949,6 +958,11 @@ export default function MenuScreen() {
           )}
         </ScrollView>
       </ResponsiveModal>
+
+      <BankImportModal
+        visible={isStatementImportOpen}
+        onClose={() => setIsStatementImportOpen(false)}
+      />
     </View>
   );
 }
