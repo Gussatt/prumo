@@ -9,6 +9,7 @@ import { Platform, UIManager } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { COLOR_SCHEMES } from '../src/styles/theme';
 import { AppAlertHost } from '../src/components/ui/AppAlertHost';
+import { ToastHost } from '../src/components/ui/ToastHost';
 import { ResetPasswordModal } from '../src/components/Auth/ResetPasswordModal';
 import { ErrorBoundary } from '../src/components/ui/ErrorBoundary';
 
@@ -185,6 +186,7 @@ function RootNavigator() {
       </Stack>
       <ResetPasswordModal />
       <AppAlertHost />
+      <ToastHost />
     </>
   );
 }

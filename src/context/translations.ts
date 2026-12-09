@@ -100,6 +100,15 @@ export const translations = {
     'form.save': 'Salvar',
     'form.add_prefix': 'Adicionar',
     'form.delete': 'Excluir',
+    'form.recent_presets': 'Recentes',
+    'form.auto_tag_preview': 'Tag automática',
+    'form.duplicate': 'Duplicar',
+
+    // Toast
+    'toast.deleted': 'Lançamento excluído',
+    'toast.undo': 'Desfazer',
+    'toast.duplicated': 'Lançamento duplicado para hoje',
+    'toast.edit': 'Editar',
 
     // Daily calculation
     'daily_calc.title': 'Meta diária',
@@ -441,6 +450,15 @@ export const translations = {
     'form.save': 'Save',
     'form.add_prefix': 'Add',
     'form.delete': 'Delete',
+    'form.recent_presets': 'Recent',
+    'form.auto_tag_preview': 'Auto tag',
+    'form.duplicate': 'Duplicate',
+
+    // Toast
+    'toast.deleted': 'Entry deleted',
+    'toast.undo': 'Undo',
+    'toast.duplicated': 'Entry duplicated for today',
+    'toast.edit': 'Edit',
 
     // Daily calculation
     'daily_calc.title': 'Daily Target',

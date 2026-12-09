@@ -4,13 +4,71 @@ import { db, dbEvents, nowIso } from '../db/db';
 import type { Transaction } from '../db/db';
 import { supabase } from '../lib/supabase';
 import { findMatchingTagId } from '../utils/autoTag';
-import { parseDateKey, toLocalNoonDate } from '../utils/dateKey';
+import { parseDateKey, toLocalNoonDate, toLocalNoonIso } from '../utils/dateKey';
 import {
   computeUpdatedInstallmentRows,
   generateInstallmentTransactions,
+  stripInstallmentSuffix,
   type InstallmentAmountMode,
   type InstallmentEditScope,
 } from '../utils/installments';
+
+async function getCurrentUserId(): Promise<string | null> {
+  if (!supabase) return null;
+  const { data: sessionData } = await supabase.auth
+    .getSession()
+    .catch(() => ({ data: { session: null } }));
+  return sessionData.session?.user?.id ?? null;
+}
+
+export async function restoreTransactions(ids: string[]): Promise<void> {
+  const uniqueIds = Array.from(new Set(ids.filter((rowId) => Boolean(rowId))));
+  if (uniqueIds.length === 0) return;
+
+  const now = nowIso();
+  await db.withTransactionAsync(async () => {
+    for (const rowId of uniqueIds) {
+      await db.exec(
+        'UPDATE transactions SET deleted_at = NULL, updated_at = ? WHERE id = ?',
+        [now, rowId]
+      );
+    }
+  });
+}
+
+export async function duplicateTransaction(data: Partial<Transaction>): Promise<string> {
+  const newId = Crypto.randomUUID();
+  const type: Transaction['type'] = data.type ?? 'expense';
+  const amount = Number(data.amount) || 0;
+  const dateIso = toLocalNoonIso(new Date());
+  const description = stripInstallmentSuffix(data.description || '').trim();
+  const tagId = data.tagId || null;
+  const cardId = type === 'credit' ? (data.cardId || null) : null;
+  const now = nowIso();
+  const currentUserId = await getCurrentUserId();
+
+  await db.exec(
+    `INSERT INTO transactions (
+       id, user_id, amount, type, date, description, tag_id, card_id, is_recurring,
+       recurring_frequency, recurring_indefinite, recurring_count,
+       installment_group_id, installment_index, installment_total,
+       updated_at, deleted_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 1, NULL, NULL, NULL, NULL, ?, NULL)`,
+    [
+      newId,
+      currentUserId,
+      amount,
+      type,
+      dateIso,
+      description,
+      tagId,
+      cardId,
+      now,
+    ]
+  );
+
+  return newId;
+}
 
 export interface InstallmentSubmission {
   count: number;
@@ -25,7 +83,9 @@ interface UseTransactionReturn {
     installments?: InstallmentSubmission,
     editScope?: InstallmentEditScope
   ) => Promise<void>;
-  deleteTransaction: (scope?: 'single' | 'all') => Promise<void>;
+  deleteTransaction: (scope?: 'single' | 'all') => Promise<string[]>;
+  restoreTransactions: (ids: string[]) => Promise<void>;
+  duplicateTransaction: (data: Partial<Transaction>) => Promise<string>;
 }
 
 export const useTransaction = (
@@ -139,11 +199,7 @@ export const useTransaction = (
     const amount = Number(data.amount) || 0;
     const dateToStore = toLocalNoonDate(data.date ?? new Date());
     const now = nowIso();
-    let currentUserId: string | null = null;
-    if (supabase) {
-      const { data: sessionData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
-      currentUserId = sessionData.session?.user?.id ?? null;
-    }
+    const currentUserId = await getCurrentUserId();
 
     // New installment purchase (Compra Parcelada): generate N monthly transactions atomically
     if (!id && installments && installments.count >= 2) {
@@ -271,21 +327,44 @@ export const useTransaction = (
     }
   };
 
-  const deleteTransaction = async (scope: 'single' | 'all' = 'single') => {
-    if (!id) return;
+  const deleteTransaction = async (scope: 'single' | 'all' = 'single'): Promise<string[]> => {
+    if (!id) return [];
     const now = nowIso();
     if (scope === 'all' && dbData?.installmentGroupId) {
-      await db.exec(
-        'UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE installment_group_id = ?',
-        [now, now, dbData.installmentGroupId]
+      const activeRows = await db.query<{ id: string }>(
+        'SELECT id FROM transactions WHERE installment_group_id = ? AND deleted_at IS NULL',
+        [dbData.installmentGroupId]
       );
-      return;
+      const deletedIds = activeRows.map((row) => row.id);
+      if (deletedIds.length > 0) {
+        await db.exec(
+          'UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE installment_group_id = ? AND deleted_at IS NULL',
+          [now, now, dbData.installmentGroupId]
+        );
+      }
+      return deletedIds;
     }
-    await db.exec(
-      'UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ?',
-      [now, now, id]
+
+    const activeRows = await db.query<{ id: string }>(
+      'SELECT id FROM transactions WHERE id = ? AND deleted_at IS NULL',
+      [id]
     );
+    const deletedIds = activeRows.map((row) => row.id);
+    if (deletedIds.length > 0) {
+      await db.exec(
+        'UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
+        [now, now, id]
+      );
+    }
+    return deletedIds;
   };
 
-  return { initialData, loading, saveTransaction, deleteTransaction };
+  return {
+    initialData,
+    loading,
+    saveTransaction,
+    deleteTransaction,
+    restoreTransactions,
+    duplicateTransaction,
+  };
 };
