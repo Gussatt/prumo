@@ -38,6 +38,10 @@ const FOCUSABLE_SELECTOR =
 
 const openWebModalStack: symbol[] = [];
 
+export function isAnyWebModalOpen(): boolean {
+  return openWebModalStack.length > 0;
+}
+
 interface ResponsiveModalProps {
   visible: boolean;
   onClose: () => void;

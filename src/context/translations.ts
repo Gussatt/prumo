@@ -350,6 +350,25 @@ export const translations = {
     'backup.restore_replace_cta': 'Substituir dados',
     'backup.restoring': 'Importando...',
     'backup.restore_success': 'Backup importado com sucesso.',
+
+    // Global Search & Command Palette
+    'search.trigger': 'Buscar',
+    'search.placeholder': 'Buscar lançamentos, tags, cartões ou ações...',
+    'search.quick_actions': 'Ações rápidas',
+    'search.transactions': 'Lançamentos',
+    'search.no_results': 'Nenhum resultado encontrado',
+    'search.no_results_hint': 'Tente buscar por descrição, tag, cartão ou valor.',
+    'search.clear': 'Limpar busca',
+    'search.action_new_tx': 'Novo lançamento',
+    'search.action_today': 'Ir para hoje',
+    'search.action_projection': 'Horizonte (Projeção)',
+    'search.action_daily_target': 'Meta diária',
+    'search.action_cards': 'Cartões de crédito',
+    'search.action_toggle_theme': 'Alternar tema claro/escuro',
+    'search.action_menu': 'Menu e backup',
+    'shortcuts.hint_navigate': '↑↓ navegar',
+    'shortcuts.hint_select': '↵ abrir',
+    'shortcuts.hint_close': 'Esc fechar',
   },
   en: {
     // Tabs
@@ -700,6 +719,25 @@ export const translations = {
     'backup.restore_replace_cta': 'Replace all data',
     'backup.restoring': 'Importing...',
     'backup.restore_success': 'Backup imported successfully.',
+
+    // Global Search & Command Palette
+    'search.trigger': 'Search',
+    'search.placeholder': 'Search entries, tags, cards, or actions...',
+    'search.quick_actions': 'Quick actions',
+    'search.transactions': 'Entries',
+    'search.no_results': 'No results found',
+    'search.no_results_hint': 'Try searching by description, tag, card, or amount.',
+    'search.clear': 'Clear search',
+    'search.action_new_tx': 'New entry',
+    'search.action_today': 'Jump to today',
+    'search.action_projection': 'Horizon (Projection)',
+    'search.action_daily_target': 'Daily target',
+    'search.action_cards': 'Credit cards',
+    'search.action_toggle_theme': 'Toggle light/dark theme',
+    'search.action_menu': 'Menu & backup',
+    'shortcuts.hint_navigate': '↑↓ navigate',
+    'shortcuts.hint_select': '↵ open',
+    'shortcuts.hint_close': 'Esc close',
   },
 } as const;
 

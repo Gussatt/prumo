@@ -22,7 +22,7 @@ import { DesktopLedgerGrid } from '../../src/components/Ledger/DesktopLedgerGrid
 import { FilterSheet, type FilterType } from '../../src/components/Ledger/FilterSheet';
 import { OnboardingModal } from '../../src/components/Onboarding/OnboardingModal';
 import { OnboardingNudgeBanner } from '../../src/components/Onboarding/OnboardingNudgeBanner';
-import { ChevronLeft, ChevronRight, ChevronDown, Rows2, Rows3 } from 'lucide-react-native';
+import { ChevronLeft, ChevronRight, ChevronDown, Rows2, Rows3, Search } from 'lucide-react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FadeSlideIn } from '../../src/components/ui/Motion';
@@ -32,6 +32,7 @@ import {
   isSameYearMonth,
   subscribeJumpToToday,
 } from '../../src/utils/jumpTodayBus';
+import { emitOpenCommandPalette } from '../../src/components/ui/CommandPaletteModal';
 import {
   canDisplayOnboardingWizard,
   consumePendingOnboardingReset,
@@ -494,15 +495,29 @@ export default function LedgerScreen() {
           </Pressable>
         </View>
 
-        <Pressable
-          onPress={() => router.push('/horizonte')}
-          style={{ padding: 4 }}
-          hitSlop={8}
-          accessibilityRole="button"
-          accessibilityLabel={t('horizonte.title')}
-        >
-          <HorizonteGridButton balances={futureBalances} />
-        </Pressable>
+        <View style={styles.headerRightActions}>
+          <Pressable
+            onPress={emitOpenCommandPalette}
+            style={({ pressed }) => [
+              styles.headerIconBtn,
+              { opacity: pressed ? 0.65 : 1 },
+            ]}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel={t('search.trigger')}
+          >
+            <Search size={19} color={colors.textPrimary} />
+          </Pressable>
+          <Pressable
+            onPress={() => router.push('/horizonte')}
+            style={{ padding: 4 }}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={t('horizonte.title')}
+          >
+            <HorizonteGridButton balances={futureBalances} />
+          </Pressable>
+        </View>
       </View>
 
       <View
@@ -647,6 +662,18 @@ const styles = StyleSheet.create({
   todayContainer: {
     width: 36,
     height: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerRightActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  headerIconBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },

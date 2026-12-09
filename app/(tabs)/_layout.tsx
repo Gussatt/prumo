@@ -18,7 +18,11 @@ import { useAppTheme } from '../../src/styles/theme';
 import { useLanguage } from '../../src/context/LanguageContext';
 import { MovementModal } from '../../src/components/Forms/MovementModal';
 import { getLastUsedTransactionType } from '../../src/components/Forms/useTransactionFormState';
-import { ResponsiveModal } from '../../src/components/ui/ResponsiveModal';
+import { ResponsiveModal, isAnyWebModalOpen } from '../../src/components/ui/ResponsiveModal';
+import {
+  CommandPaletteModal,
+  emitOpenCommandPalette,
+} from '../../src/components/ui/CommandPaletteModal';
 import { ThemeSchemePicker } from '../../src/components/ui/ThemeSchemePicker';
 import { AppIcon } from '../../src/components/AppIcon';
 import { HorizonteGridButton } from '../../src/components/Ledger/HorizonteGridButton';
@@ -32,6 +36,7 @@ import {
   Menu as MenuIcon,
   ChevronLeft,
   Palette,
+  Search,
 } from 'lucide-react-native';
 
 const DESKTOP_BREAKPOINT = 900;
@@ -152,6 +157,29 @@ export default function TabLayout() {
     });
   }, []);
 
+  const handleOpenFromPalette = useCallback(
+    (tx: Transaction) => {
+      if (isDesktop) {
+        openMovementEdit(tx.id);
+      } else {
+        router.push(`/add?id=${tx.id}`);
+      }
+    },
+    [isDesktop, openMovementEdit, router],
+  );
+
+  const jumpToTodayGlobal = useCallback(() => {
+    emitJumpToToday();
+    if (pathname !== '/' && pathname !== '/index') {
+      router.navigate('/');
+    }
+  }, [pathname, router]);
+
+  const isMacWeb = useMemo(() => {
+    if (Platform.OS !== 'web' || typeof navigator === 'undefined') return true;
+    return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+  }, []);
+
   const sidebarWidth = useRef(
     new Animated.Value(sidebarCollapsed ? SIDEBAR_COLLAPSED_W : SIDEBAR_EXPANDED_W),
   ).current;
@@ -179,19 +207,45 @@ export default function TabLayout() {
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
     const onKeyDown = (e: KeyboardEvent) => {
+      const keyLower = e.key.toLowerCase();
+
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && keyLower === 'k') {
+        e.preventDefault();
+        if (!isAnyWebModalOpen()) {
+          emitOpenCommandPalette();
+        }
+        return;
+      }
+
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || target?.isContentEditable) return;
+      if (
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
 
-      if (e.key.toLowerCase() === 'n' && !movementModal.visible) {
+      if (isAnyWebModalOpen()) return;
+
+      if (e.key === '/') {
+        e.preventDefault();
+        emitOpenCommandPalette();
+      } else if (keyLower === 'n') {
         e.preventDefault();
         openQuickAdd();
+      } else if (keyLower === 't') {
+        e.preventDefault();
+        jumpToTodayGlobal();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [movementModal.visible, openQuickAdd]);
+  }, [openQuickAdd, jumpToTodayGlobal]);
 
   const navItems = [
     {
@@ -258,6 +312,46 @@ export default function TabLayout() {
             <PrumoLogo accent={colors.brand} bubble={colors.brand} />
             {!sidebarCollapsed && (
               <Text style={[styles.brandWordmark, { color: colors.textPrimary }]}>Prumo</Text>
+            )}
+          </Pressable>
+
+          {/* Search / Command Palette Trigger */}
+          <Pressable
+            onPress={emitOpenCommandPalette}
+            accessibilityRole="button"
+            accessibilityLabel={t('search.trigger')}
+            style={({ pressed, hovered }: WebPressableState) => [
+              styles.sidebarSearchBtn,
+              sidebarCollapsed && styles.sidebarItemCollapsed,
+              {
+                backgroundColor: hovered ? colors.surface : colors.cardBg,
+                borderColor: colors.border,
+                opacity: pressed ? 0.78 : 1,
+              },
+            ]}
+          >
+            <View style={styles.sidebarIconSlot}>
+              <Search size={15} color={colors.textSecondary} />
+            </View>
+            {!sidebarCollapsed && (
+              <>
+                <Text
+                  numberOfLines={1}
+                  style={[styles.sidebarSearchLabel, { color: colors.textSecondary }]}
+                >
+                  {t('search.trigger')}
+                </Text>
+                <View
+                  style={[
+                    styles.shortcutBadge,
+                    { backgroundColor: colors.surface, borderColor: colors.border },
+                  ]}
+                >
+                  <Text style={[styles.shortcutBadgeText, { color: colors.textMuted }]}>
+                    {isMacWeb ? '⌘K' : 'Ctrl K'}
+                  </Text>
+                </View>
+              </>
             )}
           </Pressable>
 
@@ -530,6 +624,11 @@ export default function TabLayout() {
       >
         <ThemeSchemePicker onClose={() => setIsPaletteOpen(false)} />
       </ResponsiveModal>
+
+      <CommandPaletteModal
+        onOpenTransaction={handleOpenFromPalette}
+        onNewTransaction={openQuickAdd}
+      />
     </View>
   );
 }
@@ -560,6 +659,32 @@ const styles = StyleSheet.create({
   },
   sidebarSection: {
     gap: 4,
+  },
+  sidebarSearchBtn: {
+    height: 36,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: 8,
+    marginBottom: 8,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  sidebarSearchLabel: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  shortcutBadge: {
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+    borderRadius: 5,
+    borderWidth: 1,
+  },
+  shortcutBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
   },
   sidebarItem: {
     height: 40,
