@@ -24,6 +24,7 @@ import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAppTheme } from '../../src/styles/theme';
 import { useLanguage } from '../../src/context/LanguageContext';
+import { usePrivacy } from '../../src/context/PrivacyContext';
 import { filterTransactionsByMetric } from '../../src/hooks/useFilteredTransactions';
 import { AppIcon, type AppIconName } from '../../src/components/AppIcon';
 import { HorizonteGridButton } from '../../src/components/Ledger/HorizonteGridButton';
@@ -63,6 +64,7 @@ const BentoMetricCard = ({
 }: BentoMetricCardProps) => {
   const { colors } = useAppTheme();
   const { language } = useLanguage();
+  const { formatMoney } = usePrivacy();
 
   const inner = (
     <>
@@ -78,7 +80,7 @@ const BentoMetricCard = ({
             { color: isNegative ? colors.red : colors.textPrimary },
           ]}
         >
-          {typeof value === 'number' ? formatCurrency(value, language) : value}
+          {typeof value === 'number' ? formatMoney(value, language) : value}
         </Text>
         {typeof subvalue === 'string' ? (
           <Text style={[styles.metricCardSub, { color: colors.textSecondary }]}>{subvalue}</Text>
@@ -134,6 +136,7 @@ const MovementItem = ({
 }) => {
   const { colors } = useAppTheme();
   const { language } = useLanguage();
+  const { formatMoney } = usePrivacy();
   return (
     <Pressable
       onPress={onPress}
@@ -151,7 +154,7 @@ const MovementItem = ({
         <Text style={[styles.movementLabel, { color: colors.textPrimary }]}>{label}</Text>
       </View>
       <Text style={[styles.movementValue, { color: colors.textPrimary }]}>
-        {formatCurrency(value, language)}
+        {formatMoney(value, language)}
       </Text>
     </Pressable>
   );

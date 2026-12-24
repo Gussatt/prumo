@@ -23,7 +23,7 @@ import { UpcomingBillsStrip } from '../../src/components/Ledger/UpcomingBillsStr
 import { FilterSheet, type FilterType } from '../../src/components/Ledger/FilterSheet';
 import { OnboardingModal } from '../../src/components/Onboarding/OnboardingModal';
 import { OnboardingNudgeBanner } from '../../src/components/Onboarding/OnboardingNudgeBanner';
-import { ChevronLeft, ChevronRight, ChevronDown, Rows2, Rows3, Search } from 'lucide-react-native';
+import { ChevronLeft, ChevronRight, ChevronDown, Eye, EyeOff, Rows2, Rows3, Search } from 'lucide-react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FadeSlideIn } from '../../src/components/ui/Motion';
@@ -48,6 +48,7 @@ import { HorizonteGridButton } from '../../src/components/Ledger/HorizonteGridBu
 import { TodayCalendarIcon } from '../../src/components/Ledger/TodayCalendarIcon';
 import { useDailyStatus } from '../../src/hooks/useDailyStatus';
 import { useLanguage } from '../../src/context/LanguageContext';
+import { usePrivacy } from '../../src/context/PrivacyContext';
 import { TypeIcon } from '../../src/components/Ledger/TypeIcon';
 import { useAppTheme } from '../../src/styles/theme';
 import { toDateKey } from '../../src/utils/dateKey';
@@ -69,6 +70,7 @@ interface DailyEntry {
 export default function LedgerScreen() {
   const { colors } = useAppTheme();
   const { language, t } = useLanguage();
+  const { hideBalances, togglePrivacy } = usePrivacy();
   const router = useRouter();
   const { jumpToday } = useLocalSearchParams<{ jumpToday?: string }>();
   const insets = useSafeAreaInsets();
@@ -526,6 +528,28 @@ export default function LedgerScreen() {
         </View>
 
         <View style={styles.headerRightActions}>
+          <Pressable
+            onPress={togglePrivacy}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel={
+              hideBalances ? t('privacy.show_balances') : t('privacy.hide_balances')
+            }
+            style={({ pressed }) => [
+              styles.headerIconBtn,
+              {
+                borderRadius: 10,
+                backgroundColor: hideBalances ? colors.brandSoft : 'transparent',
+                opacity: pressed ? 0.65 : 1,
+              },
+            ]}
+          >
+            {hideBalances ? (
+              <EyeOff size={15} color={colors.brandText} strokeWidth={2.2} />
+            ) : (
+              <Eye size={15} color={colors.textSecondary} strokeWidth={2.2} />
+            )}
+          </Pressable>
           <Pressable
             onPress={emitOpenCommandPalette}
             style={({ pressed }) => [

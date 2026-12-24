@@ -36,12 +36,13 @@ import type { Transaction } from '../../db/db';
 import { useFinanceData } from '../../context/FinanceDataContext';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
+import { usePrivacy } from '../../context/PrivacyContext';
 import { TypeIcon, type TransactionType } from './TypeIcon';
 import { BalanceMovementsDrawer, type DrawerFilterType } from './BalanceMovementsDrawer';
 import { MovementModal } from '../Forms/MovementModal';
 import { ResponsiveModal, isAnyWebModalOpen } from '../ui/ResponsiveModal';
 import { getBalanceSemaphore, type BalanceSemaphore } from '../../utils/balanceStatus';
-import { formatCurrency, formatMonthLong, formatMonthShort } from '../../utils/format';
+import { formatMonthLong, formatMonthShort } from '../../utils/format';
 import { toDateKey } from '../../utils/dateKey';
 import { AnimatedPop, FadeSlideIn } from '../ui/Motion';
 import { computeHorizontalMonthStep, getDirectionOffset } from '../../utils/motionConfig';
@@ -563,6 +564,7 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
 }) => {
   const { colors, isDark, colorScheme } = useAppTheme();
   const { language, t } = useLanguage();
+  const { formatMoney } = usePrivacy();
   const isPt = language === 'pt';
 
   const [collapsedCols, setCollapsedCols] = useState<Set<TransactionType>>(() => new Set());
@@ -748,7 +750,7 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleStepMonth, drawerState.visible, movementModalState.visible, periodModalOpen]);
 
-  const zeroCurrency = useMemo(() => formatCurrency(0, language), [language]);
+  const zeroCurrency = useMemo(() => formatMoney(0, language), [formatMoney, language]);
 
   const monthBlocks = useMemo<MonthBlock[]>(() => {
     const ledger = computeDailyLedger({
@@ -802,11 +804,11 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
         }
 
         const formattedTotals: Record<TransactionType, string> = {
-          income: totals.income === 0 ? zeroCurrency : formatCurrency(totals.income, language),
-          expense: totals.expense === 0 ? zeroCurrency : formatCurrency(totals.expense, language),
-          daily: totals.daily === 0 ? zeroCurrency : formatCurrency(totals.daily, language),
-          savings: totals.savings === 0 ? zeroCurrency : formatCurrency(totals.savings, language),
-          credit: totals.credit === 0 ? zeroCurrency : formatCurrency(totals.credit, language),
+          income: totals.income === 0 ? zeroCurrency : formatMoney(totals.income, language),
+          expense: totals.expense === 0 ? zeroCurrency : formatMoney(totals.expense, language),
+          daily: totals.daily === 0 ? zeroCurrency : formatMoney(totals.daily, language),
+          savings: totals.savings === 0 ? zeroCurrency : formatMoney(totals.savings, language),
+          credit: totals.credit === 0 ? zeroCurrency : formatMoney(totals.credit, language),
         };
 
         for (const col of COLUMNS) {
@@ -815,7 +817,7 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
 
         const roundedBalance = ledgerDay?.balance ?? ledger.openingBalance;
         const formattedBalance =
-          roundedBalance === 0 ? zeroCurrency : formatCurrency(roundedBalance, language);
+          roundedBalance === 0 ? zeroCurrency : formatMoney(roundedBalance, language);
 
         return {
           date,
@@ -835,14 +837,14 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
 
       const formattedColumnSums: Record<TransactionType, string> = {
         income:
-          columnSums.income === 0 ? zeroCurrency : formatCurrency(columnSums.income, language),
+          columnSums.income === 0 ? zeroCurrency : formatMoney(columnSums.income, language),
         expense:
-          columnSums.expense === 0 ? zeroCurrency : formatCurrency(columnSums.expense, language),
-        daily: columnSums.daily === 0 ? zeroCurrency : formatCurrency(columnSums.daily, language),
+          columnSums.expense === 0 ? zeroCurrency : formatMoney(columnSums.expense, language),
+        daily: columnSums.daily === 0 ? zeroCurrency : formatMoney(columnSums.daily, language),
         savings:
-          columnSums.savings === 0 ? zeroCurrency : formatCurrency(columnSums.savings, language),
+          columnSums.savings === 0 ? zeroCurrency : formatMoney(columnSums.savings, language),
         credit:
-          columnSums.credit === 0 ? zeroCurrency : formatCurrency(columnSums.credit, language),
+          columnSums.credit === 0 ? zeroCurrency : formatMoney(columnSums.credit, language),
       };
 
       const rawMonth = formatMonthLong(mDate, language);
@@ -876,6 +878,7 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
     isDark,
     colorScheme,
     zeroCurrency,
+    formatMoney,
   ]);
 
   const todayMonthIndex = useMemo(

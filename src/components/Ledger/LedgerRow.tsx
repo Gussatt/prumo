@@ -5,9 +5,9 @@ import type { Transaction } from '../../db/db';
 import { isWeekend, isToday } from 'date-fns';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
+import { usePrivacy } from '../../context/PrivacyContext';
 import { TypeIcon, type TransactionType } from './TypeIcon';
 import { getBalanceSemaphore } from '../../utils/balanceStatus';
-import { formatCurrency } from '../../utils/format';
 import { getVisibleRowTypes } from '../../utils/ledgerWindow';
 import { AnimatedPop } from '../ui/Motion';
 
@@ -25,6 +25,7 @@ interface CellProps {
 const LedgerCell = React.memo<CellProps>(({ type, total, isVirtual, date, onClick, onLongPress }) => {
   const { colors } = useAppTheme();
   const { language } = useLanguage();
+  const { formatMoney } = usePrivacy();
 
   return (
     <Pressable
@@ -50,7 +51,7 @@ const LedgerCell = React.memo<CellProps>(({ type, total, isVirtual, date, onClic
           fontStyle: isVirtual ? 'italic' : 'normal',
         }}
       >
-        {formatCurrency(total, language)}
+        {formatMoney(total, language)}
       </Text>
     </Pressable>
   );
@@ -86,6 +87,7 @@ export const LedgerRow = React.memo<LedgerRowProps>(
   }) => {
     const { colors, isDark, colorScheme } = useAppTheme();
     const { language, t } = useLanguage();
+    const { formatMoney } = usePrivacy();
     const initialCheckedRef = useRef(isCheckedIn);
     const shouldPopCheckIn = Boolean(isCheckedIn) && !initialCheckedRef.current;
     const semaphore = getBalanceSemaphore(balance, isDark, colorScheme);
@@ -267,7 +269,7 @@ export const LedgerRow = React.memo<LedgerRowProps>(
             numberOfLines={1}
             adjustsFontSizeToFit
           >
-            {formatCurrency(balance, language)}
+            {formatMoney(balance, language)}
           </Text>
         </View>
       </View>

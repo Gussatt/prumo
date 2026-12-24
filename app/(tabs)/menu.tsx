@@ -37,6 +37,7 @@ import {
   Sparkles,
   Palette,
   Bot,
+  CalendarRange,
 } from 'lucide-react-native';
 import { ThemeSchemePicker } from '../../src/components/ui/ThemeSchemePicker';
 import { emitOpenOnboarding, emitResetOnboarding } from '../../src/utils/onboardingSchedule';
@@ -524,6 +525,13 @@ export default function MenuScreen() {
               value={t('menu.telegram_sub')}
               color={colors.brandText}
               onClick={() => router.push('/telegram')}
+            />
+            <SettingItem
+              icon={CalendarRange}
+              label={t('menu.annual_report')}
+              value={t('menu.annual_report_sub')}
+              color={colors.brandText}
+              onClick={() => router.push('/annual-report')}
             />
             <SettingItem
               icon={isDark ? Moon : Sun}

@@ -13,7 +13,7 @@ import {
   endOfDay,
 } from 'date-fns';
 import type { Transaction } from '../db/db';
-import { toLocalNoonDate, toDateKey, toLocalNoonIso } from './dateKey';
+import { getDateKey, toLocalNoonDate, toDateKey, toLocalNoonIso } from './dateKey';
 
 export interface ExpandedTransaction extends Transaction {
   /** Original DB transaction id (useful when editing an expanded occurrence) */
@@ -73,18 +73,21 @@ export function expandRecurringTransactions(
 ): ExpandedTransaction[] {
   const startBound = startOfDay(rangeStart);
   const endBound = endOfDay(rangeEnd);
+  const startKey = toDateKey(startBound);
+  const endKey = toDateKey(endBound);
   const results: ExpandedTransaction[] = [];
 
   for (const tx of transactions) {
-    const baseDate = toLocalNoonDate(tx.date);
-    if (Number.isNaN(baseDate.getTime())) {
+    if (!tx.isRecurring || !tx.recurringFrequency) {
+      const txKey = getDateKey(tx.date);
+      if (txKey && txKey >= startKey && txKey <= endKey) {
+        results.push({ ...tx, date: `${txKey}T12:00:00.000Z`, sourceId: tx.id });
+      }
       continue;
     }
 
-    if (!tx.isRecurring || !tx.recurringFrequency) {
-      if (!isBefore(baseDate, startBound) && !isAfter(baseDate, endBound)) {
-        results.push({ ...tx, date: toLocalNoonIso(baseDate), sourceId: tx.id });
-      }
+    const baseDate = toLocalNoonDate(tx.date);
+    if (Number.isNaN(baseDate.getTime())) {
       continue;
     }
 
@@ -123,7 +126,7 @@ export function expandRecurringTransactions(
     }
   }
 
-  results.sort((a, b) => toLocalNoonDate(a.date).getTime() - toLocalNoonDate(b.date).getTime());
+  results.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
   return results;
 }
 
@@ -157,20 +160,25 @@ export function calculateOpeningBalance(
   if (transactions.length === 0) return 0;
 
   const targetStart = startOfDay(beforeDate);
+  const targetStartKey = toDateKey(targetStart);
   const rangeEnd = endOfDay(addDays(targetStart, -1));
   let totalCents = 0;
 
   for (const tx of transactions) {
+    if (!tx.isRecurring || !tx.recurringFrequency) {
+      const txKey = getDateKey(tx.date);
+      if (txKey && txKey < targetStartKey) {
+        totalCents += transactionDeltaCents(tx);
+      }
+      continue;
+    }
+
     const baseDate = toLocalNoonDate(tx.date);
     if (Number.isNaN(baseDate.getTime()) || !isBefore(baseDate, targetStart)) {
       continue;
     }
 
     const deltaCents = transactionDeltaCents(tx);
-    if (!tx.isRecurring || !tx.recurringFrequency) {
-      totalCents += deltaCents;
-      continue;
-    }
 
     const isIndefinite = tx.recurringIndefinite !== false;
     const maxCount = isIndefinite

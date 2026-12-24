@@ -3,6 +3,18 @@ import { ptBR } from 'date-fns/locale/pt-BR';
 import { enUS } from 'date-fns/locale/en-US';
 import type { Language } from '../context/translations';
 
+export const MASKED_CURRENCY = 'R$ •••••';
+
+const NUMBER_FMT_2: Record<Language, Intl.NumberFormat> = {
+  pt: new Intl.NumberFormat('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+  en: new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+};
+
+const NUMBER_FMT_1: Record<Language, Intl.NumberFormat> = {
+  pt: new Intl.NumberFormat('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 1 }),
+  en: new Intl.NumberFormat('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 1 }),
+};
+
 export function getDateLocale(language: Language) {
   return language === 'en' ? enUS : ptBR;
 }
@@ -15,32 +27,28 @@ function normalizeDisplayNumber(value: number): number {
 
 export function formatCurrency(value: number, language: Language = 'pt'): string {
   const num = normalizeDisplayNumber(value);
-  const locale = language === 'en' ? 'en-US' : 'pt-BR';
-  const formatted = Math.abs(num).toLocaleString(locale, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+  const formatted = NUMBER_FMT_2[language === 'en' ? 'en' : 'pt'].format(Math.abs(num));
   const sign = num < 0 ? '-' : '';
   return `${sign}R$ ${formatted}`;
 }
 
+export function maskMoneyText(formatted: string, hidden: boolean): string {
+  return hidden ? MASKED_CURRENCY : formatted;
+}
+
 export function formatAmountDigits(value: number, language: Language = 'pt'): string {
   const num = normalizeDisplayNumber(value);
-  const locale = language === 'en' ? 'en-US' : 'pt-BR';
-  return num.toLocaleString(locale, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+  return NUMBER_FMT_2[language === 'en' ? 'en' : 'pt'].format(num);
 }
 
 export function formatCompactBalance(value: number, language: Language = 'pt'): string {
   const num = normalizeDisplayNumber(value);
-  const locale = language === 'en' ? 'en-US' : 'pt-BR';
+  const langKey: Language = language === 'en' ? 'en' : 'pt';
   if (Math.abs(num) >= 1000) {
     const k = num / 1000;
-    return `${k.toLocaleString(locale, { minimumFractionDigits: 0, maximumFractionDigits: 1 })}K`;
+    return `${NUMBER_FMT_1[langKey].format(k)}K`;
   }
-  return num.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return NUMBER_FMT_2[langKey].format(num);
 }
 
 export function formatMonthShort(date: Date, language: Language = 'pt'): string {

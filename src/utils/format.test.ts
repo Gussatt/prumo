@@ -5,6 +5,8 @@ import {
   formatCompactBalance,
   formatMonthShort,
   formatMonthLong,
+  maskMoneyText,
+  MASKED_CURRENCY,
 } from './format';
 
 describe('format', () => {
@@ -35,5 +37,10 @@ describe('format', () => {
     const mar = new Date(2026, 2, 15, 12, 0, 0);
     expect(formatMonthShort(mar, 'en')).toBe('Mar/26');
     expect(formatMonthLong(mar, 'en')).toBe('March');
+  });
+
+  it('masks formatted currency when privacy mode is active', () => {
+    expect(maskMoneyText('R$ 1.234,50', false)).toBe('R$ 1.234,50');
+    expect(maskMoneyText('R$ 1.234,50', true)).toBe(MASKED_CURRENCY);
   });
 });

@@ -1,10 +1,7 @@
 import type { CreditCard, Transaction } from '../db/db';
 import {
-  addDays,
   startOfMonth,
   endOfMonth,
-  eachDayOfInterval,
-  isAfter,
   startOfDay,
   addMonths,
 } from 'date-fns';
@@ -49,7 +46,7 @@ export const calculateProjection = (
   const safeMonths = Number.isFinite(monthsToProject) ? Math.max(1, Math.floor(monthsToProject)) : 1;
   const firstMonthStart = startOfMonth(startDate);
   const lastMonthEnd = endOfMonth(addMonths(firstMonthStart, safeMonths - 1));
-  const today = startOfDay(todayOverride ?? new Date());
+  const todayKey = toDateKey(startOfDay(todayOverride ?? new Date()));
 
   const shiftedTransactions = applyCreditCardCycles(transactions, creditCards);
   // Expand all recurring transactions once for the entire projection window
@@ -71,21 +68,24 @@ export const calculateProjection = (
   const dailyAllowanceCents = Math.round(safeDaily * 100);
 
   const projections: MonthProjection[] = [];
-  let currentDate = firstMonthStart;
+  const startYear = firstMonthStart.getFullYear();
+  const startMonth = firstMonthStart.getMonth();
 
   for (let m = 0; m < safeMonths; m++) {
-    const monthStart = startOfMonth(currentDate);
-    const monthEnd = endOfMonth(currentDate);
-    const daysInMonth = eachDayOfInterval({ start: monthStart, end: monthEnd });
+    const totalMonths = startYear * 12 + startMonth + m;
+    const year = Math.floor(totalMonths / 12);
+    const month = totalMonths % 12;
+    const daysInMonthCount = new Date(year, month + 1, 0).getDate();
+    const monthPrefix = `${year}-${month + 1 < 10 ? `0${month + 1}` : month + 1}-`;
 
     const dayProjections: DayProjection[] = [];
 
-    for (const date of daysInMonth) {
-      const key = toDateKey(date);
+    for (let day = 1; day <= daysInMonthCount; day++) {
+      const key = `${monthPrefix}${day < 10 ? `0${day}` : day}`;
       const dayTransactions = byDay.get(key) ?? [];
 
-      const isFuture = isAfter(startOfDay(date), today);
-      const hasRealDaily = dayTransactions.some(t => t.type === 'daily');
+      const isFuture = key > todayKey;
+      const hasRealDaily = dayTransactions.some((t) => t.type === 'daily');
       const applyVirtualDaily = isFuture && !hasRealDaily && dailyAllowanceCents > 0;
 
       if (applyVirtualDaily) {
@@ -97,7 +97,7 @@ export const calculateProjection = (
       }
 
       dayProjections.push({
-        day: date.getDate(),
+        day,
         dateKey: key,
         balance: currentBalanceCents === 0 ? 0 : currentBalanceCents / 100,
         isVirtualDaily: applyVirtualDaily,
@@ -105,13 +105,11 @@ export const calculateProjection = (
     }
 
     projections.push({
-      year: currentDate.getFullYear(),
-      month: currentDate.getMonth(),
-      monthName: formatMonthShort(currentDate, language),
+      year,
+      month,
+      monthName: formatMonthShort(new Date(year, month, 1), language),
       days: dayProjections,
     });
-
-    currentDate = addDays(monthEnd, 1);
   }
 
   return projections;

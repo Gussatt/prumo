@@ -198,9 +198,12 @@ export function resolveCreditCardDueDate(
   );
 }
 
+const creditCycleCache = new WeakMap<Transaction[], WeakMap<CreditCard[], Transaction[]>>();
+
 /**
  * Shift `type === 'credit'` transactions with a matching `cardId` to their statement due date.
  * Non-credit transactions, transactions without a matching card, or invalid dates are left unchanged.
+ * Memoized by (transactions, creditCards) array identity for O(1) cross-screen reuse.
  */
 export function applyCreditCardCycles<T extends Transaction>(
   transactions: T[],
@@ -210,12 +213,18 @@ export function applyCreditCardCycles<T extends Transaction>(
     return transactions;
   }
 
+  const byCards = creditCycleCache.get(transactions);
+  const cached = byCards?.get(creditCards);
+  if (cached) {
+    return cached as T[];
+  }
+
   const cardMap = new Map<string, CreditCard>();
   for (const card of creditCards) {
     cardMap.set(card.id, card);
   }
 
-  return transactions.map((tx) => {
+  const result = transactions.map((tx) => {
     if (tx.type !== 'credit' || !tx.cardId) {
       return tx;
     }
@@ -232,6 +241,14 @@ export function applyCreditCardCycles<T extends Transaction>(
       date: toLocalNoonIso(dueDate),
     };
   });
+
+  let nextByCards = byCards;
+  if (!nextByCards) {
+    nextByCards = new WeakMap<CreditCard[], Transaction[]>();
+    creditCycleCache.set(transactions, nextByCards);
+  }
+  nextByCards.set(creditCards, result);
+  return result;
 }
 
 function normalizeDayOfMonth(raw: number | null | undefined): number | null {

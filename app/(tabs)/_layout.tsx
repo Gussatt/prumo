@@ -16,6 +16,8 @@ import Svg, { Rect } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAppTheme } from '../../src/styles/theme';
 import { useLanguage } from '../../src/context/LanguageContext';
+import { usePrivacy } from '../../src/context/PrivacyContext';
+import { showToast } from '../../src/components/ui/ToastHost';
 import { MovementModal } from '../../src/components/Forms/MovementModal';
 import { getLastUsedTransactionType } from '../../src/components/Forms/useTransactionFormState';
 import { ResponsiveModal, isAnyWebModalOpen } from '../../src/components/ui/ResponsiveModal';
@@ -39,6 +41,8 @@ import {
   ChevronLeft,
   Palette,
   Search,
+  Eye,
+  EyeOff,
 } from 'lucide-react-native';
 
 const DESKTOP_BREAKPOINT = 900;
@@ -115,6 +119,7 @@ export default function TabLayout() {
   const router = useRouter();
   const pathname = usePathname();
   const { width } = useWindowDimensions();
+  const { hideBalances, togglePrivacy } = usePrivacy();
 
   const [isPaletteOpen, setIsPaletteOpen] = useState(false);
   const [movementModal, setMovementModal] = useState<{
@@ -276,11 +281,18 @@ export default function TabLayout() {
       } else if (keyLower === 't') {
         e.preventDefault();
         jumpToTodayGlobal();
+      } else if (keyLower === 'h') {
+        e.preventDefault();
+        const nextHidden = !hideBalances;
+        togglePrivacy();
+        showToast({
+          message: nextHidden ? t('privacy.enabled_toast') : t('privacy.disabled_toast'),
+        });
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pathname, openQuickAdd, jumpToTodayGlobal]);
+  }, [pathname, openQuickAdd, jumpToTodayGlobal, hideBalances, togglePrivacy, t]);
 
   const navItems = [
     {
@@ -496,8 +508,40 @@ export default function TabLayout() {
 
           <View style={{ flex: 1 }} />
 
-          {/* Bottom Palette & Collapse Controls */}
+          {/* Bottom Palette, Privacy & Collapse Controls */}
           <View style={[styles.sidebarFooterRow, sidebarCollapsed && styles.sidebarFooterCollapsed]}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                hideBalances ? t('privacy.show_balances') : t('privacy.hide_balances')
+              }
+              onPress={() => {
+                const nextHidden = !hideBalances;
+                togglePrivacy();
+                showToast({
+                  message: nextHidden ? t('privacy.enabled_toast') : t('privacy.disabled_toast'),
+                });
+              }}
+              style={({ hovered }: WebPressableState) => [
+                styles.collapseBtn,
+                {
+                  borderRadius: 10,
+                  backgroundColor: hideBalances
+                    ? colors.brandSoft
+                    : hovered
+                      ? colors.surface
+                      : 'transparent',
+                },
+              ]}
+              hitSlop={8}
+            >
+              {hideBalances ? (
+                <EyeOff size={16} color={colors.brandText} />
+              ) : (
+                <Eye size={16} color={colors.textSecondary} />
+              )}
+            </Pressable>
+
             <Pressable
               accessibilityLabel={language === 'pt' ? 'Paleta de cores' : 'Color palette'}
               onPress={() => setIsPaletteOpen(true)}

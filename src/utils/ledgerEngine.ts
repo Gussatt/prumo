@@ -64,7 +64,7 @@ export function computeDailyLedger({
 }: ComputeDailyLedgerInput): DailyLedgerResult {
   const start = startOfDay(startDate);
   const end = startOfDay(endDate);
-  const todayStart = startOfDay(today);
+  const todayKey = toDateKey(startOfDay(today));
 
   const shifted = applyCreditCardCycles(transactions, creditCards);
   const openingBalance = calculateOpeningBalance(shifted, start);
@@ -100,7 +100,7 @@ export function computeDailyLedger({
     const dateKey = toDateKey(date);
     const dayTxs = byDay.get(dateKey) ?? [];
 
-    const isFuture = isAfter(startOfDay(date), todayStart);
+    const isFuture = dateKey > todayKey;
     const hasRealDaily = dayTxs.some((tx) => tx.type === 'daily');
     const isVirtualDaily = isFuture && !hasRealDaily && dailyAllowanceCents > 0;
     const virtualDailyAmount = isVirtualDaily ? dailyAllowanceCents / 100 : 0;

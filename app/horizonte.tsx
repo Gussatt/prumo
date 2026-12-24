@@ -2,7 +2,13 @@ import React, { useMemo, useState, useRef, useEffect, useCallback } from 'react'
 import { Platform, View, Text, StyleSheet, Pressable, useWindowDimensions } from 'react-native';
 import { useSQL, useConfigValue } from '../src/db/db';
 import type { BudgetCategory, CreditCard, Transaction } from '../src/db/db';
-import { calculateProjection } from '../src/utils/projection';
+import {
+  DEFAULT_WHAT_IF_SCENARIO,
+  isScenarioActive,
+  simulateHorizonteScenario,
+  type WhatIfScenario,
+} from '../src/utils/whatIfSimulator';
+import { WhatIfSimulatorPanel } from '../src/components/Horizonte/WhatIfSimulatorPanel';
 import { HorizonteGrid } from '../src/components/Ledger/HorizonteGrid';
 import { BalanceMovementsDrawer } from '../src/components/Ledger/BalanceMovementsDrawer';
 import { UpcomingBillsStrip } from '../src/components/Ledger/UpcomingBillsStrip';
@@ -32,6 +38,7 @@ export default function HorizonteScreen() {
   const insets = useSafeAreaInsets();
   const { checkedDates, toggleDate } = useDailyStatus();
   const [mobileMonthsCount, setMobileMonthsCount] = useState<4 | 6 | 12>(4);
+  const [whatIfScenario, setWhatIfScenario] = useState<WhatIfScenario>(DEFAULT_WHAT_IF_SCENARIO);
   const [drawerDate, setDrawerDate] = useState<Date | null>(null);
   const [modalState, setModalState] = useState<{
     visible: boolean;
@@ -76,28 +83,39 @@ export default function HorizonteScreen() {
     [categories, dailyDivisor],
   );
 
-  const projections = useMemo(
+  const scenarioActive = useMemo(
+    () => isScenarioActive(whatIfScenario),
+    [whatIfScenario],
+  );
+
+  const simulation = useMemo(
     () =>
-      calculateProjection(
-        now,
-        balanceAtStartOfMonth,
-        dailyPlanned,
-        filteredTransactions,
-        effectiveMonths,
-        language,
-        undefined,
+      simulateHorizonteScenario({
+        startDate: now,
+        initialBalance: balanceAtStartOfMonth,
+        dailyAllowance: dailyPlanned,
+        transactions: filteredTransactions,
         creditCards,
-      ),
+        monthsToProject: effectiveMonths,
+        language,
+        todayOverride: now,
+        scenario: whatIfScenario,
+      }),
     [
       now,
       balanceAtStartOfMonth,
       dailyPlanned,
       filteredTransactions,
+      creditCards,
       effectiveMonths,
       language,
-      creditCards,
+      whatIfScenario,
     ],
   );
+
+  const handleResetWhatIf = useCallback(() => {
+    setWhatIfScenario(DEFAULT_WHAT_IF_SCENARIO);
+  }, []);
 
   const upcomingBillsSummary = useMemo(
     () =>
@@ -154,6 +172,18 @@ export default function HorizonteScreen() {
                 : 'Balance forecast'
               : t('horizonte.title')}
           </Text>
+          {scenarioActive && (
+            <View
+              style={[
+                styles.simulatedBadge,
+                { backgroundColor: colors.brandSoft, borderColor: colors.brand },
+              ]}
+            >
+              <Text style={[styles.simulatedBadgeText, { color: colors.brandText }]}>
+                {t('whatif.simulated_end')}
+              </Text>
+            </View>
+          )}
         </View>
         {!isDesktop && (
           <Pressable onPress={() => router.push('/add')} style={styles.iconBtn} hitSlop={10}>
@@ -194,6 +224,15 @@ export default function HorizonteScreen() {
         </View>
       )}
 
+      <WhatIfSimulatorPanel
+        scenario={whatIfScenario}
+        onChange={setWhatIfScenario}
+        onReset={handleResetWhatIf}
+        result={simulation}
+        isActive={scenarioActive}
+        isDesktop={isDesktop}
+      />
+
       <UpcomingBillsStrip
         summary={upcomingBillsSummary}
         onPressTransaction={handlePressUpcomingTransaction}
@@ -202,7 +241,7 @@ export default function HorizonteScreen() {
       />
 
       <HorizonteGrid
-        projections={projections}
+        projections={simulation.simulatedProjections}
         checkedDates={checkedDates}
         onToggleDay={toggleDate}
         onSelectDate={(d) => {
@@ -290,6 +329,16 @@ const styles = StyleSheet.create({
   iconBtn: { padding: 4 },
   title: {
     fontSize: 20,
+    fontWeight: '700',
+  },
+  simulatedBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  simulatedBadgeText: {
+    fontSize: 11,
     fontWeight: '700',
   },
   rangeBar: {

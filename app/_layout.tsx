@@ -5,6 +5,7 @@ import { ThemeProvider, useTheme, type ColorSchemeId } from '../src/context/Them
 import { LanguageProvider, useLanguage } from '../src/context/LanguageContext';
 import { AuthProvider } from '../src/context/AuthContext';
 import { FinanceDataProvider } from '../src/context/FinanceDataContext';
+import { PrivacyProvider } from '../src/context/PrivacyContext';
 import { Platform, UIManager } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { COLOR_SCHEMES } from '../src/styles/theme';
@@ -30,6 +31,9 @@ function WebGlobalPolish({ isDark, colorScheme }: { isDark: boolean; colorScheme
       html, body, #root {
         font-family: "Outfit", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
         font-variant-numeric: tabular-nums;
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+        text-rendering: optimizeLegibility;
         transition: background-color 220ms ease, color 180ms ease, border-color 220ms ease;
       }
       body *, input, textarea, button {
@@ -145,6 +149,7 @@ function WebDocumentTitle() {
     else if (pathname === '/daily-calculation') section = t('daily_calc.title');
     else if (pathname === '/credit-cards') section = t('routes.cards');
     else if (pathname === '/telegram') section = t('telegram.title');
+    else if (pathname === '/annual-report') section = t('annual.title');
     else if (pathname === '/transactions') section = t('routes.transactions');
     else if (pathname === '/add') section = t('tx.new');
     else if (pathname === '/add-budget-category') section = t('routes.add_budget_category');
@@ -185,6 +190,7 @@ function RootNavigator() {
         <Stack.Screen name="daily-calculation" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="credit-cards" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="telegram" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="annual-report" options={{ animation: 'slide_from_right' }} />
       </Stack>
       <ResetPasswordModal />
       <AppAlertHost />
@@ -198,13 +204,15 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <LanguageProvider>
         <ThemeProvider>
-          <AuthProvider>
-            <FinanceDataProvider>
-              <ErrorBoundary>
-                <RootNavigator />
-              </ErrorBoundary>
-            </FinanceDataProvider>
-          </AuthProvider>
+          <PrivacyProvider>
+            <AuthProvider>
+              <FinanceDataProvider>
+                <ErrorBoundary>
+                  <RootNavigator />
+                </ErrorBoundary>
+              </FinanceDataProvider>
+            </AuthProvider>
+          </PrivacyProvider>
         </ThemeProvider>
       </LanguageProvider>
     </SafeAreaProvider>

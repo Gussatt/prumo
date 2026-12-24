@@ -14,7 +14,10 @@ import { format } from 'date-fns';
 import {
   Bot,
   Calendar,
+  CalendarRange,
   CreditCard as CreditCardIcon,
+  Eye,
+  EyeOff,
   Moon,
   Plus,
   Search,
@@ -27,6 +30,7 @@ import {
 import type { Transaction } from '../../db/db';
 import { useFinanceData } from '../../context/FinanceDataContext';
 import { useLanguage } from '../../context/LanguageContext';
+import { usePrivacy } from '../../context/PrivacyContext';
 import { createQuickTransaction, softDeleteTransactions } from '../../hooks/useTransaction';
 import { useAppTheme } from '../../styles/theme';
 import {
@@ -104,6 +108,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 }) => {
   const { colors, isDark, toggleTheme } = useAppTheme();
   const { language, t } = useLanguage();
+  const { hideBalances, togglePrivacy, formatMoney } = usePrivacy();
   const router = useRouter();
   const pathname = usePathname();
   const { transactions, tags, tagKeywords, creditCards } = useFinanceData();
@@ -227,6 +232,36 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         },
       },
       {
+        id: 'annual-report',
+        label: t('search.action_annual_report'),
+        keywords: 'anual ano resumo relatorio wrap annual report year summary',
+        renderIcon: (color) => <CalendarRange size={17} color={color} strokeWidth={2} />,
+        run: () => {
+          handleClose();
+          router.push('/annual-report');
+        },
+      },
+      {
+        id: 'privacy',
+        label: t('search.action_privacy'),
+        shortcut: 'H',
+        keywords: 'privacidade discreto ocultar esconder saldo valores privacy hide mask',
+        renderIcon: (color) =>
+          hideBalances ? (
+            <Eye size={17} color={color} strokeWidth={2} />
+          ) : (
+            <EyeOff size={17} color={color} strokeWidth={2} />
+          ),
+        run: () => {
+          handleClose();
+          const nextHidden = !hideBalances;
+          togglePrivacy();
+          showToast({
+            message: nextHidden ? t('privacy.enabled_toast') : t('privacy.disabled_toast'),
+          });
+        },
+      },
+      {
         id: 'toggle-theme',
         label: t('search.action_toggle_theme'),
         keywords: 'tema claro escuro dark light theme mode',
@@ -252,7 +287,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         },
       },
     ],
-    [t, isDark, handleClose, onNewTransaction, pathname, router, toggleTheme],
+    [t, isDark, hideBalances, togglePrivacy, handleClose, onNewTransaction, pathname, router, toggleTheme],
   );
 
   const trimmedQuery = query.trim();
@@ -752,7 +787,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                         { color: getAmountColor(hit.transaction.type) },
                       ]}
                     >
-                      {formatCurrency(hit.transaction.amount, language)}
+                      {formatMoney(hit.transaction.amount, language)}
                     </Text>
                   </Pressable>
                 );
