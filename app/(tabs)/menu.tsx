@@ -1,5 +1,4 @@
-import React, { useRef, useState } from 'react';
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -104,7 +103,6 @@ const SettingItem = ({
   disabled,
   accessibilityLabel,
   badgeCount,
-  isLast,
 }: SettingItemProps) => {
   const { colors } = useAppTheme();
   return (
@@ -753,6 +751,8 @@ export default function MenuScreen() {
               onClick={handleExportMonthlyDigest}
               disabled={isExportingDigest}
               accessibilityLabel={`${t('digest.menu_label')}. ${t('digest.menu_sub')}`}
+            />
+            <SettingItem
               icon={Copy}
               label={t('dupes.menu_title')}
               value={

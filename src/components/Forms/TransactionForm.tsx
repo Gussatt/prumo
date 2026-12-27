@@ -126,13 +126,6 @@ function getContrastOnHex(hex: string): string {
   return whiteContrast >= darkContrast ? '#FFFFFF' : '#111111';
 }
 
-function interpolate(template: string, vars: Record<string, string>): string {
-  let out = template;
-  for (const [k, v] of Object.entries(vars)) {
-    out = out.replace(`{${k}}`, () => v);
-  }
-  return out;
-}
 
 function getSplitErrorMessage(
   errorCode: BillSplitErrorCode,
@@ -1119,8 +1112,8 @@ export const TransactionForm: React.FC<Props> = ({
               <Layers size={24} color={isDark ? colors.purpleDark : colors.purple} />
               <Text style={[styles.rowLabel, { color: colors.textPrimary }]}>
                 {interpolate(t('installment.badge_of'), {
-                  index: initialData.installmentIndex ?? 1,
-                  total: initialData.installmentTotal ?? 1,
+                  index: String(initialData.installmentIndex ?? 1),
+                  total: String(initialData.installmentTotal ?? 1),
                 })}
               </Text>
             </View>

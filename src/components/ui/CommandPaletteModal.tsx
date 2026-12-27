@@ -58,12 +58,6 @@ import { appAlert } from './AppAlertHost';
 import { ResponsiveModal, isAnyWebModalOpen } from './ResponsiveModal';
 import { showToast } from './ToastHost';
 
-function interpolate(template: string, vars: Record<string, string>): string {
-  return Object.entries(vars).reduce(
-    (acc, [key, value]) => acc.replace(`{${key}}`, () => value),
-    template,
-  );
-}
 
 function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.trim().replace(/^#/, '');

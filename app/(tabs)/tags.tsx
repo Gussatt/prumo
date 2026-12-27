@@ -80,7 +80,6 @@ export default function TagsScreen() {
   const { language, t } = useLanguage();
   const { hideBalances, formatMoney } = usePrivacy();
   const { user, syncNow } = useAuth();
-  const { user } = useAuth();
   const isPt = language === 'pt';
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -104,7 +103,6 @@ export default function TagsScreen() {
   }, []);
 
   const { tags, tagKeywords, transactions, futureBalances9: futureBalances } = useFinanceData();
-  const { tags, transactions, futureBalances9: futureBalances } = useFinanceData();
   const rawBudgetsConfig = useConfigValue(TAG_BUDGETS_CONFIG_KEY, '{}');
   const budgetsByTagId = useMemo(
     () => parseTagBudgetsConfig(rawBudgetsConfig),
@@ -595,30 +593,24 @@ export default function TagsScreen() {
               {filteredTags.map((tag, idx) => {
                 const stats = tagStats.get(tag.id) ?? { total: 0, count: 0 };
                 const sparkline = tagSparklines.byTagId[tag.id];
+                const budgetProgress = budgetProgressByTagId[tag.id];
                 const formattedAmount = formatMoney(stats.total, language);
                 const sparkSummary =
                   !hideBalances && sparkline
                     ? formatSparklineA11yLabel({ tagName: tag.name, series: sparkline, language })
                     : '';
-                const rowA11yLabel = sparkSummary
-                  ? `${tag.name}, ${formattedAmount}. ${sparkSummary}`
-                  : `${tag.name}, ${formattedAmount}`;
-                const budgetProgress = budgetProgressByTagId[tag.id];
-                const formattedAmount = formatCurrency(stats.total, language);
-                const sparkSummary = sparkline
-                  ? formatSparklineA11yLabel({ tagName: tag.name, series: sparkline, language })
-                  : '';
-                const budgetA11ySummary = budgetProgress
+                const budgetA11ySummary =
+                  !hideBalances && budgetProgress
                   ? budgetProgress.status === 'over'
                     ? interpolate(t('tag_budgets.a11y_over'), {
-                        spent: formatCurrency(budgetProgress.spentAmount, language),
-                        cap: formatCurrency(budgetProgress.monthlyCap, language),
+                        spent: formatMoney(budgetProgress.spentAmount, language),
+                        cap: formatMoney(budgetProgress.monthlyCap, language),
                         percent: String(budgetProgress.percent),
-                        over: formatCurrency(budgetProgress.overAmount, language),
+                        over: formatMoney(budgetProgress.overAmount, language),
                       })
                     : interpolate(t('tag_budgets.a11y_summary'), {
-                        spent: formatCurrency(budgetProgress.spentAmount, language),
-                        cap: formatCurrency(budgetProgress.monthlyCap, language),
+                        spent: formatMoney(budgetProgress.spentAmount, language),
+                        cap: formatMoney(budgetProgress.monthlyCap, language),
                         percent: String(budgetProgress.percent),
                       })
                   : '';
@@ -731,8 +723,8 @@ export default function TagsScreen() {
                                 style={[styles.budgetCaptionText, { color: colors.textMuted }]}
                                 numberOfLines={1}
                               >
-                                {formatCurrency(budgetProgress.spentAmount, language)} /{' '}
-                                {formatCurrency(budgetProgress.monthlyCap, language)}
+                                {formatMoney(budgetProgress.spentAmount, language)} /{' '}
+                                {formatMoney(budgetProgress.monthlyCap, language)}
                               </Text>
                               <Text
                                 style={[
@@ -750,7 +742,7 @@ export default function TagsScreen() {
                               >
                                 {budgetProgress.status === 'over'
                                   ? interpolate(t('tag_budgets.over_by'), {
-                                      amount: formatCurrency(budgetProgress.overAmount, language),
+                                      amount: formatMoney(budgetProgress.overAmount, language),
                                     })
                                   : `${budgetProgress.percent}%`}
                               </Text>
