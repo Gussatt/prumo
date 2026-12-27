@@ -122,8 +122,8 @@ const SettingItem = ({
       </View>
       <View style={styles.settingRight}>
         {badgeCount != null && badgeCount > 0 ? (
-          <View style={[styles.badgePill, { backgroundColor: colors.brandSoft }]}>
-            <Text style={[styles.badgeText, { color: colors.brandText }]}>{badgeCount}</Text>
+          <View style={[styles.badgePill, { backgroundColor: colors.brand }]}>
+            <Text style={[styles.badgeText, { color: colors.brandOn }]}>{badgeCount}</Text>
           </View>
         ) : null}
         <ChevronRight size={18} color={colors.textSecondary} />

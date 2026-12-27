@@ -134,7 +134,7 @@ function isExcludedTransaction(tx: Transaction): boolean {
   if (tx.id.startsWith('virtual-')) return true;
   if (tx.id.includes('__occ_')) return true;
   if ((tx as { isOccurrence?: boolean }).isOccurrence) return true;
-  if (tx.isRecurring === true) return true;
+  if (tx.isRecurring) return true;
   if (tx.installmentGroupId) return true;
   return false;
 }
@@ -157,7 +157,7 @@ export function detectDuplicateTransactions(
     const amount = Number(tx.amount);
     if (!Number.isFinite(amount) || amount <= 0) continue;
     const cents = Math.round(amount * 100);
-    if (!Number.isFinite(cents) || cents <= 0) continue;
+    if (!Number.isSafeInteger(cents) || cents <= 0) continue;
 
     const dateKey = tx.date ? getDateKey(tx.date) : '';
     if (!dateKey) continue;

@@ -53,6 +53,16 @@ function formatDateDisplay(dateValue: Date | string, language: 'pt' | 'en'): str
   return language === 'en' ? `${m}/${d}/${y}` : `${d}/${m}/${y}`;
 }
 
+function darkenHex(hex: string, factor: number): string {
+  const match = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!match) return hex;
+  const raw = match[1];
+  const r = Math.max(0, Math.min(255, Math.round(parseInt(raw.slice(0, 2), 16) * factor)));
+  const g = Math.max(0, Math.min(255, Math.round(parseInt(raw.slice(2, 4), 16) * factor)));
+  const b = Math.max(0, Math.min(255, Math.round(parseInt(raw.slice(4, 6), 16) * factor)));
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+}
+
 export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
   visible,
   onClose,
@@ -68,6 +78,8 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
   const [prevVisible, setPrevVisible] = useState(visible);
 
   const busyRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const visibleRef = useRef(visible);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   if (visible !== prevVisible) {
@@ -85,13 +97,16 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
   }, []);
 
   useEffect(() => {
+    visibleRef.current = visible;
     if (!visible) {
       clearUndoTimer();
     }
   }, [visible, clearUndoTimer]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       clearUndoTimer();
     };
   }, [clearUndoTimer]);
@@ -112,10 +127,13 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
   const showInlineUndo = useCallback(
     (ids: string[], message: string) => {
       clearUndoTimer();
+      if (!isMountedRef.current || !visibleRef.current) return;
       setUndoBanner({ ids, message });
       undoTimerRef.current = setTimeout(() => {
         undoTimerRef.current = null;
-        setUndoBanner(null);
+        if (isMountedRef.current) {
+          setUndoBanner(null);
+        }
       }, 5000);
     },
     [clearUndoTimer],
@@ -132,11 +150,11 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
     async (ids: string[], fromInline = false) => {
       if (ids.length === 0 || busyRef.current) return;
       busyRef.current = true;
-      setIsBusy(true);
+      if (isMountedRef.current) setIsBusy(true);
       try {
         if (fromInline) {
           clearUndoTimer();
-          setUndoBanner(null);
+          if (isMountedRef.current) setUndoBanner(null);
         }
         await restoreTransactions(ids);
         if (user) {
@@ -149,7 +167,7 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
         showToast({ message: t('common.error') });
       } finally {
         busyRef.current = false;
-        setIsBusy(false);
+        if (isMountedRef.current) setIsBusy(false);
       }
     },
     [clearUndoTimer, syncNow, t, user],
@@ -167,19 +185,19 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
           : t('dupes.removed_many_toast').replace('{count}', String(uniqueIds.length));
 
       busyRef.current = true;
-      setIsBusy(true);
+      if (isMountedRef.current) setIsBusy(true);
       try {
         await softDeleteTransactions(uniqueIds);
         if (user) {
           void syncNow();
         }
 
-        if (removesAllRemaining) {
+        if (removesAllRemaining || !isMountedRef.current || !visibleRef.current) {
           clearUndoTimer();
-          setUndoBanner(null);
-          busyRef.current = false;
-          setIsBusy(false);
-          onClose();
+          if (isMountedRef.current) setUndoBanner(null);
+          if (removesAllRemaining && isMountedRef.current && visibleRef.current) {
+            onClose();
+          }
           showToast({
             message,
             actionLabel: t('toast.undo'),
@@ -196,7 +214,7 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
         showToast({ message: t('common.error') });
       } finally {
         busyRef.current = false;
-        setIsBusy(false);
+        if (isMountedRef.current) setIsBusy(false);
       }
     },
     [
@@ -231,10 +249,10 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
       ? t('dupes.summary_count_one')
       : t('dupes.summary_count_many').replace('{count}', String(detection.duplicateCount));
 
-  const undoBgColor = isDark ? colors.cardBg : colors.primary;
+  const undoBgColor = isDark ? colors.surface : colors.primary;
   const undoTextColor = isDark ? colors.textPrimary : '#FFFFFF';
-  const dangerColor = isDark ? colors.redDark : colors.red;
-  const safeGreen = isDark ? colors.greenDark : colors.green;
+  const dangerColor = isDark ? colors.redDark : darkenHex(colors.red, 0.72);
+  const safeGreen = isDark ? colors.greenDark : darkenHex(colors.green, 0.68);
 
   return (
     <ResponsiveModal visible={visible} onClose={handleClose} maxWidth={540}>
@@ -253,9 +271,11 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
             disabled={isBusy}
             hitSlop={8}
             accessibilityRole="button"
+            accessibilityLabel={t('common.close')}
+            accessibilityState={{ disabled: isBusy }}
             style={({ pressed }) => [
               styles.closeBtn,
-              { backgroundColor: colors.surface, opacity: pressed ? 0.7 : 1 },
+              { backgroundColor: colors.surface, opacity: isBusy ? 0.5 : pressed ? 0.7 : 1 },
             ]}
           >
             <X size={18} color={colors.textPrimary} />
@@ -266,10 +286,13 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
           <View
             accessible
             accessibilityRole="alert"
+            accessibilityLiveRegion="polite"
             style={[
               styles.inlineUndoBanner,
               {
                 backgroundColor: undoBgColor,
+                borderColor: isDark ? colors.border : 'transparent',
+                borderWidth: isDark ? 1 : 0,
               },
             ]}
           >
@@ -283,9 +306,10 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
               disabled={isBusy}
               hitSlop={8}
               accessibilityRole="button"
+              accessibilityState={{ disabled: isBusy }}
               style={({ pressed }) => [
                 styles.inlineUndoBtn,
-                { backgroundColor: colors.brand, opacity: pressed ? 0.8 : 1 },
+                { backgroundColor: colors.brand, opacity: isBusy ? 0.5 : pressed ? 0.8 : 1 },
               ]}
             >
               <RotateCcw size={13} color={colors.brandOn} strokeWidth={2.4} />
@@ -324,6 +348,7 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
                 onPress={handleCleanAll}
                 disabled={isBusy}
                 accessibilityRole="button"
+                accessibilityState={{ disabled: isBusy }}
                 style={({ pressed }) => [
                   styles.cleanAllBtn,
                   {
@@ -355,7 +380,10 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
                       <View style={styles.clusterHeaderLeft}>
                         <AppIcon name={TYPE_TO_ICON[cluster.type]} size={26} />
                         <View style={styles.clusterHeaderMeta}>
-                          <Text style={[styles.clusterTypeText, { color: colors.textPrimary }]}>
+                          <Text
+                            style={[styles.clusterTypeText, { color: colors.textPrimary }]}
+                            numberOfLines={1}
+                          >
                             {t(TYPE_LABEL_KEY[cluster.type])}
                           </Text>
                           <Text style={[styles.clusterWastedText, { color: colors.textSecondary }]}>
@@ -371,6 +399,7 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
                           disabled={isBusy}
                           hitSlop={6}
                           accessibilityRole="button"
+                          accessibilityState={{ disabled: isBusy }}
                           style={({ pressed }) => [
                             styles.cleanClusterBtn,
                             { opacity: isBusy ? 0.5 : pressed ? 0.7 : 1 },
@@ -387,18 +416,16 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
 
                     <View style={styles.txRow}>
                       <View style={styles.txInfo}>
-                        <View style={styles.txTopLine}>
+                        <Text
+                          style={[styles.txDesc, { color: colors.textPrimary }]}
+                          numberOfLines={1}
+                        >
+                          {cluster.keep.description.trim()}
+                        </Text>
+                        <View style={styles.txMetaLine}>
                           <Text style={[styles.roleLabel, { color: safeGreen }]}>
                             {t('dupes.keep_label')}
                           </Text>
-                          <Text
-                            style={[styles.txDesc, { color: colors.textPrimary }]}
-                            numberOfLines={1}
-                          >
-                            {cluster.keep.description.trim()}
-                          </Text>
-                        </View>
-                        <View style={styles.txMetaLine}>
                           <Text style={[styles.txDate, { color: colors.textSecondary }]}>
                             {formatDateDisplay(cluster.keep.date, language)}
                           </Text>
@@ -422,23 +449,22 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
 
                     {cluster.duplicates.map((dup) => {
                       const dupTag = dup.tagId ? tagMap.get(dup.tagId) : undefined;
+                      const dupDesc = dup.description.trim();
                       return (
                         <React.Fragment key={dup.id}>
                           <View style={[styles.hairline, { backgroundColor: colors.border }]} />
                           <View style={styles.txRow}>
                             <View style={styles.txInfo}>
-                              <View style={styles.txTopLine}>
+                              <Text
+                                style={[styles.txDesc, { color: colors.textSecondary }]}
+                                numberOfLines={1}
+                              >
+                                {dupDesc}
+                              </Text>
+                              <View style={styles.txMetaLine}>
                                 <Text style={[styles.roleLabel, { color: dangerColor }]}>
                                   {t('dupes.dupe_label')}
                                 </Text>
-                                <Text
-                                  style={[styles.txDesc, { color: colors.textSecondary }]}
-                                  numberOfLines={1}
-                                >
-                                  {dup.description.trim()}
-                                </Text>
-                              </View>
-                              <View style={styles.txMetaLine}>
                                 <Text style={[styles.txDate, { color: colors.textMuted }]}>
                                   {formatDateDisplay(dup.date, language)}
                                 </Text>
@@ -469,11 +495,13 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
                                 disabled={isBusy}
                                 hitSlop={8}
                                 accessibilityRole="button"
-                                accessibilityLabel={t('dupes.remove_one')}
+                                accessibilityLabel={`${t('dupes.remove_one')} ${dupDesc}`}
+                                accessibilityState={{ disabled: isBusy }}
                                 style={({ pressed }) => [
                                   styles.removeBtn,
                                   {
                                     backgroundColor: colors.cardBg,
+                                    borderColor: colors.border,
                                     opacity: isBusy ? 0.5 : pressed ? 0.7 : 1,
                                   },
                                 ]}
@@ -614,13 +642,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     flex: 1,
+    minWidth: 0,
   },
   clusterHeaderMeta: {
     flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
+    minWidth: 0,
+    flexDirection: 'column',
+    gap: 1,
   },
   clusterTypeText: {
     fontSize: 13.5,
@@ -631,8 +659,10 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   cleanClusterBtn: {
+    minHeight: 36,
     paddingHorizontal: 8,
-    paddingVertical: 4,
+    paddingVertical: 6,
+    justifyContent: 'center',
   },
   cleanClusterText: {
     fontSize: 12.5,
@@ -654,11 +684,6 @@ const styles = StyleSheet.create({
     minWidth: 0,
     gap: 3,
   },
-  txTopLine: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-  },
   roleLabel: {
     fontSize: 11,
     fontWeight: '700',
@@ -666,14 +691,15 @@ const styles = StyleSheet.create({
     letterSpacing: 0.4,
   },
   txDesc: {
-    flex: 1,
     fontSize: 14,
     fontWeight: '600',
   },
   txMetaLine: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: 8,
+    columnGap: 7,
+    rowGap: 2,
   },
   txDate: {
     fontSize: 12,
@@ -684,6 +710,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     flexShrink: 1,
+    minWidth: 0,
   },
   tagDot: {
     width: 7,
@@ -692,6 +719,7 @@ const styles = StyleSheet.create({
   },
   tagName: {
     fontSize: 12,
+    flexShrink: 1,
   },
   txAmount: {
     fontSize: 14,
@@ -707,6 +735,7 @@ const styles = StyleSheet.create({
     width: 32,
     height: 32,
     borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
   },
