@@ -445,3 +445,47 @@ export function formatMonthlyDigestPlainText(
 ): string {
   return formatMonthlyDigestText(digest, language, false);
 }
+
+/**
+ * Build an ordered list of `count` recent calendar month keys (`YYYY-MM`),
+ * starting from `today`'s month and stepping backwards using integer
+ * year/month arithmetic (zero day-31 rollover, zero `.toISOString()`).
+ */
+export function buildDigestMonthOptions(
+  today?: Date | string,
+  count = 12,
+): string[] {
+  const safeCount = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 12;
+  if (safeCount === 0) return [];
+
+  const parsed = toLocalNoonDate(today ?? new Date());
+  const safeToday = Number.isNaN(parsed.getTime())
+    ? toLocalNoonDate(new Date())
+    : parsed;
+  const todayKey = toDateKey(safeToday);
+  if (!todayKey || todayKey.length < 7) return [];
+
+  const baseYear = Number(todayKey.slice(0, 4));
+  const baseMonth = Number(todayKey.slice(5, 7));
+  if (
+    !Number.isInteger(baseYear) ||
+    !Number.isInteger(baseMonth) ||
+    baseMonth < 1 ||
+    baseMonth > 12
+  ) {
+    return [];
+  }
+
+  const options: string[] = [];
+  for (let i = 0; i < safeCount; i++) {
+    const totalMonths = baseYear * 12 + (baseMonth - 1) - i;
+    if (totalMonths < 12) break;
+    const year = Math.floor(totalMonths / 12);
+    const month = (totalMonths % 12) + 1;
+    if (year < 1 || year > 9999) continue;
+    const monthStr = month < 10 ? `0${month}` : String(month);
+    options.push(`${String(year).padStart(4, '0')}-${monthStr}`);
+  }
+  return options;
+}
+

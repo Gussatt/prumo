@@ -27,7 +27,7 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react-native';
-import type { Transaction } from '../../db/db';
+import type { Tag, Transaction } from '../../db/db';
 import { useFinanceData } from '../../context/FinanceDataContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { usePrivacy } from '../../context/PrivacyContext';
@@ -43,6 +43,8 @@ import { formatCurrency } from '../../utils/format';
 import { interpolate } from '../../utils/interpolate';
 import { emitJumpToToday } from '../../utils/jumpTodayBus';
 import {
+  formatTagFilterToken,
+  getTrailingTagQuery,
   parseSearchFilters,
   removeFilterToken,
   shouldSuppressQuickAdd,
@@ -310,7 +312,25 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const trimmedQuery = query.trim();
   const normalizedQuery = useMemo(() => normalizeSearchText(query), [query]);
   const parsedQuery = useMemo(() => parseSearchFilters(query), [query]);
+  const trailingTag = useMemo(() => (visible ? getTrailingTagQuery(query) : null), [visible, query]);
   const currentMonthKey = toDateKey(new Date()).slice(0, 7);
+
+  const tagSuggestions = useMemo(() => {
+    if (!visible || !trailingTag) return [];
+    const partial = trailingTag.partial;
+    const activeTags = tags.filter((tag) => tag.deletedAt == null && tag.name.trim().length > 0);
+    const filtered = partial
+      ? activeTags
+          .filter((tag) => normalizeSearchText(tag.name).includes(partial))
+          .sort((a, b) => {
+            const aStarts = normalizeSearchText(a.name).startsWith(partial) ? 0 : 1;
+            const bStarts = normalizeSearchText(b.name).startsWith(partial) ? 0 : 1;
+            if (aStarts !== bStarts) return aStarts - bStarts;
+            return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+          })
+      : activeTags;
+    return filtered.slice(0, 10);
+  }, [visible, trailingTag, tags]);
 
   const suppressQuickAdd = useMemo(() => shouldSuppressQuickAdd(parsedQuery), [parsedQuery]);
 
@@ -355,7 +375,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     const allHints = [
       { id: 'amount', label: '>100', snippet: '>100', active: parsedQuery.amountFilters.length > 0 },
       { id: 'type', label: typeHint, snippet: typeHint, active: parsedQuery.typeFilters.length > 0 },
-      { id: 'tag', label: 'tag:', snippet: 'tag:', active: /(?:^|\s)tag:$/i.test(trimmedQuery) },
+      { id: 'tag', label: 'tag:', snippet: 'tag:', active: Boolean(trailingTag) },
       { id: 'untagged', label: untaggedHint, snippet: untaggedHint, active: parsedQuery.untagged },
       {
         id: 'month',
@@ -368,7 +388,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       return allHints;
     }
     return allHints.filter((hint) => !hint.active);
-  }, [visible, quickAddPreview, parsedQuery, t, currentMonthKey, trimmedQuery]);
+  }, [visible, quickAddPreview, parsedQuery, t, currentMonthKey, trimmedQuery, trailingTag]);
 
   const handleInsertFilterHint = useCallback(
     (snippet: string) => {
@@ -378,6 +398,17 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       inputRef.current?.focus();
     },
     [query, handleQueryChange],
+  );
+
+  const handleSelectTagSuggestion = useCallback(
+    (tag: Tag) => {
+      if (!trailingTag) return;
+      const prefix = query.slice(0, trailingTag.start);
+      const token = formatTagFilterToken(tag.name);
+      handleQueryChange(`${prefix}${token} `);
+      inputRef.current?.focus();
+    },
+    [trailingTag, query, handleQueryChange],
   );
 
   const handleRemoveFilterChip = useCallback(
@@ -591,85 +622,131 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           )}
         </View>
 
-        {/* Active Filter Pills & Syntax Hint Chips */}
-        {(parsedQuery.chips.length > 0 || hintChips.length > 0) && (
+        {/* Active Filter Pills, Tag Autocomplete & Syntax Hint Chips */}
+        {(parsedQuery.chips.length > 0 || hintChips.length > 0 || tagSuggestions.length > 0) && (
           <View style={[styles.filterBar, { borderBottomColor: colors.border }]}>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              keyboardShouldPersistTaps="handled"
-              contentContainerStyle={styles.filterChipsContent}
-            >
-              {parsedQuery.chips.map((chip, idx) => {
-                const invalidColor = isDark ? colors.redDark : colors.red;
-                const isInvalid = !chip.isValid;
-                const validBorderColor = isDark ? colors.brand : colors.brandText;
-                return (
+            {tagSuggestions.length > 0 && (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={[
+                  styles.filterChipsContent,
+                  (parsedQuery.chips.length > 0 || hintChips.length > 0) && styles.tagSuggestionsRow,
+                ]}
+              >
+                {tagSuggestions.map((tag) => (
                   <Pressable
-                    key={`${chip.kind}-${chip.start}-${chip.end}-${idx}`}
-                    onPress={() => handleRemoveFilterChip(chip)}
+                    key={tag.id}
+                    onPress={() => handleSelectTagSuggestion(tag)}
                     hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
                     accessibilityRole="button"
-                    accessibilityLabel={interpolate(
-                      t(
-                        isInvalid
-                          ? 'search_filter.remove_invalid_a11y'
-                          : 'search_filter.remove_a11y',
-                      ),
-                      { filter: chip.raw },
-                    )}
+                    accessibilityLabel={interpolate(t('sd_v2.tag_autocomplete_a11y'), {
+                      tag: tag.name,
+                    })}
                     style={({ pressed }) => [
                       styles.filterChip,
                       {
-                        backgroundColor: isInvalid
-                          ? hexToRgba(invalidColor, isDark ? 0.16 : 0.1)
-                          : colors.brandSoft,
-                        borderColor: isInvalid ? invalidColor : validBorderColor,
+                        backgroundColor: colors.cardBg,
+                        borderColor: colors.border,
+                        opacity: pressed ? 0.72 : 1,
+                      },
+                    ]}
+                  >
+                    <View
+                      style={[
+                        styles.tagDot,
+                        { backgroundColor: tag.color || colors.brand },
+                      ]}
+                    />
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.filterChipText, { color: colors.textPrimary }]}
+                    >
+                      {tag.name}
+                    </Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+            )}
+            {(parsedQuery.chips.length > 0 || hintChips.length > 0) && (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={styles.filterChipsContent}
+              >
+                {parsedQuery.chips.map((chip, idx) => {
+                  const invalidColor = isDark ? colors.redDark : colors.red;
+                  const isInvalid = !chip.isValid;
+                  const validBorderColor = isDark ? colors.brand : colors.brandText;
+                  return (
+                    <Pressable
+                      key={`${chip.kind}-${chip.start}-${chip.end}-${idx}`}
+                      onPress={() => handleRemoveFilterChip(chip)}
+                      hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={interpolate(
+                        t(
+                          isInvalid
+                            ? 'search_filter.remove_invalid_a11y'
+                            : 'search_filter.remove_a11y',
+                        ),
+                        { filter: chip.raw },
+                      )}
+                      style={({ pressed }) => [
+                        styles.filterChip,
+                        {
+                          backgroundColor: isInvalid
+                            ? hexToRgba(invalidColor, isDark ? 0.16 : 0.1)
+                            : colors.brandSoft,
+                          borderColor: isInvalid ? invalidColor : validBorderColor,
+                          opacity: pressed ? 0.72 : 1,
+                        },
+                      ]}
+                    >
+                      <Text
+                        numberOfLines={1}
+                        style={[styles.filterChipText, { color: colors.textPrimary }]}
+                      >
+                        {chip.raw}
+                      </Text>
+                      <X
+                        size={12}
+                        color={isInvalid ? invalidColor : colors.textPrimary}
+                        strokeWidth={2.4}
+                      />
+                    </Pressable>
+                  );
+                })}
+                {hintChips.map((hint) => (
+                  <Pressable
+                    key={hint.id}
+                    onPress={() => handleInsertFilterHint(hint.snippet)}
+                    hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+                    accessibilityRole="button"
+                    accessibilityLabel={interpolate(t('search_filter.insert_a11y'), {
+                      filter: hint.label,
+                    })}
+                    style={({ pressed }) => [
+                      styles.filterChip,
+                      {
+                        backgroundColor: colors.surface,
+                        borderColor: colors.border,
                         opacity: pressed ? 0.72 : 1,
                       },
                     ]}
                   >
                     <Text
                       numberOfLines={1}
-                      style={[styles.filterChipText, { color: colors.textPrimary }]}
+                      style={[styles.filterChipText, { color: colors.textSecondary }]}
                     >
-                      {chip.raw}
+                      {hint.label}
                     </Text>
-                    <X
-                      size={12}
-                      color={isInvalid ? invalidColor : colors.textPrimary}
-                      strokeWidth={2.4}
-                    />
                   </Pressable>
-                );
-              })}
-              {hintChips.map((hint) => (
-                <Pressable
-                  key={hint.id}
-                  onPress={() => handleInsertFilterHint(hint.snippet)}
-                  hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
-                  accessibilityRole="button"
-                  accessibilityLabel={interpolate(t('search_filter.insert_a11y'), {
-                    filter: hint.label,
-                  })}
-                  style={({ pressed }) => [
-                    styles.filterChip,
-                    {
-                      backgroundColor: colors.surface,
-                      borderColor: colors.border,
-                      opacity: pressed ? 0.72 : 1,
-                    },
-                  ]}
-                >
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.filterChipText, { color: colors.textSecondary }]}
-                  >
-                    {hint.label}
-                  </Text>
-                </Pressable>
-              ))}
-            </ScrollView>
+                ))}
+              </ScrollView>
+            )}
           </View>
         )}
 
@@ -1075,6 +1152,9 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 16,
     paddingVertical: 8,
+  },
+  tagSuggestionsRow: {
+    paddingBottom: 2,
   },
   filterChip: {
     flexDirection: 'row',

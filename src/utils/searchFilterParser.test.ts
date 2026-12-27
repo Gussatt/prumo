@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { parseCommandPaletteQuickAdd } from './commandPaletteQuickAdd';
 import {
+  formatTagFilterToken,
+  getTrailingTagQuery,
   parseAmountToCents,
   parseSearchFilters,
   removeFilterToken,
@@ -394,5 +396,78 @@ describe('removeFilterToken', () => {
     const value = '>R$200';
     const formatted = template.replace('{filter}', () => value);
     expect(formatted).toBe('Remover filtro >R$200');
+  });
+});
+
+describe('getTrailingTagQuery', () => {
+  it('extracts active trailing tag: tokens including empty, accented, and unclosed quoted tokens', () => {
+    expect(getTrailingTagQuery('tag:')).toEqual({
+      start: 0,
+      end: 4,
+      raw: 'tag:',
+      partial: '',
+    });
+
+    expect(getTrailingTagQuery('type:credit tag:Alimentação')).toEqual({
+      start: 12,
+      end: 27,
+      raw: 'tag:Alimentação',
+      partial: 'alimentacao',
+    });
+
+    expect(getTrailingTagQuery('tag:"Alim ')).toEqual({
+      start: 0,
+      end: 10,
+      raw: 'tag:"Alim ',
+      partial: 'alim',
+    });
+
+    expect(getTrailingTagQuery('cafe tag:"Alimentação F')).toEqual({
+      start: 5,
+      end: 23,
+      raw: 'tag:"Alimentação F',
+      partial: 'alimentacao f',
+    });
+
+    expect(getTrailingTagQuery('"a b"tag:Mor')).toEqual({
+      start: 5,
+      end: 12,
+      raw: 'tag:Mor',
+      partial: 'mor',
+    });
+  });
+
+  it('returns null on trailing space, standalone quoted tokens, empty queries, or non-tag tokens', () => {
+    expect(getTrailingTagQuery('')).toBeNull();
+    expect(getTrailingTagQuery('   ')).toBeNull();
+    expect(getTrailingTagQuery('cafe')).toBeNull();
+    expect(getTrailingTagQuery('type:credit')).toBeNull();
+    expect(getTrailingTagQuery('tag:Food ')).toBeNull();
+    expect(getTrailingTagQuery('tag:"Alimentação Fora" ')).toBeNull();
+    expect(getTrailingTagQuery('"tag:Food"')).toBeNull();
+    expect(getTrailingTagQuery('tag:Food cafe')).toBeNull();
+  });
+});
+
+describe('formatTagFilterToken', () => {
+  it('formats tag tokens and round-trips cleanly through parseSearchFilters', () => {
+    const cases: Array<[string, string, string]> = [
+      ['Alimentação', 'tag:Alimentação', 'alimentacao'],
+      ['Alimentação Fora', 'tag:"Alimentação Fora"', 'alimentacao fora'],
+      ["Bob's", 'tag:"Bob\'s"', "bob's"],
+      ['Cafe "Top"', 'tag:\'Cafe "Top"\'', 'cafe "top"'],
+    ];
+
+    for (const [name, expectedToken, expectedNormalized] of cases) {
+      const token = formatTagFilterToken(name);
+      expect(token).toBe(expectedToken);
+
+      const parsed = parseSearchFilters(`${token} `);
+      expect(parsed.hasInvalidFilter, name).toBe(false);
+      expect(parsed.tagFilters, name).toEqual([expectedNormalized]);
+      expect(getTrailingTagQuery(`${token} `), name).toBeNull();
+    }
+
+    expect(formatTagFilterToken('   ')).toBe('tag:');
   });
 });

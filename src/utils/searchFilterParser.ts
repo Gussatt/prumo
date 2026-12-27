@@ -596,3 +596,44 @@ export function removeFilterToken(query: string, chip: Pick<SearchFilterChip, 'r
 
   return (hadSeparator ? `${leftTrimmed} ${rightTrimmed}` : `${leftTrimmed}${rightTrimmed}`).trim();
 }
+
+export interface TrailingTagQuery {
+  start: number;
+  end: number;
+  raw: string;
+  partial: string;
+}
+
+export function getTrailingTagQuery(query: string): TrailingTagQuery | null {
+  if (!query) return null;
+  const tokens = scanRawTokens(query);
+  const last = tokens[tokens.length - 1];
+  if (!last || last.end !== query.length || last.isStandaloneQuoted) {
+    return null;
+  }
+  if (!last.raw.toLowerCase().startsWith('tag:')) {
+    return null;
+  }
+  const valueRaw = stripOptionalQuotes(last.raw.slice(4));
+  return {
+    start: last.start,
+    end: last.end,
+    raw: last.raw,
+    partial: normalizeSearchText(valueRaw),
+  };
+}
+
+export function formatTagFilterToken(tagName: string): string {
+  const trimmed = tagName.trim();
+  if (!trimmed) return 'tag:';
+  const hasDoubleQuote = trimmed.includes('"');
+  const hasSingleQuote = trimmed.includes("'");
+  if (hasDoubleQuote && !hasSingleQuote) {
+    return `tag:'${trimmed}'`;
+  }
+  if (/\s/.test(trimmed) || hasDoubleQuote || hasSingleQuote) {
+    return `tag:"${trimmed}"`;
+  }
+  return `tag:${trimmed}`;
+}
+

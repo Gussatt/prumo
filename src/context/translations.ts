@@ -968,6 +968,26 @@ export const translations = {
     'dupes.restored_toast': 'Lançamento(s) restaurado(s).',
     'dupes.empty_title': 'Tudo limpo!',
     'dupes.empty_subtitle': 'Não encontramos lançamentos acidentalmente duplicados na sua base.',
+    // Search & Digest v2
+    'sd_v2.shared_toast': 'Resumo mensal compartilhado!',
+    'sd_v2.tag_autocomplete_a11y': 'Filtrar pela tag {tag}',
+    'sd_v2.modal_title': 'Resumo mensal',
+    'sd_v2.modal_subtitle': 'Escolha o mês e o formato para visualizar, copiar ou compartilhar.',
+    'sd_v2.format_markdown': 'Markdown',
+    'sd_v2.format_plain': 'Texto simples',
+    'sd_v2.preview_label': 'Pré-visualização',
+    'sd_v2.privacy_preview_title': 'Modo discreto ativo',
+    'sd_v2.privacy_preview_body':
+      'Os valores estão ocultos na pré-visualização. Ao copiar ou compartilhar, você confirmará antes de exportar os valores reais.',
+    'sd_v2.copy_btn': 'Copiar',
+    'sd_v2.download_btn': 'Baixar {ext}',
+    'sd_v2.share_btn': 'Compartilhar',
+    'sd_v2.kpi_income': 'Entradas',
+    'sd_v2.kpi_spending': 'Gastos',
+    'sd_v2.kpi_saved': 'Economizado',
+    'sd_v2.kpi_net': 'Resultado',
+    'sd_v2.a11y_month_chip': 'Selecionar mês {month}',
+    'sd_v2.a11y_format_toggle': 'Formato {format}',
   },
   en: {
     // Tabs
@@ -1934,6 +1954,26 @@ export const translations = {
     'dupes.restored_toast': 'Transaction(s) restored.',
     'dupes.empty_title': 'All clean!',
     'dupes.empty_subtitle': 'No accidental duplicate transactions were found in your ledger.',
+    // Search & Digest v2
+    'sd_v2.shared_toast': 'Monthly digest shared!',
+    'sd_v2.tag_autocomplete_a11y': 'Filter by tag {tag}',
+    'sd_v2.modal_title': 'Monthly digest',
+    'sd_v2.modal_subtitle': 'Choose the month and format to preview, copy, or share.',
+    'sd_v2.format_markdown': 'Markdown',
+    'sd_v2.format_plain': 'Plain text',
+    'sd_v2.preview_label': 'Preview',
+    'sd_v2.privacy_preview_title': 'Discreet mode is on',
+    'sd_v2.privacy_preview_body':
+      'Amounts are hidden in the preview. When copying or sharing, you will confirm before exporting real amounts.',
+    'sd_v2.copy_btn': 'Copy',
+    'sd_v2.download_btn': 'Download {ext}',
+    'sd_v2.share_btn': 'Share',
+    'sd_v2.kpi_income': 'Income',
+    'sd_v2.kpi_spending': 'Spending',
+    'sd_v2.kpi_saved': 'Saved',
+    'sd_v2.kpi_net': 'Net',
+    'sd_v2.a11y_month_chip': 'Select month {month}',
+    'sd_v2.a11y_format_toggle': 'Format {format}',
   },
 } as const;
 

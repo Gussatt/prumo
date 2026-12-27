@@ -56,7 +56,6 @@ import {
 import { useAppTheme } from '../../src/styles/theme';
 import { useTheme } from '../../src/context/ThemeContext';
 import { useLanguage } from '../../src/context/LanguageContext';
-import { usePrivacy } from '../../src/context/PrivacyContext';
 import { useAuth } from '../../src/context/AuthContext';
 import { useFinanceData } from '../../src/context/FinanceDataContext';
 import { AppIcon } from '../../src/components/AppIcon';
@@ -72,12 +71,17 @@ import {
   transactionsToCsv,
   type SheetingBackup,
 } from '../../src/utils/dataExport';
-import { filterTransactionsByMetric } from '../../src/hooks/useFilteredTransactions';
-import { computeMonthlyDigest, formatMonthlyDigestMarkdown } from '../../src/utils/monthlyDigest';
+import { interpolate } from '../../src/utils/interpolate';
 import { detectDuplicateTransactions } from '../../src/utils/duplicateDetector';
 import { restoreBackup, type BackupRestoreMode } from '../../src/services/backupRestore';
 import { BankImportModal } from '../../src/components/Import/BankImportModal';
 import { DuplicateCleanupModal } from '../../src/components/Menu/DuplicateCleanupModal';
+import {
+  MonthlyDigestModal,
+  type DigestExportMode,
+  type DigestExportResult,
+  type DigestFormat,
+} from '../../src/components/Menu/MonthlyDigestModal';
 
 type SettingIconProps = { size?: number; color?: string };
 
@@ -150,7 +154,6 @@ export default function MenuScreen() {
   const { colors, isDark } = useAppTheme();
   const { toggleTheme } = useTheme();
   const { language, setLanguage, t } = useLanguage();
-  const { hideBalances } = usePrivacy();
   const {
     user,
     syncState,
@@ -185,6 +188,7 @@ export default function MenuScreen() {
   const [isImportOpen, setIsImportOpen] = useState(false);
   const [isStatementImportOpen, setIsStatementImportOpen] = useState(false);
   const [isDuplicateCleanupOpen, setIsDuplicateCleanupOpen] = useState(false);
+  const [isMonthlyDigestOpen, setIsMonthlyDigestOpen] = useState(false);
   const [importJsonInput, setImportJsonInput] = useState('');
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
   const [parsedBackup, setParsedBackup] = useState<SheetingBackup | null>(null);
@@ -375,91 +379,83 @@ export default function MenuScreen() {
     return /cancel|dismiss|did not share/i.test(message);
   };
 
-  const performExportMonthlyDigest = async () => {
-    if (digestExportInFlightRef.current) return;
+  const performExportMonthlyDigest = async ({
+    monthKey,
+    format,
+    content,
+    mode,
+  }: {
+    monthKey: string;
+    format: DigestFormat;
+    content: string;
+    mode: DigestExportMode;
+  }): Promise<DigestExportResult> => {
+    if (digestExportInFlightRef.current) {
+      return { status: 'cancelled' };
+    }
     digestExportInFlightRef.current = true;
     setIsExportingDigest(true);
     try {
-      const [transactions, tags, creditCards] = await Promise.all([
-        db.query<Transaction>('SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY date ASC'),
-        db.query<Tag>('SELECT * FROM tags WHERE deleted_at IS NULL'),
-        db.query<CreditCard>('SELECT * FROM credit_cards WHERE deleted_at IS NULL'),
-      ]);
-
-      const filteredTransactions = filterTransactionsByMetric(transactions, tags, 'calcSaldos');
-      const digest = computeMonthlyDigest({
-        transactions: filteredTransactions,
-        upcomingTransactions: transactions,
-        tags,
-        creditCards,
-        today: new Date(),
-        language,
-        untaggedLabel: t('digest.untagged'),
-      });
-      const markdown = formatMonthlyDigestMarkdown(digest, language);
-      const filename = `prumo-digest-${digest.monthKey}.md`;
+      const ext = format === 'markdown' ? 'md' : 'txt';
+      const mimeType =
+        format === 'markdown'
+          ? 'text/markdown;charset=utf-8'
+          : 'text/plain;charset=utf-8';
+      const filename = `prumo-digest-${monthKey}.${ext}`;
 
       if (Platform.OS === 'web') {
-        let copied = false;
-        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-          try {
-            await navigator.clipboard.writeText(markdown);
-            copied = true;
-          } catch {
-            copied = false;
+        if (mode === 'copy') {
+          let copied = false;
+          if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+            try {
+              await navigator.clipboard.writeText(content);
+              copied = true;
+            } catch {
+              copied = false;
+            }
+          }
+
+          if (copied) {
+            return { status: 'copied', message: t('digest.copied_toast') };
           }
         }
 
-        if (copied) {
-          showToast({ message: t('digest.copied_toast') });
-        } else if (downloadTextFileOnWeb(filename, markdown, 'text/markdown;charset=utf-8')) {
-          showToast({
-            message: t('digest.downloaded_toast').replace('{filename}', filename),
-          });
-        } else {
-          throw new Error('Clipboard and file download are unavailable in this browser.');
+        if (downloadTextFileOnWeb(filename, content, mimeType)) {
+          return {
+            status: 'downloaded',
+            message: interpolate(t('digest.downloaded_toast'), { filename }),
+          };
         }
-        return;
+        throw new Error('Clipboard and file download are unavailable in this browser.');
       }
 
       try {
         const result = await Share.share({
-          title: t('digest.share_title').replace('{month}', digest.monthKey),
-          message: markdown,
+          title: interpolate(t('digest.share_title'), { month: monthKey }),
+          message: content,
         });
         if (result.action === Share.sharedAction) {
-          showToast({ message: t('digest.copied_toast') });
+          setIsMonthlyDigestOpen(false);
+          showToast({ message: t('sd_v2.shared_toast') });
+          return { status: 'shared', message: t('sd_v2.shared_toast') };
         }
+        return { status: 'cancelled' };
       } catch (err) {
         if (!isShareCancelledError(err)) {
           console.error('Monthly digest share failed:', err);
           appAlert(t('common.error'), String(err));
+          return { status: 'error' };
         }
+        return { status: 'cancelled' };
       }
     } catch (err) {
       console.error('Monthly digest export failed:', err);
       appAlert(t('common.error'), String(err));
+      return { status: 'error' };
     } finally {
       digestExportInFlightRef.current = false;
       setIsExportingDigest(false);
     }
-  };
-
-  const handleExportMonthlyDigest = () => {
-    if (digestExportInFlightRef.current) return;
-    if (hideBalances) {
-      appAlert(t('digest.privacy_confirm_title'), t('digest.privacy_confirm_body'), [
-        { text: t('common.cancel'), style: 'cancel' },
-        {
-          text: t('digest.privacy_confirm_cta'),
-          onPress: () => {
-            void performExportMonthlyDigest();
-          },
-        },
-      ]);
-      return;
-    }
-    void performExportMonthlyDigest();
   };
 
   const handleReset = () => {
@@ -748,8 +744,7 @@ export default function MenuScreen() {
               icon={FileText}
               label={t('digest.menu_label')}
               value={t('digest.menu_sub')}
-              onClick={handleExportMonthlyDigest}
-              disabled={isExportingDigest}
+              onClick={() => setIsMonthlyDigestOpen(true)}
               accessibilityLabel={`${t('digest.menu_label')}. ${t('digest.menu_sub')}`}
             />
             <SettingItem
@@ -1136,6 +1131,13 @@ export default function MenuScreen() {
       <DuplicateCleanupModal
         visible={isDuplicateCleanupOpen}
         onClose={() => setIsDuplicateCleanupOpen(false)}
+      />
+
+      <MonthlyDigestModal
+        visible={isMonthlyDigestOpen}
+        onClose={() => setIsMonthlyDigestOpen(false)}
+        isExporting={isExportingDigest}
+        onExportDigest={performExportMonthlyDigest}
       />
     </View>
   );
