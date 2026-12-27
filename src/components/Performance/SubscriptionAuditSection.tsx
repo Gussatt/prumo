@@ -8,8 +8,8 @@ import {
   type PressableStateCallbackType,
 } from 'react-native';
 import { format } from 'date-fns';
-import { CheckCircle2, ChevronRight, Repeat, RotateCcw, X } from 'lucide-react-native';
-import { db, nowIso } from '../../db/db';
+import { CheckCircle2, ChevronRight, EyeOff, Repeat, RotateCcw, X } from 'lucide-react-native';
+import { db, nowIso, setConfigValue, useConfigValue } from '../../db/db';
 import { useAuth } from '../../context/AuthContext';
 import { useFinanceData } from '../../context/FinanceDataContext';
 import { useLanguage } from '../../context/LanguageContext';
@@ -17,10 +17,15 @@ import { usePrivacy } from '../../context/PrivacyContext';
 import { useAppTheme } from '../../styles/theme';
 import { parseDateKey, toDateKey } from '../../utils/dateKey';
 import { getDateLocale } from '../../utils/format';
+import { interpolate } from '../../utils/interpolate';
 import {
+  DISMISSED_SUBSCRIPTIONS_CONFIG_KEY,
   detectUnflaggedSubscriptions,
+  parseDismissedSubscriptionsConfig,
+  serializeDismissedSubscriptionsConfig,
   type DetectedSubscriptionCandidate,
 } from '../../utils/subscriptionDetector';
+import { appAlert } from '../ui/AppAlertHost';
 import { ResponsiveModal } from '../ui/ResponsiveModal';
 import { showToast } from '../ui/ToastHost';
 
@@ -29,13 +34,11 @@ const CONVERT_TO_RECURRING_SQL =
 
 const UNDO_BANNER_DURATION_MS = 5000;
 
-function interpolate(template: string, vars: Record<string, string>): string {
-  let out = template;
-  for (const [key, value] of Object.entries(vars)) {
-    out = out.replace(`{${key}}`, value);
-  }
-  return out;
-}
+type PendingUndoAction =
+  | { kind: 'convert'; candidate: DetectedSubscriptionCandidate; message: string }
+  | { kind: 'dismiss'; key: string; label: string; message: string };
+
+type WebPressableState = PressableStateCallbackType & { hovered?: boolean };
 
 export const SubscriptionAuditSection: React.FC = () => {
   const { colors, isDark, colorScheme } = useAppTheme();
@@ -43,12 +46,18 @@ export const SubscriptionAuditSection: React.FC = () => {
   const { formatMoney } = usePrivacy();
   const { user, syncNow } = useAuth();
   const { transactions, tags } = useFinanceData();
+  const rawDismissed = useConfigValue(DISMISSED_SUBSCRIPTIONS_CONFIG_KEY, '[]');
 
   const todayYmd = toDateKey(new Date());
 
+  const dismissedKeys = useMemo(
+    () => parseDismissedSubscriptionsConfig(rawDismissed),
+    [rawDismissed],
+  );
+
   const summary = useMemo(
-    () => detectUnflaggedSubscriptions(transactions, { todayYmd }),
-    [transactions, todayYmd],
+    () => detectUnflaggedSubscriptions(transactions, { todayYmd, dismissedKeys }),
+    [transactions, todayYmd, dismissedKeys],
   );
 
   const tagById = useMemo(() => {
@@ -60,12 +69,11 @@ export const SubscriptionAuditSection: React.FC = () => {
   }, [tags]);
 
   const [modalOpen, setModalOpen] = useState(false);
-  const [busyTxId, setBusyTxId] = useState<string | null>(null);
-  const [inlineUndoCandidate, setInlineUndoCandidate] =
-    useState<DetectedSubscriptionCandidate | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [inlineUndo, setInlineUndo] = useState<PendingUndoAction | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const inlineUndoRef = useRef<DetectedSubscriptionCandidate | null>(null);
-  const busyTxIdRef = useRef<string | null>(null);
+  const inlineUndoRef = useRef<PendingUndoAction | null>(null);
+  const busyRef = useRef<string | null>(null);
   const isMountedRef = useRef(true);
 
   const clearUndoTimer = useCallback(() => {
@@ -75,20 +83,17 @@ export const SubscriptionAuditSection: React.FC = () => {
     }
   }, []);
 
-  const setPendingInlineUndo = useCallback(
-    (candidate: DetectedSubscriptionCandidate | null) => {
-      inlineUndoRef.current = candidate;
-      if (isMountedRef.current) {
-        setInlineUndoCandidate(candidate);
-      }
-    },
-    [],
-  );
-
-  const setActiveBusyTxId = useCallback((nextId: string | null) => {
-    busyTxIdRef.current = nextId;
+  const setPendingInlineUndo = useCallback((action: PendingUndoAction | null) => {
+    inlineUndoRef.current = action;
     if (isMountedRef.current) {
-      setBusyTxId(nextId);
+      setInlineUndo(action);
+    }
+  }, []);
+
+  const setActiveBusyKey = useCallback((nextKey: string | null) => {
+    busyRef.current = nextKey;
+    if (isMountedRef.current) {
+      setBusyKey(nextKey);
     }
   }, []);
 
@@ -101,7 +106,7 @@ export const SubscriptionAuditSection: React.FC = () => {
     };
   }, [clearUndoTimer]);
 
-  // Mango light's `green` (#D97706) is only 2.79:1 on `surface`; `brandText` (#B45309) reaches 4.39:1.
+  // Mango light uses `brandText` (#92400E) over `green` (#A25904) for stronger contrast on `surface` (#F5EFE6).
   const successColor =
     colorScheme === 'mango' && !isDark
       ? colors.brandText
@@ -110,31 +115,62 @@ export const SubscriptionAuditSection: React.FC = () => {
         : colors.green;
 
   const handleUndo = useCallback(
-    async (
-      candidate: DetectedSubscriptionCandidate,
-      options?: { fromInline?: boolean },
-    ) => {
-      if (busyTxIdRef.current) return;
+    async (action: PendingUndoAction, options?: { fromInline?: boolean }) => {
+      if (busyRef.current) return;
+      const lockKey =
+        action.kind === 'convert'
+          ? `convert:${action.candidate.latestTxId}`
+          : `dismiss:${action.key}`;
       clearUndoTimer();
       setPendingInlineUndo(null);
-      setActiveBusyTxId(candidate.latestTxId);
+      setActiveBusyKey(lockKey);
       try {
-        await db.exec(CONVERT_TO_RECURRING_SQL, [
-          candidate.previousState.isRecurring,
-          candidate.previousState.recurringFrequency ?? null,
-          candidate.previousState.recurringIndefinite ?? null,
-          candidate.previousState.recurringCount ?? null,
-          nowIso(),
-          candidate.latestTxId,
-        ]);
+        if (action.kind === 'convert') {
+          await db.exec(CONVERT_TO_RECURRING_SQL, [
+            action.candidate.previousState.isRecurring,
+            action.candidate.previousState.recurringFrequency ?? null,
+            action.candidate.previousState.recurringIndefinite ?? null,
+            action.candidate.previousState.recurringCount ?? null,
+            nowIso(),
+            action.candidate.latestTxId,
+          ]);
+        } else {
+          await db.withTransactionAsync(async () => {
+            const rows = await db.query<{ value: string }>(
+              'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
+              [DISMISSED_SUBSCRIPTIONS_CONFIG_KEY],
+            );
+            const nextSet = new Set(parseDismissedSubscriptionsConfig(rows[0]?.value));
+            nextSet.delete(action.key);
+            await setConfigValue(
+              DISMISSED_SUBSCRIPTIONS_CONFIG_KEY,
+              serializeDismissedSubscriptionsConfig(nextSet),
+              user?.id ?? null,
+            );
+          });
+        }
         if (user) {
           void syncNow();
+        }
+        if (!isMountedRef.current) {
+          if (!options?.fromInline) {
+            showToast({
+              message:
+                action.kind === 'convert'
+                  ? interpolate(t('subs.undone_toast'), { name: action.candidate.label })
+                  : interpolate(t('subs_v2.dismiss_undone_toast'), { name: action.label }),
+            });
+          }
+          return;
         }
         // Skip global ToastHost on inline undo because native/web Modals render above ToastHost;
         // the reverted row immediately reappears in the open modal list.
         if (!options?.fromInline) {
           showToast({
-            message: interpolate(t('subs.undone_toast'), { name: candidate.label }),
+            message:
+              action.kind === 'convert'
+                ? interpolate(t('subs.undone_toast'), { name: action.candidate.label })
+                : interpolate(t('subs_v2.dismiss_undone_toast'), { name: action.label }),
           });
         }
       } catch {
@@ -143,19 +179,20 @@ export const SubscriptionAuditSection: React.FC = () => {
         }
         showToast({ message: t('tx.save_error') });
       } finally {
-        if (busyTxIdRef.current === candidate.latestTxId) {
-          setActiveBusyTxId(null);
+        if (busyRef.current === lockKey) {
+          setActiveBusyKey(null);
         }
       }
     },
-    [clearUndoTimer, setActiveBusyTxId, setPendingInlineUndo, syncNow, t, user],
+    [clearUndoTimer, setActiveBusyKey, setPendingInlineUndo, syncNow, t, user],
   );
 
-  const handleConvert = useCallback(
+  const executeConvert = useCallback(
     async (candidate: DetectedSubscriptionCandidate) => {
-      if (busyTxIdRef.current) return;
+      if (busyRef.current) return;
       const isLastCandidate = summary.candidates.length <= 1;
-      setActiveBusyTxId(candidate.latestTxId);
+      const lockKey = `convert:${candidate.latestTxId}`;
+      setActiveBusyKey(lockKey);
       try {
         await db.exec(CONVERT_TO_RECURRING_SQL, [
           true,
@@ -172,23 +209,39 @@ export const SubscriptionAuditSection: React.FC = () => {
         const toastMessage = interpolate(t('subs.converted_toast'), {
           name: candidate.label,
         });
+        const undoAction: PendingUndoAction = {
+          kind: 'convert',
+          candidate,
+          message: toastMessage,
+        };
 
-        if (isLastCandidate || !isMountedRef.current) {
+        if (!isMountedRef.current) {
           clearUndoTimer();
           setPendingInlineUndo(null);
-          if (isMountedRef.current) {
-            setModalOpen(false);
-          }
           showToast({
             message: toastMessage,
             actionLabel: t('subs.undo'),
             onAction: () => {
-              void handleUndo(candidate);
+              void handleUndo(undoAction);
+            },
+          });
+          return;
+        }
+
+        if (isLastCandidate) {
+          clearUndoTimer();
+          setPendingInlineUndo(null);
+          setModalOpen(false);
+          showToast({
+            message: toastMessage,
+            actionLabel: t('subs.undo'),
+            onAction: () => {
+              void handleUndo(undoAction);
             },
           });
         } else {
           clearUndoTimer();
-          setPendingInlineUndo(candidate);
+          setPendingInlineUndo(undoAction);
           undoTimerRef.current = setTimeout(() => {
             undoTimerRef.current = null;
             setPendingInlineUndo(null);
@@ -200,15 +253,15 @@ export const SubscriptionAuditSection: React.FC = () => {
         }
         showToast({ message: t('tx.save_error') });
       } finally {
-        if (busyTxIdRef.current === candidate.latestTxId) {
-          setActiveBusyTxId(null);
+        if (busyRef.current === lockKey) {
+          setActiveBusyKey(null);
         }
       }
     },
     [
       clearUndoTimer,
       handleUndo,
-      setActiveBusyTxId,
+      setActiveBusyKey,
       setPendingInlineUndo,
       summary.candidates.length,
       syncNow,
@@ -216,6 +269,173 @@ export const SubscriptionAuditSection: React.FC = () => {
       user,
     ],
   );
+
+  const handleConvert = useCallback(
+    (candidate: DetectedSubscriptionCandidate) => {
+      if (busyRef.current) return;
+      if (candidate.futureManualDuplicates.length > 0) {
+        appAlert(
+          t('subs_v2.future_dup_title'),
+          interpolate(t('subs_v2.future_dup_body'), {
+            name: candidate.label,
+            count: String(candidate.futureManualDuplicates.length),
+          }),
+          [
+            { text: t('common.cancel'), style: 'cancel' },
+            {
+              text: t('subs_v2.convert_anyway'),
+              style: 'default',
+              onPress: () => {
+                void executeConvert(candidate);
+              },
+            },
+          ],
+        );
+        return;
+      }
+      void executeConvert(candidate);
+    },
+    [executeConvert, t],
+  );
+
+  const handleDismiss = useCallback(
+    async (candidate: DetectedSubscriptionCandidate) => {
+      if (busyRef.current) return;
+      const isLastCandidate = summary.candidates.length <= 1;
+      const lockKey = `dismiss:${candidate.key}`;
+      setActiveBusyKey(lockKey);
+      try {
+        await db.withTransactionAsync(async () => {
+          const rows = await db.query<{ value: string }>(
+            'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
+            [DISMISSED_SUBSCRIPTIONS_CONFIG_KEY],
+          );
+          const nextSet = new Set(parseDismissedSubscriptionsConfig(rows[0]?.value));
+          nextSet.add(candidate.key);
+          await setConfigValue(
+            DISMISSED_SUBSCRIPTIONS_CONFIG_KEY,
+            serializeDismissedSubscriptionsConfig(nextSet),
+            user?.id ?? null,
+          );
+        });
+        if (user) {
+          void syncNow();
+        }
+
+        const toastMessage = interpolate(t('subs_v2.dismissed_toast'), {
+          name: candidate.label,
+        });
+        const undoAction: PendingUndoAction = {
+          kind: 'dismiss',
+          key: candidate.key,
+          label: candidate.label,
+          message: toastMessage,
+        };
+
+        if (!isMountedRef.current) {
+          clearUndoTimer();
+          setPendingInlineUndo(null);
+          showToast({
+            message: toastMessage,
+            actionLabel: t('subs.undo'),
+            onAction: () => {
+              void handleUndo(undoAction);
+            },
+          });
+          return;
+        }
+
+        if (isLastCandidate) {
+          clearUndoTimer();
+          setPendingInlineUndo(null);
+          setModalOpen(false);
+          showToast({
+            message: toastMessage,
+            actionLabel: t('subs.undo'),
+            onAction: () => {
+              void handleUndo(undoAction);
+            },
+          });
+        } else {
+          clearUndoTimer();
+          setPendingInlineUndo(undoAction);
+          undoTimerRef.current = setTimeout(() => {
+            undoTimerRef.current = null;
+            setPendingInlineUndo(null);
+          }, UNDO_BANNER_DURATION_MS);
+        }
+      } catch {
+        if (isMountedRef.current) {
+          setModalOpen(false);
+        }
+        showToast({ message: t('tx.save_error') });
+      } finally {
+        if (busyRef.current === lockKey) {
+          setActiveBusyKey(null);
+        }
+      }
+    },
+    [
+      clearUndoTimer,
+      handleUndo,
+      setActiveBusyKey,
+      setPendingInlineUndo,
+      summary.candidates.length,
+      syncNow,
+      t,
+      user,
+    ],
+  );
+
+  const handleResetDismissed = useCallback(async () => {
+    if (busyRef.current) return;
+    const lockKey = 'reset';
+    setActiveBusyKey(lockKey);
+    try {
+      let previousCount = dismissedKeys.length;
+      await db.withTransactionAsync(async () => {
+        const rows = await db.query<{ value: string }>(
+          'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
+          [DISMISSED_SUBSCRIPTIONS_CONFIG_KEY],
+        );
+        previousCount = parseDismissedSubscriptionsConfig(rows[0]?.value).length;
+        await setConfigValue(DISMISSED_SUBSCRIPTIONS_CONFIG_KEY, '[]', user?.id ?? null);
+      });
+      if (user) {
+        void syncNow();
+      }
+      if (!isMountedRef.current) return;
+      if (inlineUndoRef.current?.kind === 'dismiss') {
+        clearUndoTimer();
+        setPendingInlineUndo(null);
+      }
+      if (!modalOpen && previousCount > 0) {
+        showToast({
+          message: interpolate(t('subs_v2.reset_dismissed_toast'), {
+            count: String(previousCount),
+          }),
+        });
+      }
+    } catch {
+      if (isMountedRef.current) {
+        setModalOpen(false);
+      }
+      showToast({ message: t('tx.save_error') });
+    } finally {
+      if (busyRef.current === lockKey) {
+        setActiveBusyKey(null);
+      }
+    }
+  }, [
+    clearUndoTimer,
+    dismissedKeys.length,
+    modalOpen,
+    setActiveBusyKey,
+    setPendingInlineUndo,
+    syncNow,
+    t,
+    user,
+  ]);
 
   const handleCloseModal = useCallback(() => {
     const pendingUndo = inlineUndoRef.current;
@@ -226,7 +446,7 @@ export const SubscriptionAuditSection: React.FC = () => {
     }
     if (pendingUndo) {
       showToast({
-        message: interpolate(t('subs.converted_toast'), { name: pendingUndo.label }),
+        message: pendingUndo.message,
         actionLabel: t('subs.undo'),
         onAction: () => {
           void handleUndo(pendingUndo);
@@ -253,6 +473,37 @@ export const SubscriptionAuditSection: React.FC = () => {
       : interpolate(t('subs.found_many'), { count: String(count) });
   const monthlyFormatted = formatMoney(summary.totalMonthly, language);
   const annualizedFormatted = formatMoney(summary.totalAnnualized, language);
+  const dismissedCountLabel = interpolate(t('subs_v2.reset_dismissed'), {
+    count: String(dismissedKeys.length),
+  });
+  const resetA11yLabel = interpolate(t('subs_v2.a11y_reset_dismissed'), {
+    count: String(dismissedKeys.length),
+  });
+
+  const renderResetDismissedButton = () => {
+    if (dismissedKeys.length === 0) return null;
+    return (
+      <Pressable
+        onPress={() => void handleResetDismissed()}
+        disabled={Boolean(busyKey)}
+        accessibilityRole="button"
+        accessibilityState={{ disabled: Boolean(busyKey), busy: busyKey === 'reset' }}
+        accessibilityLabel={resetA11yLabel}
+        style={({ pressed, hovered }: WebPressableState) => [
+          styles.resetDismissedBtn,
+          {
+            backgroundColor: hovered || pressed ? colors.surface : 'transparent',
+            opacity: busyKey ? 0.55 : pressed ? 0.78 : 1,
+          },
+        ]}
+      >
+        <RotateCcw size={13} color={colors.textSecondary} />
+        <Text style={[styles.resetDismissedText, { color: colors.textSecondary }]}>
+          {dismissedCountLabel}
+        </Text>
+      </Pressable>
+    );
+  };
 
   return (
     <View style={styles.sectionWrapper}>
@@ -260,6 +511,7 @@ export const SubscriptionAuditSection: React.FC = () => {
         <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>
           {t('subs.section_title')}
         </Text>
+        {renderResetDismissedButton()}
       </View>
 
       {count === 0 ? (
@@ -284,7 +536,7 @@ export const SubscriptionAuditSection: React.FC = () => {
             count: String(count),
             monthly: monthlyFormatted,
           })}
-          style={({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
+          style={({ pressed, hovered }: WebPressableState) => [
             styles.summaryRow,
             {
               backgroundColor: hovered || pressed ? colors.surface : 'transparent',
@@ -360,7 +612,7 @@ export const SubscriptionAuditSection: React.FC = () => {
           </View>
 
           {/* Inline 5s Undo banner while staying inside modal */}
-          {inlineUndoCandidate && (
+          {inlineUndo && (
             <View
               accessibilityRole="alert"
               accessibilityLiveRegion="polite"
@@ -371,20 +623,19 @@ export const SubscriptionAuditSection: React.FC = () => {
                 numberOfLines={2}
                 style={[styles.undoBannerText, { color: colors.textPrimary }]}
               >
-                {interpolate(t('subs.converted_toast'), { name: inlineUndoCandidate.label })}
+                {inlineUndo.message}
               </Text>
               <Pressable
-                onPress={() => void handleUndo(inlineUndoCandidate, { fromInline: true })}
-                disabled={busyTxId === inlineUndoCandidate.latestTxId}
+                onPress={() => void handleUndo(inlineUndo, { fromInline: true })}
+                disabled={Boolean(busyKey)}
                 accessibilityRole="button"
-                accessibilityState={{ disabled: busyTxId === inlineUndoCandidate.latestTxId }}
+                accessibilityState={{ disabled: Boolean(busyKey) }}
                 hitSlop={10}
                 style={({ pressed }) => [
                   styles.undoBtn,
                   {
                     backgroundColor: colors.brand,
-                    opacity:
-                      busyTxId === inlineUndoCandidate.latestTxId ? 0.55 : pressed ? 0.8 : 1,
+                    opacity: busyKey ? 0.55 : pressed ? 0.8 : 1,
                   },
                 ]}
               >
@@ -408,7 +659,8 @@ export const SubscriptionAuditSection: React.FC = () => {
             <View style={styles.candidateList}>
               {summary.candidates.map((item, idx) => {
                 const linkedTag = item.tagId ? tagById.get(item.tagId) : undefined;
-                const isBusy = busyTxId === item.latestTxId;
+                const isConvertBusy = busyKey === `convert:${item.latestTxId}`;
+                const isDismissBusy = busyKey === `dismiss:${item.key}`;
                 const itemMonthly = formatMoney(item.monthlyAmount, language);
                 const itemAnnual = formatMoney(item.annualizedAmount, language);
                 const itemAvg = formatMoney(item.averageAmount, language);
@@ -482,32 +734,63 @@ export const SubscriptionAuditSection: React.FC = () => {
                       ].join(' · ')}
                     </Text>
 
-                    <Pressable
-                      onPress={() => void handleConvert(item)}
-                      disabled={Boolean(busyTxId)}
-                      hitSlop={4}
-                      accessibilityRole="button"
-                      accessibilityState={{ disabled: Boolean(busyTxId), busy: isBusy }}
-                      accessibilityLabel={interpolate(t('subs.a11y_convert'), {
-                        name: item.label,
-                      })}
-                      style={({ pressed }) => [
-                        styles.convertBtn,
-                        {
-                          backgroundColor: colors.surface,
-                          borderColor: colors.border,
-                          opacity: busyTxId ? 0.55 : pressed ? 0.78 : 1,
-                        },
-                      ]}
-                    >
-                      <Repeat size={14} color={colors.textSecondary} />
-                      <Text style={[styles.convertBtnText, { color: colors.textPrimary }]}>
-                        {isBusy ? t('subs.converting') : t('subs.convert_cta')}
-                      </Text>
-                    </Pressable>
+                    <View style={styles.candidateActionsRow}>
+                      <Pressable
+                        onPress={() => handleConvert(item)}
+                        disabled={Boolean(busyKey)}
+                        hitSlop={4}
+                        accessibilityRole="button"
+                        accessibilityState={{ disabled: Boolean(busyKey), busy: isConvertBusy }}
+                        accessibilityLabel={interpolate(t('subs.a11y_convert'), {
+                          name: item.label,
+                        })}
+                        style={({ pressed }) => [
+                          styles.convertBtn,
+                          {
+                            backgroundColor: colors.surface,
+                            borderColor: colors.border,
+                            opacity: busyKey ? 0.55 : pressed ? 0.78 : 1,
+                          },
+                        ]}
+                      >
+                        <Repeat size={14} color={colors.textSecondary} />
+                        <Text style={[styles.convertBtnText, { color: colors.textPrimary }]}>
+                          {isConvertBusy ? t('subs.converting') : t('subs.convert_cta')}
+                        </Text>
+                      </Pressable>
+
+                      <Pressable
+                        onPress={() => void handleDismiss(item)}
+                        disabled={Boolean(busyKey)}
+                        hitSlop={4}
+                        accessibilityRole="button"
+                        accessibilityState={{ disabled: Boolean(busyKey), busy: isDismissBusy }}
+                        accessibilityLabel={interpolate(t('subs_v2.a11y_dismiss'), {
+                          name: item.label,
+                        })}
+                        style={({ pressed, hovered }: WebPressableState) => [
+                          styles.dismissBtn,
+                          {
+                            backgroundColor: hovered || pressed ? colors.surface : 'transparent',
+                            opacity: busyKey ? 0.55 : pressed ? 0.78 : 1,
+                          },
+                        ]}
+                      >
+                        <EyeOff size={14} color={colors.textSecondary} />
+                        <Text style={[styles.dismissBtnText, { color: colors.textSecondary }]}>
+                          {t('subs_v2.dismiss_cta')}
+                        </Text>
+                      </Pressable>
+                    </View>
                   </View>
                 );
               })}
+            </View>
+          )}
+
+          {dismissedKeys.length > 0 && (
+            <View style={[styles.modalFooter, { borderTopColor: colors.cellBorder }]}>
+              {renderResetDismissedButton()}
             </View>
           )}
         </ScrollView>
@@ -520,13 +803,29 @@ const styles = StyleSheet.create({
   sectionWrapper: { marginTop: 22 },
   sectionHeaderRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
     marginBottom: 10,
   },
   sectionHeader: {
     fontSize: 13,
     fontWeight: '600',
+  },
+  resetDismissedBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    minHeight: 36,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  resetDismissedText: {
+    fontSize: 12,
+    fontWeight: '500',
+    fontVariant: ['tabular-nums'],
   },
   emptyRow: {
     flexDirection: 'row',
@@ -578,7 +877,7 @@ const styles = StyleSheet.create({
   totalsStrip: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 12,
+    borderRadius: 10,
     paddingVertical: 12,
     paddingHorizontal: 14,
     gap: 12,
@@ -603,7 +902,7 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    borderRadius: 12,
+    borderRadius: 10,
   },
   undoBannerText: {
     flex: 1,
@@ -665,17 +964,37 @@ const styles = StyleSheet.create({
     lineHeight: 17,
     fontVariant: ['tabular-nums'],
   },
+  candidateActionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 2,
+  },
   convertBtn: {
-    alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: 12,
     paddingVertical: 8,
     minHeight: 36,
-    borderRadius: 10,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
-    marginTop: 2,
   },
   convertBtnText: { fontSize: 12.5, fontWeight: '600' },
+  dismissBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    minHeight: 36,
+    borderRadius: 8,
+  },
+  dismissBtnText: { fontSize: 12.5, fontWeight: '500' },
+  modalFooter: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: 10,
+    alignItems: 'flex-start',
+  },
 });

@@ -4,6 +4,10 @@ import { getDateKey, parseDateKey, toDateKey } from './dateKey';
 import { stripInstallmentSuffix } from './installments';
 import { expandRecurringTransactions } from './recurrence';
 
+export const DISMISSED_SUBSCRIPTIONS_CONFIG_KEY = 'dismissed_subscriptions_v1';
+
+const FORBIDDEN_DISMISSED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export type OutflowSubscriptionType = 'expense' | 'daily' | 'credit';
 
 export interface DetectSubscriptionsOptions {
@@ -11,6 +15,7 @@ export interface DetectSubscriptionsOptions {
   lookbackMonths?: number;
   minDistinctMonths?: number;
   amountToleranceRatio?: number;
+  dismissedKeys?: Iterable<string>;
 }
 
 export interface SubscriptionPreviousState {
@@ -18,6 +23,12 @@ export interface SubscriptionPreviousState {
   recurringFrequency: Transaction['recurringFrequency'] | null;
   recurringIndefinite: boolean | null;
   recurringCount: number | null;
+}
+
+export interface FutureManualDuplicate {
+  id: string;
+  dateKey: string;
+  amount: number;
 }
 
 export interface DetectedSubscriptionCandidate {
@@ -34,12 +45,14 @@ export interface DetectedSubscriptionCandidate {
   latestTxId: string;
   latestDateKey: string;
   previousState: SubscriptionPreviousState;
+  futureManualDuplicates: FutureManualDuplicate[];
 }
 
 export interface SubscriptionAuditSummary {
   candidates: DetectedSubscriptionCandidate[];
   totalMonthly: number;
   totalAnnualized: number;
+  dismissedCount: number;
 }
 
 interface NormalizedCandidateEntry {
@@ -55,21 +68,95 @@ function isOutflowType(type: Transaction['type']): type is OutflowSubscriptionTy
 }
 
 /**
+ * Safely parse the persisted JSON array of dismissed subscription keys.
+ * Returns normalized, deduplicated, sorted keys and drops empty or prototype-polluting values.
+ */
+export function parseDismissedSubscriptionsConfig(raw: string | null | undefined): string[] {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const unique = new Set<string>();
+    for (const item of parsed) {
+      if (typeof item !== 'string') continue;
+      const normalized = item.trim().toLowerCase();
+      if (!normalized || FORBIDDEN_DISMISSED_KEYS.has(normalized)) continue;
+      unique.add(normalized);
+    }
+    return Array.from(unique).sort();
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Serialize dismissed subscription keys into a canonical sorted JSON array string.
+ */
+export function serializeDismissedSubscriptionsConfig(keys: Iterable<string>): string {
+  const unique = new Set<string>();
+  for (const item of keys) {
+    if (typeof item !== 'string') continue;
+    const normalized = item.trim().toLowerCase();
+    if (!normalized || FORBIDDEN_DISMISSED_KEYS.has(normalized)) continue;
+    unique.add(normalized);
+  }
+  return JSON.stringify(Array.from(unique).sort());
+}
+
+/**
  * Normalize a transaction description into a stable merchant key:
- * - Strip trailing installment suffix `(i/N)` via `stripInstallmentSuffix`
- * - Strip diacritics / accents
- * - Lowercase
- * - Replace punctuation/symbols with spaces and collapse whitespace
+ * 1. Strip trailing installment suffix `(i/N)` via `stripInstallmentSuffix`
+ * 2. Strip diacritics / accents and lowercase
+ * 3. Repeatedly strip leading gateway prefixes (`pagseguro *`, `paypal *`, `pag *`, `mp *`, `pg *`, `pix `)
+ * 4. Strip domain TLDs (`.com.br`, `.com`, `.net`, `.io`, `.app`) at non-alphanumeric boundaries
+ * 5. Replace punctuation/symbols with spaces and collapse whitespace
+ * 6. Strip long numeric tokens (>= 4 digits) and alphanumeric hashes (>= 6 chars with digits), keeping pre-hash tokens if all would be stripped
+ * 7. Strip trailing ` br` only when at least 2 tokens exist
  */
 export function normalizeSubscriptionDescription(description: string): string {
   const withoutInstallment = stripInstallmentSuffix(description || '');
-  return withoutInstallment
+  const lowered = withoutInstallment
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
+    .toLowerCase();
+
+  let stripped = lowered.trimStart();
+  while (true) {
+    const next = stripped
+      .replace(/^(?:pagseguro|paypal|pag|mp|pg)\s*\*\s*/, '')
+      .replace(/^pix\s+/, '');
+    if (next === stripped) break;
+    stripped = next.trimStart();
+  }
+  const afterPrefixes = stripped.trim() ? stripped : lowered;
+
+  const withoutTlds = afterPrefixes.replace(
+    /\.(?:com\.br|com|net|io|app)(?=$|[^a-z0-9])/g,
+    '',
+  );
+
+  const collapsed = withoutTlds
     .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+
+  if (!collapsed) return '';
+
+  const preHashTokens = collapsed.split(' ').filter(Boolean);
+  if (preHashTokens.length === 0) return '';
+
+  const postHashTokens = preHashTokens.filter((token) => {
+    if (/^\d{4,}$/.test(token)) return false;
+    if (token.length >= 6 && /\d/.test(token)) return false;
+    return true;
+  });
+
+  const tokens = postHashTokens.length > 0 ? postHashTokens : preHashTokens;
+  let result = tokens.join(' ');
+  if (tokens.length >= 2) {
+    result = result.replace(/\s+br$/, '');
+  }
+  return result;
 }
 
 function resolveTodayDate(todayYmd?: string): Date {
@@ -92,7 +179,7 @@ export function detectUnflaggedSubscriptions(
   options?: DetectSubscriptionsOptions,
 ): SubscriptionAuditSummary {
   if (!transactions || transactions.length === 0) {
-    return { candidates: [], totalMonthly: 0, totalAnnualized: 0 };
+    return { candidates: [], totalMonthly: 0, totalAnnualized: 0, dismissedCount: 0 };
   }
 
   const todayDate = resolveTodayDate(options?.todayYmd);
@@ -118,12 +205,23 @@ export function detectUnflaggedSubscriptions(
       ? rawToleranceRatio
       : 0.05;
 
+  const dismissedSet = new Set<string>();
+  if (options?.dismissedKeys) {
+    for (const rawKey of options.dismissedKeys) {
+      if (typeof rawKey !== 'string') continue;
+      const cleaned = rawKey.trim().toLowerCase();
+      if (!cleaned || FORBIDDEN_DISMISSED_KEYS.has(cleaned)) continue;
+      dismissedSet.add(cleaned);
+    }
+  }
+
   const windowStartDate = subMonths(todayDate, lookbackMonths);
   const windowStartKey = toDateKey(windowStartDate);
   const futureCheckEnd = addYears(todayDate, 1);
 
   const activeRecurringKeys = new Set<string>();
   const grouped = new Map<string, NormalizedCandidateEntry[]>();
+  const futureGrouped = new Map<string, FutureManualDuplicate[]>();
 
   for (let i = 0; i < transactions.length; i++) {
     const tx = transactions[i];
@@ -139,7 +237,7 @@ export function detectUnflaggedSubscriptions(
     const amountNum = Number(tx.amount);
     if (!Number.isFinite(amountNum) || amountNum <= 0) continue;
     const cents = Math.round(amountNum * 100);
-    if (cents <= 0) continue;
+    if (!Number.isSafeInteger(cents) || cents <= 0) continue;
 
     const normalizedKey = normalizeSubscriptionDescription(tx.description || '');
     if (!normalizedKey) continue;
@@ -158,7 +256,24 @@ export function detectUnflaggedSubscriptions(
     }
 
     const dateKey = getDateKey(tx.date);
-    if (!dateKey || dateKey < windowStartKey || dateKey > todayKey) continue;
+    if (!dateKey) continue;
+
+    if (dateKey > todayKey) {
+      const futureDup: FutureManualDuplicate = {
+        id: tx.id,
+        dateKey,
+        amount: cents / 100,
+      };
+      const existingFuture = futureGrouped.get(normalizedKey);
+      if (existingFuture) {
+        existingFuture.push(futureDup);
+      } else {
+        futureGrouped.set(normalizedKey, [futureDup]);
+      }
+      continue;
+    }
+
+    if (dateKey < windowStartKey) continue;
 
     const monthKey = dateKey.slice(0, 7);
     const entry: NormalizedCandidateEntry = {
@@ -178,6 +293,7 @@ export function detectUnflaggedSubscriptions(
   }
 
   const candidates: DetectedSubscriptionCandidate[] = [];
+  let dismissedCount = 0;
 
   for (const [key, entries] of grouped.entries()) {
     if (activeRecurringKeys.has(key)) continue;
@@ -220,6 +336,11 @@ export function detectUnflaggedSubscriptions(
     }
     if (!withinTolerance) continue;
 
+    if (dismissedSet.has(key)) {
+      dismissedCount += 1;
+      continue;
+    }
+
     // Sort chronologically ascending so the last element is always the latest transaction
     const sorted = [...entries].sort((a, b) => {
       if (a.dateKey !== b.dateKey) return a.dateKey < b.dateKey ? -1 : 1;
@@ -234,6 +355,11 @@ export function detectUnflaggedSubscriptions(
     const monthlyCents = latest.cents;
     const rawLabel = stripInstallmentSuffix(latest.tx.description || '').trim();
     const label = rawLabel || (latest.tx.description || '').trim();
+
+    const futureManualDuplicates = [...(futureGrouped.get(key) ?? [])].sort((a, b) => {
+      if (a.dateKey !== b.dateKey) return a.dateKey < b.dateKey ? -1 : 1;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
 
     candidates.push({
       key,
@@ -258,6 +384,7 @@ export function detectUnflaggedSubscriptions(
         recurringCount:
           typeof latest.tx.recurringCount === 'number' ? latest.tx.recurringCount : null,
       },
+      futureManualDuplicates,
     });
   }
 
@@ -277,5 +404,6 @@ export function detectUnflaggedSubscriptions(
     candidates,
     totalMonthly: totalMonthlyCents / 100,
     totalAnnualized: Math.round(totalMonthlyCents * 12) / 100,
+    dismissedCount,
   };
 }

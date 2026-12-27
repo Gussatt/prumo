@@ -911,6 +911,17 @@ export const translations = {
     'subs.a11y_open_modal':
       'Abrir auditoria de assinaturas ({count} detectadas, {monthly} por mês)',
     'subs.a11y_convert': 'Converter {name} em recorrente mensal',
+    'subs_v2.dismiss_cta': 'Ignorar',
+    'subs_v2.dismissed_toast': '"{name}" ignorada da auditoria',
+    'subs_v2.dismiss_undone_toast': '"{name}" restaurada na auditoria',
+    'subs_v2.reset_dismissed': 'Restaurar ignoradas ({count})',
+    'subs_v2.reset_dismissed_toast': '{count} assinatura(s) ignorada(s) restaurada(s)',
+    'subs_v2.future_dup_title': 'Lançamento futuro encontrado',
+    'subs_v2.future_dup_body':
+      'Já existe(m) {count} lançamento(s) futuro(s) para "{name}". Converter a última cobrança em recorrente mensal pode gerar projeção duplicada.',
+    'subs_v2.convert_anyway': 'Converter mesmo assim',
+    'subs_v2.a11y_dismiss': 'Ignorar {name} da auditoria',
+    'subs_v2.a11y_reset_dismissed': 'Restaurar {count} assinatura(s) ignorada(s)',
     // Smart Tag Rule Suggestions & Bulk Retroactive Auto-Tagging
     'tag_suggest.title': 'Sugestões inteligentes',
     'tag_suggest.subtitle': 'Agrupamos lançamentos sem tag por estabelecimento',
@@ -1877,6 +1888,17 @@ export const translations = {
     'subs.a11y_open_modal':
       'Open subscription audit ({count} detected, {monthly} per month)',
     'subs.a11y_convert': 'Convert {name} to monthly recurring',
+    'subs_v2.dismiss_cta': 'Dismiss',
+    'subs_v2.dismissed_toast': '"{name}" dismissed from audit',
+    'subs_v2.dismiss_undone_toast': 'Restored "{name}" to audit',
+    'subs_v2.reset_dismissed': 'Reset dismissed ({count})',
+    'subs_v2.reset_dismissed_toast': 'Restored {count} dismissed subscription(s)',
+    'subs_v2.future_dup_title': 'Future entry found',
+    'subs_v2.future_dup_body':
+      '{count} future entry(ies) already exist for "{name}". Converting the latest charge to monthly recurring may project a duplicate.',
+    'subs_v2.convert_anyway': 'Convert anyway',
+    'subs_v2.a11y_dismiss': 'Dismiss {name} from audit',
+    'subs_v2.a11y_reset_dismissed': 'Reset {count} dismissed subscription(s)',
     // Smart Tag Rule Suggestions & Bulk Retroactive Auto-Tagging
     'tag_suggest.title': 'Smart suggestions',
     'tag_suggest.subtitle': 'Untagged entries grouped by merchant',
