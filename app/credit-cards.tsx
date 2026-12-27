@@ -43,6 +43,7 @@ import { MovementModal } from '../src/components/Forms/MovementModal';
 import { StatementTransactionsDrawer } from '../src/components/CreditCards/StatementTransactionsDrawer';
 import { formatCurrency, getDateLocale } from '../src/utils/format';
 import { parseDateKey, toDateKey } from '../src/utils/dateKey';
+import { interpolate } from '../src/utils/interpolate';
 import {
   CREDIT_CARD_LIMITS_CONFIG_KEY,
   buildCreditCardsOverview,
@@ -67,14 +68,6 @@ function hexToRgba(hex: string, alpha: number): string {
   const g = parseInt(clean.slice(2, 4), 16);
   const b = parseInt(clean.slice(4, 6), 16);
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
-function interpolate(template: string, vars: Record<string, string>): string {
-  let out = template;
-  for (const [key, value] of Object.entries(vars)) {
-    out = out.replace(`{${key}}`, value);
-  }
-  return out;
 }
 
 function formatShortDate(dateKey: string, language: Language): string {
@@ -266,7 +259,12 @@ export default function CreditCardsScreen() {
     }
     const cDay = clampDay(closingDay);
     const dDay = clampDay(dueDay);
-    const parsedLimit = parseCreditLimitInput(limitInput);
+    const trimmedLimit = limitInput.trim();
+    const parsedLimit = trimmedLimit ? parseCreditLimitInput(trimmedLimit) : null;
+    if (trimmedLimit && parsedLimit === null) {
+      appAlert(t('cards.error_title'), t('cards.error_limit_invalid'));
+      return;
+    }
     const targetId = editingCard ? editingCard.id : Crypto.randomUUID();
     const now = nowIso();
 
@@ -1061,7 +1059,11 @@ export default function CreditCardsScreen() {
         onClose={() => setIsModalOpen(false)}
         maxWidth={416}
       >
-        <View style={styles.modalBody}>
+        <ScrollView
+          contentContainerStyle={styles.modalBody}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
           <View style={styles.modalHeader}>
             <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
               {editingCard ? t('cards.edit_card') : t('cards.new_card')}
@@ -1181,7 +1183,7 @@ export default function CreditCardsScreen() {
               {editingCard ? t('cards.save') : t('cards.create')}
             </Text>
           </Pressable>
-        </View>
+        </ScrollView>
       </ResponsiveModal>
 
       {/* 1-Tap Statement Transactions Drawer */}

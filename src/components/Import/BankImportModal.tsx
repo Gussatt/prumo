@@ -697,6 +697,8 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
         ? t('bank_import.kind_prumo_csv')
         : t('bank_import.kind_bank');
 
+  const dangerColor = isDark ? colors.redDark : colors.red;
+
   const importCtaLabel = isImporting
     ? t('bank_import.importing')
     : summary.selectedCount === 1
@@ -786,11 +788,11 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
               <View
                 style={[
                   styles.errorBanner,
-                  { backgroundColor: `${colors.red}18`, borderColor: colors.red },
+                  { backgroundColor: `${dangerColor}${isDark ? '24' : '18'}`, borderColor: dangerColor },
                 ]}
               >
-                <AlertTriangle size={16} color={colors.red} />
-                <Text style={[styles.errorText, { color: colors.red }]}>{errorMessage}</Text>
+                <AlertTriangle size={16} color={dangerColor} />
+                <Text style={[styles.errorText, { color: dangerColor }]}>{errorMessage}</Text>
               </View>
             )}
 
@@ -1115,11 +1117,11 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
               <View
                 style={[
                   styles.errorBanner,
-                  { backgroundColor: `${colors.red}18`, borderColor: colors.red },
+                  { backgroundColor: `${dangerColor}${isDark ? '24' : '18'}`, borderColor: dangerColor },
                 ]}
               >
-                <AlertTriangle size={16} color={colors.red} />
-                <Text style={[styles.errorText, { color: colors.red }]}>{errorMessage}</Text>
+                <AlertTriangle size={16} color={dangerColor} />
+                <Text style={[styles.errorText, { color: dangerColor }]}>{errorMessage}</Text>
               </View>
             )}
 
