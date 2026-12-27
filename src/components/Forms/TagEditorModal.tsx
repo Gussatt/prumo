@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   View,
   Text,
@@ -11,11 +11,19 @@ import {
 import { appAlert } from '../ui/AppAlertHost';
 import { X, ChevronDown, Check } from 'lucide-react-native';
 import { AnimatedChevron } from '../ui/Motion';
-import { db, nowIso } from '../../db/db';
+import { db, nowIso, setConfigValue, useConfigValue } from '../../db/db';
 import type { Tag } from '../../db/db';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
+import { useAuth } from '../../context/AuthContext';
+import type { Language } from '../../context/translations';
 import { ResponsiveModal } from '../ui/ResponsiveModal';
+import { parseCreditLimitInput } from '../../utils/creditCardCycle';
+import {
+  TAG_BUDGETS_CONFIG_KEY,
+  parseTagBudgetsConfig,
+  serializeTagBudgetsConfig,
+} from '../../utils/tagBudgets';
 import * as Crypto from 'expo-crypto';
 
 interface Props {
@@ -36,6 +44,14 @@ const TAG_COLORS = [
   { name: 'Lavanda', color: '#E9D5FF', darkColor: '#6B21A8' },
   { name: 'Areia', color: '#E7E5E4', darkColor: '#57534E' },
 ];
+
+function formatBudgetCapForInput(value: number | undefined, language: Language): string {
+  if (value == null || !Number.isFinite(value) || value <= 0) return '';
+  const isWhole = Math.abs(value - Math.round(value)) < 1e-6;
+  if (isWhole) return String(Math.round(value));
+  const fixed = value.toFixed(2);
+  return language === 'pt' ? fixed.replace('.', ',') : fixed;
+}
 
 const Toggle = ({ active, onChange }: { active: boolean; onChange: (val: boolean) => void }) => {
   const { colors } = useAppTheme();
@@ -83,6 +99,13 @@ export const TagEditorModal: React.FC<Props> = ({
 }) => {
   const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
+  const { user } = useAuth();
+  const rawBudgetsConfig = useConfigValue(TAG_BUDGETS_CONFIG_KEY, '{}');
+  const budgetsByTagId = useMemo(
+    () => parseTagBudgetsConfig(rawBudgetsConfig),
+    [rawBudgetsConfig]
+  );
+
   const [name, setName] = useState(() => tag?.name || '');
   const [selectedColor, setSelectedColor] = useState(
     () => tag?.color || TAG_COLORS[3].color
@@ -104,6 +127,13 @@ export const TagEditorModal: React.FC<Props> = ({
   const [keywordInput, setKeywordInput] = useState('');
 
   const tagId = tag?.id;
+  const savedCap =
+    tagId && Object.prototype.hasOwnProperty.call(budgetsByTagId, tagId)
+      ? budgetsByTagId[tagId]
+      : undefined;
+  const [monthlyCapDraft, setMonthlyCapDraft] = useState<string | null>(null);
+  const monthlyCapInput =
+    monthlyCapDraft !== null ? monthlyCapDraft : formatBudgetCapForInput(savedCap, language);
   const [prevSession, setPrevSession] = useState<{
     isOpen: boolean;
     tagId: string | undefined;
@@ -125,6 +155,7 @@ export const TagEditorModal: React.FC<Props> = ({
       setCalcDiarioMedio(tag?.calcDiarioMedio ?? true);
       setKeywords([]);
       setKeywordInput('');
+      setMonthlyCapDraft(null);
     }
   }
 
@@ -158,9 +189,23 @@ export const TagEditorModal: React.FC<Props> = ({
     const cleanName = name.trim();
     if (!cleanName) return;
 
+    const shouldUpdateCap = monthlyCapDraft !== null;
+    let parsedCap: number | null = null;
+    if (shouldUpdateCap) {
+      const trimmedCap = monthlyCapDraft.trim();
+      if (trimmedCap.length > 0) {
+        parsedCap = parseCreditLimitInput(trimmedCap);
+        if (parsedCap == null || !Number.isSafeInteger(Math.round(parsedCap * 100))) {
+          appAlert(t('common.error'), t('tag_budgets.invalid_cap'));
+          return;
+        }
+      }
+    }
+
     try {
-      const tagId = tag?.id ?? Crypto.randomUUID();
+      const targetTagId = tag?.id ?? Crypto.randomUUID();
       const now = nowIso();
+
       await db.withTransactionAsync(async () => {
         if (tag) {
           await db.exec(
@@ -186,7 +231,7 @@ export const TagEditorModal: React.FC<Props> = ({
                              calc_custo_vida, calc_diario_medio, updated_at, deleted_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
             [
-              tagId,
+              targetTagId,
               cleanName,
               selectedColor,
               calcSaldos,
@@ -201,7 +246,7 @@ export const TagEditorModal: React.FC<Props> = ({
 
         const existing = await db.query<{ keyword: string }>(
           'SELECT keyword FROM tag_keywords WHERE tag_id = ? AND deleted_at IS NULL',
-          [tagId]
+          [targetTagId]
         );
         const existingKeywords = existing.map((r) => r.keyword);
         const toDelete = existingKeywords.filter((k) => !keywords.includes(k));
@@ -210,14 +255,38 @@ export const TagEditorModal: React.FC<Props> = ({
         for (const kw of toDelete) {
           await db.exec(
             'UPDATE tag_keywords SET deleted_at = ?, updated_at = ? WHERE tag_id = ? AND keyword = ?',
-            [now, now, tagId, kw]
+            [now, now, targetTagId, kw]
           );
         }
         for (const kw of toAdd) {
           await db.exec(
             'INSERT INTO tag_keywords (id, tag_id, keyword, updated_at, deleted_at) VALUES (?, ?, ?, ?, NULL)',
-            [Crypto.randomUUID(), tagId, kw, now]
+            [Crypto.randomUUID(), targetTagId, kw, now]
           );
+        }
+
+        if (shouldUpdateCap) {
+          const cfgRows = await db.query<{ value: string }>(
+            'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
+            [TAG_BUDGETS_CONFIG_KEY]
+          );
+          const currentBudgets = parseTagBudgetsConfig(cfgRows[0]?.value);
+          const hadCap = Object.prototype.hasOwnProperty.call(currentBudgets, targetTagId);
+          if (parsedCap != null) {
+            currentBudgets[targetTagId] = parsedCap;
+            await setConfigValue(
+              TAG_BUDGETS_CONFIG_KEY,
+              serializeTagBudgetsConfig(currentBudgets),
+              user?.id ?? null
+            );
+          } else if (hadCap) {
+            delete currentBudgets[targetTagId];
+            await setConfigValue(
+              TAG_BUDGETS_CONFIG_KEY,
+              serializeTagBudgetsConfig(currentBudgets),
+              user?.id ?? null
+            );
+          }
         }
       });
 
@@ -252,6 +321,19 @@ export const TagEditorModal: React.FC<Props> = ({
                 'UPDATE tags SET deleted_at = ?, updated_at = ? WHERE id = ?',
                 [now, now, tag.id]
               );
+              const cfgRows = await db.query<{ value: string }>(
+                'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
+                [TAG_BUDGETS_CONFIG_KEY]
+              );
+              const currentBudgets = parseTagBudgetsConfig(cfgRows[0]?.value);
+              if (Object.prototype.hasOwnProperty.call(currentBudgets, tag.id)) {
+                delete currentBudgets[tag.id];
+                await setConfigValue(
+                  TAG_BUDGETS_CONFIG_KEY,
+                  serializeTagBudgetsConfig(currentBudgets),
+                  user?.id ?? null
+                );
+              }
             });
             onSave();
             onClose();
@@ -290,6 +372,28 @@ export const TagEditorModal: React.FC<Props> = ({
                     { color: colors.textPrimary, borderBottomColor: colors.border },
                   ]}
                 />
+              </View>
+
+              <View style={styles.section}>
+                <Text style={[styles.label, { color: colors.textSecondary }]}>
+                  {t('tag_budgets.cap_label')}
+                </Text>
+                <TextInput
+                  value={monthlyCapInput}
+                  onChangeText={setMonthlyCapDraft}
+                  keyboardType="decimal-pad"
+                  placeholder={t('tag_budgets.cap_placeholder')}
+                  placeholderTextColor={colors.textSecondary}
+                  accessibilityLabel={t('tag_budgets.cap_label')}
+                  accessibilityHint={t('tag_budgets.cap_hint')}
+                  style={[
+                    styles.input,
+                    { color: colors.textPrimary, borderBottomColor: colors.border },
+                  ]}
+                />
+                <Text style={[styles.capHint, { color: colors.textMuted }]}>
+                  {t('tag_budgets.cap_hint')}
+                </Text>
               </View>
 
               <View style={styles.section}>
@@ -497,6 +601,7 @@ const styles = StyleSheet.create({
   section: { marginBottom: 24 },
   label: { fontSize: 14, marginBottom: 8 },
   input: { fontSize: 20, paddingVertical: 12, borderBottomWidth: 1 },
+  capHint: { fontSize: 12, marginTop: 6, lineHeight: 17 },
   keywordInputRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   addKeywordBtn: {
     width: 40,

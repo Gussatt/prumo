@@ -10,7 +10,7 @@ import {
   useWindowDimensions,
   type PressableStateCallbackType,
 } from 'react-native';
-import { db, nowIso } from '../../src/db/db';
+import { db, nowIso, setConfigValue, useConfigValue } from '../../src/db/db';
 import type { Tag } from '../../src/db/db';
 import { useFinanceData } from '../../src/context/FinanceDataContext';
 import { usePrivacy } from '../../src/context/PrivacyContext';
@@ -43,12 +43,19 @@ import { showToast } from '../../src/components/ui/ToastHost';
 import { formatMonthShort } from '../../src/utils/format';
 import { expandRecurringTransactions } from '../../src/utils/recurrence';
 import { toDateKey } from '../../src/utils/dateKey';
-import { FadeSlideIn } from '../../src/components/ui/Motion';
+import { AnimatedProgressBar, FadeSlideIn } from '../../src/components/ui/Motion';
 import { getDirectionOffset, MOTION } from '../../src/utils/motionConfig';
 import {
   computeTagSpendingSparklines,
   formatSparklineA11yLabel,
+  resolveSparklineStrokeColor,
 } from '../../src/utils/spendingCharts';
+import {
+  TAG_BUDGETS_CONFIG_KEY,
+  computeTagBudgetsProgress,
+  parseTagBudgetsConfig,
+  serializeTagBudgetsConfig,
+} from '../../src/utils/tagBudgets';
 import { TagSparkline } from '../../src/components/Charts/TagSparkline';
 import { findMatchingTagId } from '../../src/utils/autoTag';
 import {
@@ -69,10 +76,11 @@ function interpolate(template: string, vars: Record<string, string>): string {
 
 export default function TagsScreen() {
   const router = useRouter();
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
   const { hideBalances, formatMoney } = usePrivacy();
   const { user, syncNow } = useAuth();
+  const { user } = useAuth();
   const isPt = language === 'pt';
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -96,6 +104,12 @@ export default function TagsScreen() {
   }, []);
 
   const { tags, tagKeywords, transactions, futureBalances9: futureBalances } = useFinanceData();
+  const { tags, transactions, futureBalances9: futureBalances } = useFinanceData();
+  const rawBudgetsConfig = useConfigValue(TAG_BUDGETS_CONFIG_KEY, '{}');
+  const budgetsByTagId = useMemo(
+    () => parseTagBudgetsConfig(rawBudgetsConfig),
+    [rawBudgetsConfig],
+  );
 
   const start = useMemo(() => startOfMonth(currentDate), [currentDate]);
   const end = useMemo(() => endOfMonth(currentDate), [currentDate]);
@@ -113,6 +127,16 @@ export default function TagsScreen() {
     return map;
   }, [transactions, start, end]);
 
+  const budgetProgressByTagId = useMemo(
+    () =>
+      computeTagBudgetsProgress({
+        budgetsByTagId,
+        transactions,
+        anchorMonth: currentDate,
+      }),
+    [budgetsByTagId, transactions, currentDate],
+  );
+
   const tagSparklines = useMemo(
     () =>
       computeTagSpendingSparklines({
@@ -124,6 +148,9 @@ export default function TagsScreen() {
   );
 
   const sparklineWidth = isDesktop ? 76 : 60;
+  const overColor = isDark ? colors.redDark : colors.red;
+  const overTextColor = isDark ? colors.redDark : '#BE123C';
+  const warningColor = isDark ? colors.amber : '#B45309';
 
   const filteredTags = useMemo(
     () => tags.filter((tg) => tg.name.toLowerCase().includes(searchQuery.toLowerCase())),
@@ -314,6 +341,19 @@ export default function TagsScreen() {
               'UPDATE tags SET deleted_at = ?, updated_at = ? WHERE id = ?',
               [now, now, tagId],
             );
+            const cfgRows = await db.query<{ value: string }>(
+              'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
+              [TAG_BUDGETS_CONFIG_KEY],
+            );
+            const currentBudgets = parseTagBudgetsConfig(cfgRows[0]?.value);
+            if (Object.prototype.hasOwnProperty.call(currentBudgets, tagId)) {
+              delete currentBudgets[tagId];
+              await setConfigValue(
+                TAG_BUDGETS_CONFIG_KEY,
+                serializeTagBudgetsConfig(currentBudgets),
+                user?.id ?? null,
+              );
+            }
           });
         },
       },
@@ -563,6 +603,86 @@ export default function TagsScreen() {
                 const rowA11yLabel = sparkSummary
                   ? `${tag.name}, ${formattedAmount}. ${sparkSummary}`
                   : `${tag.name}, ${formattedAmount}`;
+                const budgetProgress = budgetProgressByTagId[tag.id];
+                const formattedAmount = formatCurrency(stats.total, language);
+                const sparkSummary = sparkline
+                  ? formatSparklineA11yLabel({ tagName: tag.name, series: sparkline, language })
+                  : '';
+                const budgetA11ySummary = budgetProgress
+                  ? budgetProgress.status === 'over'
+                    ? interpolate(t('tag_budgets.a11y_over'), {
+                        spent: formatCurrency(budgetProgress.spentAmount, language),
+                        cap: formatCurrency(budgetProgress.monthlyCap, language),
+                        percent: String(budgetProgress.percent),
+                        over: formatCurrency(budgetProgress.overAmount, language),
+                      })
+                    : interpolate(t('tag_budgets.a11y_summary'), {
+                        spent: formatCurrency(budgetProgress.spentAmount, language),
+                        cap: formatCurrency(budgetProgress.monthlyCap, language),
+                        percent: String(budgetProgress.percent),
+                      })
+                  : '';
+                const rowA11yLabel = [
+                  `${tag.name}, ${formattedAmount}`,
+                  sparkSummary,
+                  budgetA11ySummary,
+                ]
+                  .filter(Boolean)
+                  .join('. ');
+
+                const budgetBarColor = budgetProgress
+                  ? budgetProgress.status === 'over'
+                    ? overColor
+                    : budgetProgress.status === 'warning'
+                      ? warningColor
+                      : resolveSparklineStrokeColor(
+                          tag.color,
+                          isDark,
+                          isDark ? colors.brand : colors.brandText,
+                        )
+                  : colors.brand;
+
+                const rowMainContent = (
+                  <>
+                    <View style={styles.tagInfo}>
+                      <TagTrapezoid color={tag.color || '#ADE695'} size={18} />
+                      <View style={styles.tagNameCol}>
+                        <Text
+                          style={[styles.tagName, { color: colors.textPrimary }]}
+                          numberOfLines={1}
+                        >
+                          {tag.name}
+                        </Text>
+                        {stats.count > 0 && (
+                          <Text
+                            style={[styles.tagCount, { color: colors.textMuted }]}
+                            numberOfLines={1}
+                          >
+                            {stats.count} {t('tags.tx_count')}
+                          </Text>
+                        )}
+                      </View>
+                    </View>
+
+                    {sparkline && (
+                      <TagSparkline
+                        series={sparkline}
+                        tagName={tag.name}
+                        color={tag.color || '#ADE695'}
+                        width={sparklineWidth}
+                        height={24}
+                        accessible={false}
+                      />
+                    )}
+
+                    <Text
+                      style={[styles.tagAmount, { color: colors.textPrimary }]}
+                      numberOfLines={1}
+                    >
+                      {formattedAmount}
+                    </Text>
+                  </>
+                );
 
                 return (
                   <View
@@ -587,50 +707,59 @@ export default function TagsScreen() {
                         pressed,
                         hovered,
                       }: PressableStateCallbackType & { hovered?: boolean }) => [
-                        styles.tagMainPress,
+                        budgetProgress ? styles.tagMainPressWithBudget : styles.tagMainPress,
                         {
                           opacity: pressed ? 0.75 : 1,
                           backgroundColor: hovered ? colors.surface : 'transparent',
                         },
                       ]}
                     >
-                      <View style={styles.tagInfo}>
-                        <TagTrapezoid color={tag.color || '#ADE695'} size={18} />
-                        <View style={styles.tagNameCol}>
-                          <Text
-                            style={[styles.tagName, { color: colors.textPrimary }]}
-                            numberOfLines={1}
-                          >
-                            {tag.name}
-                          </Text>
-                          {stats.count > 0 && (
-                            <Text
-                              style={[styles.tagCount, { color: colors.textMuted }]}
-                              numberOfLines={1}
-                            >
-                              {stats.count} {t('tags.tx_count')}
-                            </Text>
-                          )}
+                      {budgetProgress ? (
+                        <View style={styles.tagMainCol}>
+                          <View style={styles.tagMainRow}>{rowMainContent}</View>
+                          <View style={styles.budgetSection}>
+                            <View style={[styles.budgetTrack, { backgroundColor: colors.surface }]}>
+                              <AnimatedProgressBar
+                                percent={budgetProgress.clampedPercent}
+                                color={budgetBarColor}
+                                height={3}
+                                borderRadius={999}
+                              />
+                            </View>
+                            <View style={styles.budgetCaptionRow}>
+                              <Text
+                                style={[styles.budgetCaptionText, { color: colors.textMuted }]}
+                                numberOfLines={1}
+                              >
+                                {formatCurrency(budgetProgress.spentAmount, language)} /{' '}
+                                {formatCurrency(budgetProgress.monthlyCap, language)}
+                              </Text>
+                              <Text
+                                style={[
+                                  styles.budgetStatusText,
+                                  {
+                                    color:
+                                      budgetProgress.status === 'over'
+                                        ? overTextColor
+                                        : budgetProgress.status === 'warning'
+                                          ? warningColor
+                                          : colors.textMuted,
+                                  },
+                                ]}
+                                numberOfLines={1}
+                              >
+                                {budgetProgress.status === 'over'
+                                  ? interpolate(t('tag_budgets.over_by'), {
+                                      amount: formatCurrency(budgetProgress.overAmount, language),
+                                    })
+                                  : `${budgetProgress.percent}%`}
+                              </Text>
+                            </View>
+                          </View>
                         </View>
-                      </View>
-
-                      {sparkline && (
-                        <TagSparkline
-                          series={sparkline}
-                          tagName={tag.name}
-                          color={tag.color || '#ADE695'}
-                          width={sparklineWidth}
-                          height={24}
-                          accessible={false}
-                        />
+                      ) : (
+                        rowMainContent
                       )}
-
-                      <Text
-                        style={[styles.tagAmount, { color: colors.textPrimary }]}
-                        numberOfLines={1}
-                      >
-                        {formattedAmount}
-                      </Text>
                     </Pressable>
 
                     <Pressable
@@ -1097,6 +1226,50 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
+  },
+  tagMainPressWithBudget: {
+    flex: 1,
+    paddingLeft: 16,
+    paddingRight: 8,
+    paddingTop: 10,
+    paddingBottom: 10,
+  },
+  tagMainCol: {
+    gap: 7,
+  },
+  tagMainRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    minHeight: 36,
+  },
+  budgetSection: {
+    gap: 4,
+  },
+  budgetTrack: {
+    height: 3,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
+  budgetCaptionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  budgetCaptionText: {
+    flexShrink: 1,
+    minWidth: 0,
+    fontSize: 11.5,
+    fontVariant: ['tabular-nums'],
+  },
+  budgetStatusText: {
+    flexShrink: 1,
+    maxWidth: '58%',
+    fontSize: 11.5,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   tagInfo: {
     flex: 1,
