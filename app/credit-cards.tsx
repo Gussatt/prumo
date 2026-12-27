@@ -259,7 +259,12 @@ export default function CreditCardsScreen() {
     }
     const cDay = clampDay(closingDay);
     const dDay = clampDay(dueDay);
-    const parsedLimit = parseCreditLimitInput(limitInput);
+    const trimmedLimit = limitInput.trim();
+    const parsedLimit = trimmedLimit ? parseCreditLimitInput(trimmedLimit) : null;
+    if (trimmedLimit && parsedLimit === null) {
+      appAlert(t('cards.error_title'), t('cards.error_limit_invalid'));
+      return;
+    }
     const targetId = editingCard ? editingCard.id : Crypto.randomUUID();
     const now = nowIso();
 
@@ -1054,7 +1059,11 @@ export default function CreditCardsScreen() {
         onClose={() => setIsModalOpen(false)}
         maxWidth={416}
       >
-        <View style={styles.modalBody}>
+        <ScrollView
+          contentContainerStyle={styles.modalBody}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
           <View style={styles.modalHeader}>
             <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
               {editingCard ? t('cards.edit_card') : t('cards.new_card')}
@@ -1174,7 +1183,7 @@ export default function CreditCardsScreen() {
               {editingCard ? t('cards.save') : t('cards.create')}
             </Text>
           </Pressable>
-        </View>
+        </ScrollView>
       </ResponsiveModal>
 
       {/* 1-Tap Statement Transactions Drawer */}
