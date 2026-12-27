@@ -42,6 +42,7 @@ import { SpendingInsightsSection } from '../../src/components/Performance/Spendi
 import { computeSixMonthComparison } from '../../src/utils/spendingCharts';
 import { SixMonthComparisonChart } from '../../src/components/Charts/SixMonthComparisonChart';
 import { SavingsGoalsSection } from '../../src/components/Performance/SavingsGoalsSection';
+import { SubscriptionAuditSection } from '../../src/components/Performance/SubscriptionAuditSection';
 
 const DESKTOP_BREAKPOINT = 900;
 
@@ -596,6 +597,9 @@ export default function PerformanceScreen() {
 
             {/* Savings Goals & Reserve Buckets */}
             <SavingsGoalsSection />
+
+            {/* Subscription & Recurring Audit Detector */}
+            <SubscriptionAuditSection />
 
             {/* Monthly Movements Card */}
             <Text style={[styles.sectionHeader, { color: colors.textSecondary, marginTop: 22 }]}>
