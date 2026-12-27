@@ -144,8 +144,11 @@ export function summarizeBatchSelection(
   }
 
   const activeByGroup = new Map<string, number>();
+  const seenActiveIds = new Set<string>();
   for (const row of allTransactions) {
     if (!row || row.deletedAt != null || !isValidRealId(row.id)) continue;
+    if (seenActiveIds.has(row.id)) continue;
+    seenActiveIds.add(row.id);
     if (row.installmentGroupId) {
       activeByGroup.set(
         row.installmentGroupId,
@@ -216,7 +219,7 @@ export function planBatchAssignTag(
   tagId: string | null | undefined
 ): BatchPlanResult {
   const targets = resolveTargetRows(allTransactions, sourceIds);
-  const normalizedTagId = tagId || null;
+  const normalizedTagId = typeof tagId === 'string' && tagId.trim() ? tagId.trim() : null;
   const updates: BatchRowUpdate[] = [];
   const beforeSnapshot: BatchTransactionSnapshotRow[] = [];
 

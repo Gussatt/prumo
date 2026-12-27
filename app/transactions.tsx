@@ -32,6 +32,7 @@ import { format, addDays, startOfDay, endOfDay, startOfMonth, endOfMonth } from 
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSQL, type Transaction, type Tag } from '../src/db/db';
 import { useAppTheme } from '../src/styles/theme';
+import { useAuth } from '../src/context/AuthContext';
 import { useLanguage } from '../src/context/LanguageContext';
 import { usePrivacy } from '../src/context/PrivacyContext';
 import { TypeIcon, type TransactionType } from '../src/components/Ledger/TypeIcon';
@@ -56,7 +57,7 @@ import {
 import {
   applyBatchTransactionUpdates,
   restoreTransactions,
-  softDeleteTransactions,
+  softDeleteActiveTransactions,
 } from '../src/hooks/useTransaction';
 
 const BATCH_TYPES: BatchTxType[] = ['income', 'expense', 'daily', 'savings', 'credit'];
@@ -70,8 +71,10 @@ function interpolate(template: string, vars: Record<string, string | number>): s
 
 export default function TransactionsPage() {
   const { colors, isDark } = useAppTheme();
+  const { user, syncNow } = useAuth();
   const { language, t } = useLanguage();
   const { formatMoney } = usePrivacy();
+  const dangerColor = isDark ? colors.redDark : '#BE123C';
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const {
@@ -206,7 +209,11 @@ export default function TransactionsPage() {
   };
 
   const executeUpdatePlan = async (plan: BatchPlanResult, toastKey: string) => {
-    if (busyRef.current || plan.updates.length === 0) return;
+    if (busyRef.current) return;
+    if (plan.updates.length === 0) {
+      setActiveBatchModal(null);
+      return;
+    }
     busyRef.current = true;
     setIsApplying(true);
     const updatedCount = plan.updates.length;
@@ -214,16 +221,25 @@ export default function TransactionsPage() {
 
     try {
       await applyBatchTransactionUpdates(plan.updates);
+      if (user) {
+        void syncNow();
+      }
       exitSelectMode();
       showToast({
         message: interpolate(t(toastKey), { count: String(updatedCount) }),
         actionLabel: t('toast.undo'),
         durationMs: 5000,
         onAction: () => {
-          void applyBatchTransactionUpdates(snapshot).catch((err) => {
-            console.error('Failed to undo batch update:', err);
-            appAlert(t('common.error'), t('tx.save_error'));
-          });
+          void applyBatchTransactionUpdates(snapshot)
+            .then(() => {
+              if (user) {
+                void syncNow();
+              }
+            })
+            .catch((err) => {
+              console.error('Failed to undo batch update:', err);
+              appAlert(t('common.error'), t('tx.save_error'));
+            });
         },
       });
     } catch (error) {
@@ -258,17 +274,27 @@ export default function TransactionsPage() {
     const targetIds = [...summary.selectedIds];
 
     try {
-      await softDeleteTransactions(targetIds);
+      const deletedIds = await softDeleteActiveTransactions(targetIds);
       exitSelectMode();
+      if (deletedIds.length === 0) return;
+      if (user) {
+        void syncNow();
+      }
       showToast({
-        message: interpolate(t('batch_tx.toast_deleted'), { count: String(targetIds.length) }),
+        message: interpolate(t('batch_tx.toast_deleted'), { count: String(deletedIds.length) }),
         actionLabel: t('toast.undo'),
         durationMs: 5000,
         onAction: () => {
-          void restoreTransactions(targetIds).catch((err) => {
-            console.error('Failed to undo batch delete:', err);
-            appAlert(t('common.error'), t('tx.save_error'));
-          });
+          void restoreTransactions(deletedIds)
+            .then(() => {
+              if (user) {
+                void syncNow();
+              }
+            })
+            .catch((err) => {
+              console.error('Failed to undo batch delete:', err);
+              appAlert(t('common.error'), t('tx.save_error'));
+            });
         },
       });
     } catch (error) {
@@ -322,6 +348,7 @@ export default function TransactionsPage() {
 
     return (
       <Pressable
+        disabled={isSelectMode && !isSelectable}
         onPress={() => {
           if (isSelectMode) {
             toggleSelection(tx.sourceId);
@@ -335,7 +362,9 @@ export default function TransactionsPage() {
           }
         }}
         accessibilityRole={isSelectMode ? 'checkbox' : 'button'}
-        accessibilityState={isSelectMode ? { checked: isSelected } : undefined}
+        accessibilityState={
+          isSelectMode ? { checked: isSelected, disabled: !isSelectable } : undefined
+        }
         style={({ pressed }) => [
           styles.txRow,
           {
@@ -450,6 +479,7 @@ export default function TransactionsPage() {
             ]}
             hitSlop={8}
             accessibilityRole="button"
+            accessibilityState={{ selected: isSelectMode }}
             accessibilityLabel={
               isSelectMode ? t('batch_tx.cancel_select') : t('batch_tx.enter_select')
             }
@@ -497,80 +527,90 @@ export default function TransactionsPage() {
       </View>
 
       {isSelectMode && (
-        <View
-          style={[
-            styles.selectionBanner,
-            { backgroundColor: colors.cardBg, borderColor: colors.border },
-          ]}
-        >
-          <View style={styles.selectionBannerTop}>
-            <View style={styles.selectionSummaryTextWrap}>
-              <Text
-                style={[styles.selectionCountText, styles.tabularNums, { color: colors.textPrimary }]}
-                numberOfLines={1}
-              >
-                {selectionCountLabel}
-                {summary.count > 0 ? ` · ${formatMoney(summary.totalAmount, language)}` : ''}
-              </Text>
-            </View>
-            <View style={styles.selectionQuickBtns}>
-              {selectableSourceIds.length > 0 && (
-                <Pressable
-                  onPress={handleSelectAllOrClear}
-                  style={({ pressed }) => [
-                    styles.selectionChipBtn,
-                    {
-                      backgroundColor: allVisibleSelected ? colors.surface : colors.brandSoft,
-                      borderColor: allVisibleSelected ? colors.border : colors.brand,
-                      opacity: pressed ? 0.75 : 1,
-                    },
+        <View style={styles.selectionBannerWrap}>
+          <View
+            style={[
+              styles.selectionBanner,
+              { backgroundColor: colors.cardBg, borderColor: colors.border },
+            ]}
+          >
+            <View style={styles.selectionBannerTop}>
+              <View style={styles.selectionSummaryTextWrap}>
+                <Text
+                  style={[
+                    styles.selectionCountText,
+                    styles.tabularNums,
+                    { color: colors.textPrimary },
                   ]}
+                  numberOfLines={1}
                 >
-                  <Text
-                    style={[
-                      styles.selectionChipText,
-                      { color: allVisibleSelected ? colors.textPrimary : colors.brandText },
+                  {selectionCountLabel}
+                  {summary.count > 0 ? ` · ${formatMoney(summary.totalAmount, language)}` : ''}
+                </Text>
+              </View>
+              <View style={styles.selectionQuickBtns}>
+                {selectableSourceIds.length > 0 && (
+                  <Pressable
+                    onPress={handleSelectAllOrClear}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    style={({ pressed }) => [
+                      styles.selectionChipBtn,
+                      {
+                        backgroundColor: allVisibleSelected ? colors.surface : colors.brandSoft,
+                        borderColor: allVisibleSelected ? colors.border : colors.brand,
+                        opacity: pressed ? 0.75 : 1,
+                      },
                     ]}
                   >
-                    {allVisibleSelected
-                      ? t('batch_tx.clear_selection')
-                      : t('batch_tx.select_all')}
-                  </Text>
-                </Pressable>
-              )}
-              {!allVisibleSelected && summary.count > 0 && (
-                <Pressable
-                  onPress={() => setSelectedIds([])}
-                  style={({ pressed }) => [
-                    styles.selectionChipBtn,
-                    {
-                      backgroundColor: colors.surface,
-                      borderColor: colors.border,
-                      opacity: pressed ? 0.75 : 1,
-                    },
-                  ]}
-                >
-                  <Text style={[styles.selectionChipText, { color: colors.textSecondary }]}>
-                    {t('batch_tx.clear_selection')}
-                  </Text>
-                </Pressable>
-              )}
+                    <Text
+                      style={[
+                        styles.selectionChipText,
+                        { color: allVisibleSelected ? colors.textPrimary : colors.brandText },
+                      ]}
+                    >
+                      {allVisibleSelected
+                        ? t('batch_tx.clear_selection')
+                        : t('batch_tx.select_all')}
+                    </Text>
+                  </Pressable>
+                )}
+                {!allVisibleSelected && summary.count > 0 && (
+                  <Pressable
+                    onPress={() => setSelectedIds([])}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    style={({ pressed }) => [
+                      styles.selectionChipBtn,
+                      {
+                        backgroundColor: colors.surface,
+                        borderColor: colors.border,
+                        opacity: pressed ? 0.75 : 1,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.selectionChipText, { color: colors.textSecondary }]}>
+                      {t('batch_tx.clear_selection')}
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
             </View>
-          </View>
 
-          {inlineHintText && (
-            <View
-              style={[
-                styles.inlineHintRow,
-                { backgroundColor: colors.brandSoft, borderColor: colors.border },
-              ]}
-            >
-              <Info size={14} color={colors.brandText} />
-              <Text style={[styles.inlineHintText, { color: colors.brandText }]}>
-                {inlineHintText}
-              </Text>
-            </View>
-          )}
+            {inlineHintText && (
+              <View
+                style={[
+                  styles.inlineHintRow,
+                  { backgroundColor: colors.brandSoft, borderColor: colors.border },
+                ]}
+              >
+                <Info size={14} color={colors.brandText} />
+                <Text style={[styles.inlineHintText, { color: colors.brandText }]}>
+                  {inlineHintText}
+                </Text>
+              </View>
+            )}
+          </View>
         </View>
       )}
 
@@ -583,6 +623,7 @@ export default function TransactionsPage() {
       >
         <FlatList
           data={filteredTransactions}
+          extraData={`${isSelectMode}:${summary.selectedIds.join(',')}:${isDark}`}
           renderItem={renderItem}
           keyExtractor={(item) => item.id}
           style={styles.list}
@@ -625,6 +666,7 @@ export default function TransactionsPage() {
                 { opacity: actionsDisabled ? 0.42 : pressed ? 0.72 : 1 },
               ]}
               accessibilityRole="button"
+              accessibilityState={{ disabled: actionsDisabled }}
               accessibilityLabel={t('batch_tx.action_tag')}
             >
               <TagIcon size={18} color={colors.textPrimary} />
@@ -643,6 +685,7 @@ export default function TransactionsPage() {
                 { opacity: actionsDisabled ? 0.42 : pressed ? 0.72 : 1 },
               ]}
               accessibilityRole="button"
+              accessibilityState={{ disabled: actionsDisabled }}
               accessibilityLabel={t('batch_tx.action_type')}
             >
               <Layers size={18} color={colors.textPrimary} />
@@ -664,6 +707,7 @@ export default function TransactionsPage() {
                 { opacity: actionsDisabled ? 0.42 : pressed ? 0.72 : 1 },
               ]}
               accessibilityRole="button"
+              accessibilityState={{ disabled: actionsDisabled }}
               accessibilityLabel={t('batch_tx.action_date')}
             >
               <Calendar size={18} color={colors.textPrimary} />
@@ -682,15 +726,11 @@ export default function TransactionsPage() {
                 { opacity: actionsDisabled ? 0.42 : pressed ? 0.72 : 1 },
               ]}
               accessibilityRole="button"
+              accessibilityState={{ disabled: actionsDisabled }}
               accessibilityLabel={t('batch_tx.action_delete')}
             >
-              <Trash2 size={18} color={isDark ? colors.redDark : colors.red} />
-              <Text
-                style={[
-                  styles.floatingActionLabel,
-                  { color: isDark ? colors.redDark : colors.red },
-                ]}
-              >
+              <Trash2 size={18} color={dangerColor} />
+              <Text style={[styles.floatingActionLabel, { color: dangerColor }]}>
                 {t('batch_tx.action_delete')}
               </Text>
             </Pressable>
@@ -722,13 +762,19 @@ export default function TransactionsPage() {
           <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
             {t('batch_tx.modal_tag_title')}
           </Text>
-          <Pressable onPress={() => setActiveBatchModal(null)} hitSlop={8}>
+          <Pressable
+            onPress={() => setActiveBatchModal(null)}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={t('common.close')}
+          >
             <X size={20} color={colors.textPrimary} />
           </Pressable>
         </View>
         <ScrollView style={styles.modalScroll}>
           <Pressable
             onPress={() => handleApplyTag(null)}
+            accessibilityRole="button"
             style={({
               pressed,
               hovered,
@@ -750,6 +796,7 @@ export default function TransactionsPage() {
             <Pressable
               key={tag.id}
               onPress={() => handleApplyTag(tag.id)}
+              accessibilityRole="button"
               style={({
                 pressed,
                 hovered,
@@ -781,7 +828,12 @@ export default function TransactionsPage() {
           <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
             {t('batch_tx.modal_type_title')}
           </Text>
-          <Pressable onPress={() => setActiveBatchModal(null)} hitSlop={8}>
+          <Pressable
+            onPress={() => setActiveBatchModal(null)}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={t('common.close')}
+          >
             <X size={20} color={colors.textPrimary} />
           </Pressable>
         </View>
@@ -790,6 +842,7 @@ export default function TransactionsPage() {
             <Pressable
               key={opt}
               onPress={() => handleApplyType(opt)}
+              accessibilityRole="button"
               style={({
                 pressed,
                 hovered,
@@ -822,7 +875,12 @@ export default function TransactionsPage() {
           <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
             {t('batch_tx.modal_date_title')}
           </Text>
-          <Pressable onPress={() => setActiveBatchModal(null)} hitSlop={8}>
+          <Pressable
+            onPress={() => setActiveBatchModal(null)}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={t('common.close')}
+          >
             <X size={20} color={colors.textPrimary} />
           </Pressable>
         </View>
@@ -839,6 +897,9 @@ export default function TransactionsPage() {
                 <Pressable
                   key={preset}
                   onPress={() => setShiftDaysInput(String(preset))}
+                  hitSlop={4}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isSelectedPreset }}
                   style={({ pressed }) => [
                     styles.presetChip,
                     {
@@ -877,6 +938,8 @@ export default function TransactionsPage() {
                 { backgroundColor: colors.surface, borderColor: colors.border },
               ]}
               hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel={t('batch_tx.date_shift_dec')}
             >
               <Minus size={18} color={colors.textPrimary} />
             </Pressable>
@@ -885,6 +948,13 @@ export default function TransactionsPage() {
               value={shiftDaysInput}
               onChangeText={setShiftDaysInput}
               keyboardType="numbers-and-punctuation"
+              returnKeyType="done"
+              onSubmitEditing={() => {
+                if (parsedShiftDelta !== null && !actionsDisabled) {
+                  handleApplyDateShift();
+                }
+              }}
+              accessibilityLabel={t('batch_tx.date_shift_days_label')}
               placeholder="1"
               placeholderTextColor={colors.textMuted}
               style={[
@@ -895,7 +965,7 @@ export default function TransactionsPage() {
                   backgroundColor: colors.cardBg,
                   borderColor:
                     shiftDaysInput.trim() !== '' && parsedShiftDelta === null
-                      ? colors.red
+                      ? dangerColor
                       : colors.border,
                 },
               ]}
@@ -912,13 +982,18 @@ export default function TransactionsPage() {
                 { backgroundColor: colors.surface, borderColor: colors.border },
               ]}
               hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel={t('batch_tx.date_shift_inc')}
             >
               <Plus size={18} color={colors.textPrimary} />
             </Pressable>
           </View>
 
           {shiftDaysInput.trim() !== '' && parsedShiftDelta === null && (
-            <Text style={[styles.validationText, { color: colors.red }]}>
+            <Text
+              accessibilityLiveRegion="polite"
+              style={[styles.validationText, { color: dangerColor }]}
+            >
               {t('batch_tx.date_shift_invalid')}
             </Text>
           )}
@@ -926,6 +1001,8 @@ export default function TransactionsPage() {
           <Pressable
             disabled={parsedShiftDelta === null || actionsDisabled}
             onPress={handleApplyDateShift}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: parsedShiftDelta === null || actionsDisabled }}
             style={({ pressed }) => [
               styles.applyShiftBtn,
               {
@@ -1035,27 +1112,34 @@ const styles = StyleSheet.create({
     height: 4,
     borderRadius: 2,
   },
-  selectionBanner: {
-    marginHorizontal: 16,
+  selectionBannerWrap: {
+    paddingHorizontal: 16,
     marginBottom: 8,
+    maxWidth: 760,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  selectionBanner: {
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
-    maxWidth: 728,
-    width: 'auto',
-    alignSelf: 'center',
+    width: '100%',
     gap: 8,
   },
   selectionBannerTop: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
+    columnGap: 10,
+    rowGap: 8,
     width: '100%',
   },
   selectionSummaryTextWrap: {
-    flex: 1,
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: 160,
   },
   selectionCountText: {
     fontSize: 13.5,
@@ -1065,12 +1149,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    flexShrink: 0,
   },
   selectionChipBtn: {
+    minHeight: 32,
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
+    justifyContent: 'center',
   },
   selectionChipText: {
     fontSize: 12,
@@ -1197,6 +1284,7 @@ const styles = StyleSheet.create({
   },
   floatingActionBtn: {
     flex: 1,
+    minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 6,
@@ -1256,10 +1344,12 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   presetChip: {
+    minHeight: 36,
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
+    justifyContent: 'center',
   },
   presetChipText: {
     fontSize: 13,
