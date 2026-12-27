@@ -16,8 +16,8 @@ export interface TagSuggestionCluster {
 
 export interface TagSuggestionInput {
   transactions: Transaction[];
-  tags: Pick<Tag, 'id'>[];
-  tagKeywords: KeywordEntry[];
+  tags: (Pick<Tag, 'id'> & { deletedAt?: string | null })[];
+  tagKeywords: (KeywordEntry & { deletedAt?: string | null })[];
   minCount?: number;
   limit?: number;
 }
@@ -35,12 +35,16 @@ export interface RetroactiveTagUndoSnapshot {
 const DEFAULT_MIN_COUNT = 2;
 const DEFAULT_LIMIT = 6;
 const MAX_SAMPLE_DESCRIPTIONS = 3;
+// Matches bankImport.ts MAX_AMOUNT_ABS so multiplying by 100 stays well inside MAX_SAFE_INTEGER.
+const MAX_SAFE_TX_AMOUNT = 9_999_999_999.99;
 
 const DATE_OR_TIME_TOKEN_RE =
-  /\b(?:\d{4}[/-]\d{1,2}[/-]\d{1,2}|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{1,2}[/-]\d{4}|\d{1,2}:\d{2}(?::\d{2})?)\b/g;
+  /\b(?:\d{4}[/-]\d{1,2}[/-]\d{1,2}(?:[t ]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?z?)?|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{1,2}[/-]\d{4}|\d{1,2}:\d{2}(?::\d{2})?)\b/g;
 
 const LEADING_NOISE_RE =
-  /^(?:(?:mp|pg|pag)\s*\*|(?:pix|compra|pagto|deb)(?:\s+|$|(?=[*:\-–—]))|[*\-–—:/.]+\s*)+/;
+  /^(?:(?:mp|pg|pag)\s*\*|(?:pix|ted|doc|tef|pgto|pagto|compra|deb|debito|credito|cartao|transf|transferencia)(?:\s+|$|(?=[*:\-–—_/.]))|[*\-–—:_/.]+\s*)+/;
+
+const INSTALLMENT_MULTIPLIER_RE = /^\d{1,2}x$/;
 
 const STOP_WORDS = new Set([
   'para',
@@ -62,6 +66,18 @@ const STOP_WORDS = new Set([
   'for',
   'from',
   'with',
+  'pix',
+  'ted',
+  'doc',
+  'tef',
+  'deb',
+  'pgto',
+  'pagto',
+  'compra',
+  'boleto',
+  'parc',
+  'parcela',
+  'parcelas',
   'cartao',
   'credito',
   'debito',
@@ -71,8 +87,25 @@ const STOP_WORDS = new Set([
   'enviada',
   'recebido',
   'recebida',
+  'efetuado',
+  'efetuada',
+  'automatico',
+  'automatica',
   'pagamento',
 ]);
+
+/**
+ * Normalize a keyword or description fragment for diacritic- and case-insensitive
+ * rule deduplication and comparison.
+ */
+export function normalizeKeyword(value: string): string {
+  if (typeof value !== 'string') return '';
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
 
 function isRawDbTransaction(tx: Transaction): boolean {
   return (
@@ -96,17 +129,13 @@ function formatDisplayMerchant(keyword: string): string {
 /**
  * Extract a stable lowercase merchant keyword (>= 3 chars) from a raw transaction
  * description by stripping installment suffixes, dates/times, leading bank/Pix
- * noise prefixes, diacritics, punctuation, and standalone numbers.
- * Returns `''` when no stable keyword can be extracted.
+ * noise prefixes, diacritics, punctuation, standalone numbers, and generic
+ * banking stop-words. Returns `''` when no stable merchant keyword can be extracted.
  */
 export function extractMerchantKeyword(description: string): string {
   if (typeof description !== 'string') return '';
   const withoutInstallments = stripInstallmentSuffix(description);
-  let normalized = withoutInstallments
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .trim();
+  let normalized = normalizeKeyword(withoutInstallments);
 
   if (!normalized) return '';
 
@@ -121,12 +150,13 @@ export function extractMerchantKeyword(description: string): string {
 
   const tokens = normalized
     .split(' ')
-    .filter((tok) => tok.length >= 3 && !/^\d+$/.test(tok));
+    .filter(
+      (tok) => tok.length >= 3 && !/^\d+$/.test(tok) && !INSTALLMENT_MULTIPLIER_RE.test(tok),
+    );
 
   if (tokens.length === 0) return '';
 
-  const meaningful = tokens.find((tok) => !STOP_WORDS.has(tok));
-  return meaningful ?? tokens[0];
+  return tokens.find((tok) => !STOP_WORDS.has(tok)) ?? '';
 }
 
 /**
@@ -151,8 +181,14 @@ export function computeTagSuggestions(input: TagSuggestionInput): TagSuggestionC
     return [];
   }
 
-  const validTagIds = new Set((tags ?? []).map((tg) => tg.id));
-  const validKeywords = (tagKeywords ?? []).filter((kw) => validTagIds.has(kw.tagId));
+  const validTagIds = new Set(
+    (tags ?? [])
+      .filter((tg) => tg && !tg.deletedAt && typeof tg.id === 'string' && tg.id.length > 0)
+      .map((tg) => tg.id),
+  );
+  const validKeywords = (tagKeywords ?? []).filter(
+    (kw) => kw && !kw.deletedAt && typeof kw.tagId === 'string' && validTagIds.has(kw.tagId),
+  );
 
   interface ClusterAccumulator {
     keyword: string;
@@ -176,7 +212,10 @@ export function computeTagSuggestions(input: TagSuggestionInput): TagSuggestionC
     if (!keyword) continue;
 
     const numAmount = Number(tx.amount);
-    const cents = Number.isFinite(numAmount) ? Math.round(Math.abs(numAmount) * 100) : 0;
+    const cents =
+      Number.isFinite(numAmount) && Math.abs(numAmount) <= MAX_SAFE_TX_AMOUNT
+        ? Math.round(Math.abs(numAmount) * 100)
+        : 0;
     const dateKey = getDateKey(tx.date);
 
     let bucket = buckets.get(keyword);
@@ -195,7 +234,10 @@ export function computeTagSuggestions(input: TagSuggestionInput): TagSuggestionC
     }
 
     bucket.count += 1;
-    bucket.totalCents += cents;
+    const nextTotalCents = bucket.totalCents + cents;
+    bucket.totalCents = Number.isSafeInteger(nextTotalCents)
+      ? nextTotalCents
+      : Number.MAX_SAFE_INTEGER;
     if (dateKey && (!bucket.lastDateKey || dateKey > bucket.lastDateKey)) {
       bucket.lastDateKey = dateKey;
     }
@@ -217,20 +259,27 @@ export function computeTagSuggestions(input: TagSuggestionInput): TagSuggestionC
     if (bucket.count < safeMinCount) continue;
 
     let matchedExistingTagId: string | null = findMatchingTagId(bucket.keyword, validKeywords);
-    if (!matchedExistingTagId) {
-      const votes = new Map<string, number>();
+    if (!matchedExistingTagId && bucket.rawDescriptions.length > 0) {
+      // Only infer from raw descriptions when every row unanimously matches the same
+      // active tag, preventing cross-merchant false positives (e.g. two different
+      // "Supermercado ..." merchants where only one has a specific rule).
+      let unanimousTagId: string | null = null;
+      let unanimous = true;
       for (const rawDesc of bucket.rawDescriptions) {
         const match = findMatchingTagId(rawDesc, validKeywords);
-        if (match && validTagIds.has(match)) {
-          votes.set(match, (votes.get(match) ?? 0) + 1);
+        if (!match || !validTagIds.has(match)) {
+          unanimous = false;
+          break;
+        }
+        if (unanimousTagId === null) {
+          unanimousTagId = match;
+        } else if (unanimousTagId !== match) {
+          unanimous = false;
+          break;
         }
       }
-      let bestVotes = 0;
-      for (const [tagId, count] of votes.entries()) {
-        if (count > bestVotes) {
-          bestVotes = count;
-          matchedExistingTagId = tagId;
-        }
+      if (unanimous && unanimousTagId) {
+        matchedExistingTagId = unanimousTagId;
       }
     }
 
@@ -249,8 +298,9 @@ export function computeTagSuggestions(input: TagSuggestionInput): TagSuggestionC
   clusters.sort((a, b) => {
     if (b.count !== a.count) return b.count - a.count;
     if (b.totalAmount !== a.totalAmount) return b.totalAmount - a.totalAmount;
-    if (b.lastDateKey !== a.lastDateKey) return b.lastDateKey.localeCompare(a.lastDateKey);
-    return a.displayMerchant.localeCompare(b.displayMerchant);
+    if (b.lastDateKey !== a.lastDateKey) return b.lastDateKey > a.lastDateKey ? 1 : -1;
+    if (a.keyword !== b.keyword) return a.keyword < b.keyword ? -1 : 1;
+    return 0;
   });
 
   return clusters.slice(0, safeLimit);
@@ -280,9 +330,10 @@ export function buildRetroactiveTagUndoSnapshot(
     if (typeof id !== 'string' || !id || seenIds.has(id)) continue;
     seenIds.add(id);
     const existing = rawById.get(id);
+    const prevTagId = existing?.tagId && existing.tagId.trim() ? existing.tagId : null;
     entries.push({
       id,
-      tagId: existing?.tagId ? existing.tagId : null,
+      tagId: prevTagId,
     });
   }
 

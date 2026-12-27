@@ -40,7 +40,7 @@ import { TagEditorModal } from '../../src/components/Forms/TagEditorModal';
 import { ResponsiveModal } from '../../src/components/ui/ResponsiveModal';
 import { appAlert } from '../../src/components/ui/AppAlertHost';
 import { showToast } from '../../src/components/ui/ToastHost';
-import { formatCurrency, formatMonthShort } from '../../src/utils/format';
+import { formatMonthShort } from '../../src/utils/format';
 import { expandRecurringTransactions } from '../../src/utils/recurrence';
 import { toDateKey } from '../../src/utils/dateKey';
 import { FadeSlideIn } from '../../src/components/ui/Motion';
@@ -50,9 +50,11 @@ import {
   formatSparklineA11yLabel,
 } from '../../src/utils/spendingCharts';
 import { TagSparkline } from '../../src/components/Charts/TagSparkline';
+import { findMatchingTagId } from '../../src/utils/autoTag';
 import {
   buildRetroactiveTagUndoSnapshot,
   computeTagSuggestions,
+  normalizeKeyword,
   type RetroactiveTagUndoSnapshot,
   type TagSuggestionCluster,
 } from '../../src/utils/tagSuggestions';
@@ -69,7 +71,7 @@ export default function TagsScreen() {
   const router = useRouter();
   const { colors } = useAppTheme();
   const { language, t } = useLanguage();
-  const { formatMoney } = usePrivacy();
+  const { hideBalances, formatMoney } = usePrivacy();
   const { user, syncNow } = useAuth();
   const isPt = language === 'pt';
   const insets = useSafeAreaInsets();
@@ -161,6 +163,10 @@ export default function TagsScreen() {
   };
 
   const handleUndoSuggestion = async (snapshot: RetroactiveTagUndoSnapshot) => {
+    if (!snapshot.createdKeywordId && snapshot.entries.length === 0) return;
+    if (applyingSuggestionRef.current) return;
+    applyingSuggestionRef.current = true;
+    setIsApplyingSuggestion(true);
     try {
       const now = nowIso();
       await db.withTransactionAsync(async () => {
@@ -182,6 +188,9 @@ export default function TagsScreen() {
     } catch (error) {
       console.error('Failed to undo smart tag suggestion:', error);
       showToast({ message: t('tx.save_error') });
+    } finally {
+      applyingSuggestionRef.current = false;
+      setIsApplyingSuggestion(false);
     }
   };
 
@@ -190,7 +199,7 @@ export default function TagsScreen() {
     chosenTagId: string,
   ) => {
     if (applyingSuggestionRef.current) return;
-    const kwLower = cluster.keyword.trim().toLowerCase();
+    const kwLower = normalizeKeyword(cluster.keyword);
     if (!kwLower || cluster.transactionIds.length === 0) return;
 
     const chosenTag = tagsById.get(chosenTagId);
@@ -206,6 +215,15 @@ export default function TagsScreen() {
         cluster.transactionIds,
         null,
       );
+      const rawDescById = new Map<string, string>();
+      for (const tx of transactions) {
+        if (!tx.deletedAt && typeof tx.id === 'string') {
+          rawDescById.set(tx.id, typeof tx.description === 'string' ? tx.description.trim() : '');
+        }
+      }
+      const targetDescriptions = undoSnapshot.entries
+        .map((entry) => rawDescById.get(entry.id) ?? '')
+        .filter((desc) => desc.length > 0);
 
       await db.withTransactionAsync(async () => {
         const existingKwRows = await db.query<{ id: string; keyword: string }>(
@@ -213,10 +231,18 @@ export default function TagsScreen() {
           [chosenTagId],
         );
         const hasRule = existingKwRows.some(
-          (row) => (row.keyword || '').trim().toLowerCase() === kwLower,
+          (row) => normalizeKeyword(row.keyword || '') === kwLower,
         );
+        const existingKwEntries = existingKwRows.map((row) => ({
+          tagId: chosenTagId,
+          keyword: row.keyword,
+        }));
+        const allCoveredByExistingRules =
+          cluster.matchedExistingTagId === chosenTagId &&
+          targetDescriptions.length > 0 &&
+          targetDescriptions.every((desc) => findMatchingTagId(desc, existingKwEntries) !== null);
 
-        if (!hasRule) {
+        if (!hasRule && !allCoveredByExistingRules) {
           const newKeywordId = Crypto.randomUUID();
           await db.exec(
             'INSERT INTO tag_keywords (id, user_id, tag_id, keyword, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, NULL)',
@@ -529,10 +555,11 @@ export default function TagsScreen() {
               {filteredTags.map((tag, idx) => {
                 const stats = tagStats.get(tag.id) ?? { total: 0, count: 0 };
                 const sparkline = tagSparklines.byTagId[tag.id];
-                const formattedAmount = formatCurrency(stats.total, language);
-                const sparkSummary = sparkline
-                  ? formatSparklineA11yLabel({ tagName: tag.name, series: sparkline, language })
-                  : '';
+                const formattedAmount = formatMoney(stats.total, language);
+                const sparkSummary =
+                  !hideBalances && sparkline
+                    ? formatSparklineA11yLabel({ tagName: tag.name, series: sparkline, language })
+                    : '';
                 const rowA11yLabel = sparkSummary
                   ? `${tag.name}, ${formattedAmount}. ${sparkSummary}`
                   : `${tag.name}, ${formattedAmount}`;
@@ -672,33 +699,42 @@ export default function TagsScreen() {
                       },
                     ]}
                   >
-                    <View style={styles.suggestInfoCol}>
-                      <View style={styles.suggestTitleRow}>
-                        <Text
-                          style={[styles.suggestMerchant, { color: colors.textPrimary }]}
-                          numberOfLines={1}
-                        >
-                          {cluster.displayMerchant}
-                        </Text>
-                        <Text
-                          style={[
-                            styles.suggestKeywordPill,
-                            { color: colors.textSecondary, backgroundColor: colors.surface },
-                          ]}
-                          numberOfLines={1}
-                        >
-                          {cluster.keyword}
-                        </Text>
-                      </View>
+                    <View style={styles.suggestTopLine}>
+                      <Text
+                        style={[styles.suggestMerchant, { color: colors.textPrimary }]}
+                        numberOfLines={1}
+                      >
+                        {cluster.displayMerchant}
+                      </Text>
+
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={interpolate(t('tag_suggest.a11y_dismiss'), {
+                          merchant: cluster.displayMerchant,
+                        })}
+                        onPress={() =>
+                          setDismissedKeywords((prev) =>
+                            prev.includes(cluster.keyword) ? prev : [...prev, cluster.keyword],
+                          )
+                        }
+                        hitSlop={4}
+                        style={({ pressed }) => [
+                          styles.suggestDismissBtn,
+                          { opacity: pressed ? 0.6 : 1 },
+                        ]}
+                      >
+                        <X size={16} color={colors.textMuted} />
+                      </Pressable>
+                    </View>
+
+                    <View style={styles.suggestBottomLine}>
                       <Text
                         style={[styles.suggestMeta, { color: colors.textMuted }]}
                         numberOfLines={1}
                       >
                         {metaText}
                       </Text>
-                    </View>
 
-                    <View style={styles.suggestActions}>
                       {matchedTag ? (
                         <Pressable
                           accessibilityRole="button"
@@ -715,6 +751,7 @@ export default function TagsScreen() {
                           onPress={() => {
                             void handleApplySuggestion(cluster, matchedTag.id);
                           }}
+                          hitSlop={4}
                           style={({ pressed }) => [
                             styles.suggestActionPill,
                             {
@@ -743,6 +780,7 @@ export default function TagsScreen() {
                           })}
                           disabled={isApplyingSuggestion}
                           onPress={() => setPickerCluster(cluster)}
+                          hitSlop={4}
                           style={({ pressed }) => [
                             styles.suggestActionPill,
                             {
@@ -760,25 +798,6 @@ export default function TagsScreen() {
                           </Text>
                         </Pressable>
                       )}
-
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={interpolate(t('tag_suggest.a11y_dismiss'), {
-                          merchant: cluster.displayMerchant,
-                        })}
-                        onPress={() =>
-                          setDismissedKeywords((prev) =>
-                            prev.includes(cluster.keyword) ? prev : [...prev, cluster.keyword],
-                          )
-                        }
-                        hitSlop={8}
-                        style={({ pressed }) => [
-                          styles.suggestDismissBtn,
-                          { opacity: pressed ? 0.6 : 1 },
-                        ]}
-                      >
-                        <X size={15} color={colors.textMuted} />
-                      </Pressable>
                     </View>
                   </View>
                 );
@@ -856,7 +875,7 @@ export default function TagsScreen() {
           <View style={styles.pickerSheet}>
             <View style={[styles.pickerHeader, { borderBottomColor: colors.border }]}>
               <View style={styles.pickerHeaderCol}>
-                <Text style={[styles.pickerTitle, { color: colors.textPrimary }]} numberOfLines={1}>
+                <Text style={[styles.pickerTitle, { color: colors.textPrimary }]} numberOfLines={2}>
                   {interpolate(t('tag_suggest.modal_title'), {
                     merchant: pickerCluster.displayMerchant,
                   })}
@@ -873,7 +892,7 @@ export default function TagsScreen() {
                 accessibilityRole="button"
                 accessibilityLabel={t('common.close')}
                 onPress={() => setPickerCluster(null)}
-                hitSlop={8}
+                hitSlop={4}
                 style={styles.pickerCloseBtn}
               >
                 <X size={20} color={colors.textSecondary} />
@@ -1135,72 +1154,65 @@ const styles = StyleSheet.create({
     marginTop: 1,
   },
   suggestRow: {
-    minHeight: 58,
     paddingLeft: 16,
-    paddingRight: 10,
-    paddingVertical: 10,
+    paddingRight: 8,
+    paddingTop: 8,
+    paddingBottom: 12,
+    gap: 6,
+  },
+  suggestTopLine: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
-  },
-  suggestInfoCol: {
-    flex: 1,
+    gap: 8,
     minWidth: 0,
-    gap: 2,
   },
-  suggestTitleRow: {
+  suggestBottomLine: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    minWidth: 0,
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
+    paddingRight: 8,
   },
   suggestMerchant: {
-    fontSize: 14.5,
+    flex: 1,
+    minWidth: 0,
+    fontSize: 15,
     fontWeight: '700',
-    flexShrink: 1,
-  },
-  suggestKeywordPill: {
-    fontSize: 11,
-    fontWeight: '600',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-    overflow: 'hidden',
-    flexShrink: 0,
   },
   suggestMeta: {
-    fontSize: 12,
+    fontSize: 12.5,
+    flexShrink: 1,
     fontVariant: ['tabular-nums'],
-  },
-  suggestActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    flexShrink: 0,
   },
   suggestActionPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 10,
+    minHeight: 34,
+    paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 999,
+    maxWidth: '100%',
   },
   suggestApplyText: {
     fontSize: 12.5,
     fontWeight: '700',
-    maxWidth: 124,
+    flexShrink: 1,
+    maxWidth: 180,
   },
   suggestChooseText: {
     fontSize: 12.5,
     fontWeight: '600',
   },
   suggestDismissBtn: {
-    width: 28,
-    height: 28,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   pickerSheet: {
     paddingBottom: 12,
@@ -1230,7 +1242,12 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   pickerCloseBtn: {
-    padding: 4,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
   pickerList: {
     maxHeight: 320,
