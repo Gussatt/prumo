@@ -20,6 +20,7 @@ import {
   Upload,
   FileUp,
   FileSpreadsheet,
+  FileText,
   Check,
   ChevronRight,
   AlertTriangle,
@@ -54,10 +55,12 @@ import {
 import { useAppTheme } from '../../src/styles/theme';
 import { useTheme } from '../../src/context/ThemeContext';
 import { useLanguage } from '../../src/context/LanguageContext';
+import { usePrivacy } from '../../src/context/PrivacyContext';
 import { useAuth } from '../../src/context/AuthContext';
 import { AppIcon } from '../../src/components/AppIcon';
 import { ResponsiveModal } from '../../src/components/ui/ResponsiveModal';
 import { FadeSlideIn, SpinningView } from '../../src/components/ui/Motion';
+import { showToast } from '../../src/components/ui/ToastHost';
 import { MOTION } from '../../src/utils/motionConfig';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -67,6 +70,8 @@ import {
   transactionsToCsv,
   type SheetingBackup,
 } from '../../src/utils/dataExport';
+import { filterTransactionsByMetric } from '../../src/hooks/useFilteredTransactions';
+import { computeMonthlyDigest, formatMonthlyDigestMarkdown } from '../../src/utils/monthlyDigest';
 import { restoreBackup, type BackupRestoreMode } from '../../src/services/backupRestore';
 import { BankImportModal } from '../../src/components/Import/BankImportModal';
 
@@ -117,6 +122,7 @@ export default function MenuScreen() {
   const { colors, isDark } = useAppTheme();
   const { toggleTheme } = useTheme();
   const { language, setLanguage, t } = useLanguage();
+  const { hideBalances } = usePrivacy();
   const {
     user,
     syncState,
@@ -318,6 +324,82 @@ export default function MenuScreen() {
       console.error('CSV export failed:', err);
       appAlert(t('common.error'), String(err));
     }
+  };
+
+  const performExportMonthlyDigest = async () => {
+    try {
+      const [transactions, tags, creditCards] = await Promise.all([
+        db.query<Transaction>('SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY date ASC'),
+        db.query<Tag>('SELECT * FROM tags WHERE deleted_at IS NULL'),
+        db.query<CreditCard>('SELECT * FROM credit_cards WHERE deleted_at IS NULL'),
+      ]);
+
+      const filteredTransactions = filterTransactionsByMetric(transactions, tags, 'calcSaldos');
+      const digest = computeMonthlyDigest({
+        transactions: filteredTransactions,
+        upcomingTransactions: transactions,
+        tags,
+        creditCards,
+        today: new Date(),
+        language,
+        untaggedLabel: t('digest.untagged'),
+      });
+      const markdown = formatMonthlyDigestMarkdown(digest, language);
+      const filename = `prumo-digest-${digest.monthKey}.md`;
+
+      if (Platform.OS === 'web') {
+        let copied = false;
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          try {
+            await navigator.clipboard.writeText(markdown);
+            copied = true;
+          } catch {
+            copied = false;
+          }
+        }
+
+        if (copied) {
+          showToast({ message: t('digest.copied_toast') });
+        } else {
+          downloadTextFileOnWeb(filename, markdown, 'text/markdown;charset=utf-8');
+          showToast({
+            message: t('digest.downloaded_toast').replace('{filename}', filename),
+          });
+        }
+        return;
+      }
+
+      try {
+        const result = await Share.share({
+          title: t('digest.share_title').replace('{month}', digest.monthKey),
+          message: markdown,
+        });
+        if (result.action === Share.sharedAction) {
+          showToast({ message: t('digest.copied_toast') });
+        }
+      } catch {
+        // Ignore user-cancelled share sheets cleanly
+      }
+    } catch (err) {
+      console.error('Monthly digest export failed:', err);
+      appAlert(t('common.error'), String(err));
+    }
+  };
+
+  const handleExportMonthlyDigest = () => {
+    if (hideBalances) {
+      appAlert(t('digest.privacy_confirm_title'), t('digest.privacy_confirm_body'), [
+        { text: t('common.cancel'), style: 'cancel' },
+        {
+          text: t('digest.privacy_confirm_cta'),
+          onPress: () => {
+            void performExportMonthlyDigest();
+          },
+        },
+      ]);
+      return;
+    }
+    void performExportMonthlyDigest();
   };
 
   const handleReset = () => {
@@ -601,6 +683,12 @@ export default function MenuScreen() {
               label={t('menu.export_csv')}
               value={t('menu.export_csv_sub')}
               onClick={handleExportCsv}
+            />
+            <SettingItem
+              icon={FileText}
+              label={t('digest.menu_label')}
+              value={t('digest.menu_sub')}
+              onClick={handleExportMonthlyDigest}
             />
             <SettingItem
               icon={AlertTriangle}
