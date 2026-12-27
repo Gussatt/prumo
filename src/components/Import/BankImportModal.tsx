@@ -36,6 +36,7 @@ import {
   type BankStatementParseResult,
 } from '../../utils/bankImport';
 import { formatCurrency } from '../../utils/format';
+import { interpolate } from '../../utils/interpolate';
 import { AppIcon, type AppIconName } from '../AppIcon';
 import { ResponsiveModal } from '../ui/ResponsiveModal';
 import { showToast } from '../ui/ToastHost';
@@ -359,7 +360,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
       const toastMsg =
         result.insertedCount === 1
           ? t('bank_import.toast_imported_one')
-          : t('bank_import.toast_imported').replace('{count}', String(result.insertedCount));
+          : interpolate(t('bank_import.toast_imported'), { count: result.insertedCount });
 
       resetModalState();
       onClose();
@@ -417,10 +418,9 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
               onPress={() => handleToggleRow(item.key)}
               accessibilityRole="checkbox"
               accessibilityState={{ checked: item.selected }}
-              accessibilityLabel={t('bank_import.a11y_toggle_row').replace(
-                '{description}',
-                item.description
-              )}
+              accessibilityLabel={interpolate(t('bank_import.a11y_toggle_row'), {
+                description: item.description,
+              })}
               hitSlop={8}
               style={[
                 styles.checkbox,
@@ -495,10 +495,9 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                     )
                   }
                   accessibilityRole="button"
-                  accessibilityLabel={t('bank_import.a11y_change_type').replace(
-                    '{description}',
-                    item.description
-                  )}
+                  accessibilityLabel={interpolate(t('bank_import.a11y_change_type'), {
+                    description: item.description,
+                  })}
                   style={[
                     styles.controlPill,
                     {
@@ -522,10 +521,9 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                     )
                   }
                   accessibilityRole="button"
-                  accessibilityLabel={t('bank_import.a11y_change_tag').replace(
-                    '{description}',
-                    item.description
-                  )}
+                  accessibilityLabel={interpolate(t('bank_import.a11y_change_tag'), {
+                    description: item.description,
+                  })}
                   style={[
                     styles.controlPill,
                     {
@@ -703,7 +701,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
     ? t('bank_import.importing')
     : summary.selectedCount === 1
       ? t('bank_import.import_cta_one')
-      : t('bank_import.import_cta').replace('{count}', String(summary.selectedCount));
+      : interpolate(t('bank_import.import_cta'), { count: summary.selectedCount });
 
   return (
     <ResponsiveModal visible={visible} onClose={handleClose} maxWidth={680} maxHeight="88%">
@@ -855,33 +853,30 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
             >
               <View style={styles.summaryMetricsRow}>
                 <Text style={[styles.metricHighlight, { color: colors.textPrimary }]}>
-                  {t('bank_import.selected_count').replace('{count}', String(summary.selectedCount))}
+                  {interpolate(t('bank_import.selected_count'), { count: summary.selectedCount })}
                 </Text>
                 {summary.duplicateCount > 0 && (
                   <Text style={[styles.metricMuted, { color: colors.brandText }]}>
                     ·{' '}
-                    {t('bank_import.duplicate_count').replace(
-                      '{count}',
-                      String(summary.duplicateCount)
-                    )}
+                    {interpolate(t('bank_import.duplicate_count'), {
+                      count: summary.duplicateCount,
+                    })}
                   </Text>
                 )}
                 {summary.autoTaggedCount > 0 && (
                   <Text style={[styles.metricMuted, { color: colors.textSecondary }]}>
                     ·{' '}
-                    {t('bank_import.autotag_count').replace(
-                      '{count}',
-                      String(summary.autoTaggedCount)
-                    )}
+                    {interpolate(t('bank_import.autotag_count'), {
+                      count: summary.autoTaggedCount,
+                    })}
                   </Text>
                 )}
                 {summary.skippedCount > 0 && (
                   <Text style={[styles.metricMuted, { color: colors.textSecondary }]}>
                     ·{' '}
-                    {t('bank_import.skipped_count').replace(
-                      '{count}',
-                      String(summary.skippedCount)
-                    )}
+                    {interpolate(t('bank_import.skipped_count'), {
+                      count: summary.skippedCount,
+                    })}
                   </Text>
                 )}
               </View>
@@ -1034,26 +1029,23 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                   [
                     {
                       id: 'all' as const,
-                      label: t('bank_import.filter_all').replace(
-                        '{count}',
-                        String(summary.totalParsed)
-                      ),
+                      label: interpolate(t('bank_import.filter_all'), {
+                        count: summary.totalParsed,
+                      }),
                     },
                     {
                       id: 'new' as const,
-                      label: t('bank_import.filter_new').replace(
-                        '{count}',
-                        String(summary.newCount)
-                      ),
+                      label: interpolate(t('bank_import.filter_new'), {
+                        count: summary.newCount,
+                      }),
                     },
                     ...(summary.duplicateCount > 0
                       ? [
                           {
                             id: 'duplicates' as const,
-                            label: t('bank_import.filter_duplicates').replace(
-                              '{count}',
-                              String(summary.duplicateCount)
-                            ),
+                            label: interpolate(t('bank_import.filter_duplicates'), {
+                              count: summary.duplicateCount,
+                            }),
                           },
                         ]
                       : []),
