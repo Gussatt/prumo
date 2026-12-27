@@ -42,6 +42,7 @@ import { SpendingInsightsSection } from '../../src/components/Performance/Spendi
 import { computeSixMonthComparison } from '../../src/utils/spendingCharts';
 import { SixMonthComparisonChart } from '../../src/components/Charts/SixMonthComparisonChart';
 import { SavingsGoalsSection } from '../../src/components/Performance/SavingsGoalsSection';
+import { FinancialHealthCard } from '../../src/components/Performance/FinancialHealthCard';
 
 const DESKTOP_BREAKPOINT = 900;
 
@@ -297,7 +298,8 @@ export default function PerformanceScreen() {
 
   const today = new Date();
   const todayKey = toDateKey(today);
-  const elapsedDays = isSameMonth(currentDate, today) ? Math.max(1, today.getDate()) : daysInMonth;
+  const isCurrentMonth = isSameMonth(currentDate, today);
+  const elapsedDays = isCurrentMonth ? Math.max(1, today.getDate()) : daysInMonth;
   const avgDaily = computeDailyAverage(dailyForAvg, currentDate, today);
 
   const insights = useMemo(
@@ -480,6 +482,16 @@ export default function PerformanceScreen() {
           variant="scroll"
         >
           <View style={[styles.centerCol, isDesktop && { maxWidth: 640 }]}>
+            <FinancialHealthCard
+              income={income}
+              costOfLiving={costOfLiving}
+              savedIncome={savedIncome}
+              savedTotal={savedTotal}
+              todayKey={todayKey}
+              isCurrentMonth={isCurrentMonth}
+              monthLabel={monthHeaderLabel}
+            />
+
             <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>
               {t('perf.calculations_title')}
             </Text>
