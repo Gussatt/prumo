@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -84,20 +84,35 @@ interface SettingItemProps {
   onClick?: () => void;
   color?: string;
   isLast?: boolean;
+  disabled?: boolean;
+  accessibilityLabel?: string;
 }
 
-const SettingItem = ({ icon: Icon, label, value, onClick, color, isLast }: SettingItemProps) => {
+const SettingItem = ({
+  icon: Icon,
+  label,
+  value,
+  onClick,
+  color,
+  isLast,
+  disabled,
+  accessibilityLabel,
+}: SettingItemProps) => {
   const { colors } = useAppTheme();
   return (
     <Pressable
       onPress={onClick}
+      disabled={disabled}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? (value ? `${label}. ${value}` : label)}
+      accessibilityState={{ disabled: Boolean(disabled) }}
       style={({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
         styles.settingRow,
         {
           borderBottomColor: colors.border,
           borderBottomWidth: isLast ? 0 : 1,
-          opacity: pressed ? 0.7 : 1,
-          backgroundColor: hovered ? colors.bg : 'transparent',
+          opacity: disabled ? 0.55 : pressed ? 0.7 : 1,
+          backgroundColor: hovered && !disabled ? colors.bg : 'transparent',
         },
       ]}
     >
@@ -157,6 +172,8 @@ export default function MenuScreen() {
   const [importMode, setImportMode] = useState<BackupRestoreMode>('merge');
   const [importError, setImportError] = useState<string | null>(null);
   const [isRestoring, setIsRestoring] = useState(false);
+  const [isExportingDigest, setIsExportingDigest] = useState(false);
+  const digestExportInFlightRef = useRef(false);
 
   const openImportModal = () => {
     setImportJsonInput('');
@@ -240,8 +257,15 @@ export default function MenuScreen() {
     setIsProfileOpen(false);
   };
 
-  const downloadTextFileOnWeb = (filename: string, content: string, mimeType: string) => {
-    if (typeof document === 'undefined' || typeof URL === 'undefined') return;
+  const downloadTextFileOnWeb = (filename: string, content: string, mimeType: string): boolean => {
+    if (
+      typeof document === 'undefined' ||
+      typeof URL === 'undefined' ||
+      typeof URL.createObjectURL !== 'function' ||
+      typeof Blob === 'undefined'
+    ) {
+      return false;
+    }
     const blob = new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -251,6 +275,7 @@ export default function MenuScreen() {
     link.click();
     document.body.removeChild(link);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return true;
   };
 
   const handleExportJson = async () => {
@@ -326,7 +351,15 @@ export default function MenuScreen() {
     }
   };
 
+  const isShareCancelledError = (err: unknown): boolean => {
+    const message = err instanceof Error ? err.message : String(err ?? '');
+    return /cancel|dismiss|did not share/i.test(message);
+  };
+
   const performExportMonthlyDigest = async () => {
+    if (digestExportInFlightRef.current) return;
+    digestExportInFlightRef.current = true;
+    setIsExportingDigest(true);
     try {
       const [transactions, tags, creditCards] = await Promise.all([
         db.query<Transaction>('SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY date ASC'),
@@ -360,11 +393,12 @@ export default function MenuScreen() {
 
         if (copied) {
           showToast({ message: t('digest.copied_toast') });
-        } else {
-          downloadTextFileOnWeb(filename, markdown, 'text/markdown;charset=utf-8');
+        } else if (downloadTextFileOnWeb(filename, markdown, 'text/markdown;charset=utf-8')) {
           showToast({
             message: t('digest.downloaded_toast').replace('{filename}', filename),
           });
+        } else {
+          throw new Error('Clipboard and file download are unavailable in this browser.');
         }
         return;
       }
@@ -377,16 +411,23 @@ export default function MenuScreen() {
         if (result.action === Share.sharedAction) {
           showToast({ message: t('digest.copied_toast') });
         }
-      } catch {
-        // Ignore user-cancelled share sheets cleanly
+      } catch (err) {
+        if (!isShareCancelledError(err)) {
+          console.error('Monthly digest share failed:', err);
+          appAlert(t('common.error'), String(err));
+        }
       }
     } catch (err) {
       console.error('Monthly digest export failed:', err);
       appAlert(t('common.error'), String(err));
+    } finally {
+      digestExportInFlightRef.current = false;
+      setIsExportingDigest(false);
     }
   };
 
   const handleExportMonthlyDigest = () => {
+    if (digestExportInFlightRef.current) return;
     if (hideBalances) {
       appAlert(t('digest.privacy_confirm_title'), t('digest.privacy_confirm_body'), [
         { text: t('common.cancel'), style: 'cancel' },
@@ -689,6 +730,8 @@ export default function MenuScreen() {
               label={t('digest.menu_label')}
               value={t('digest.menu_sub')}
               onClick={handleExportMonthlyDigest}
+              disabled={isExportingDigest}
+              accessibilityLabel={`${t('digest.menu_label')}. ${t('digest.menu_sub')}`}
             />
             <SettingItem
               icon={AlertTriangle}

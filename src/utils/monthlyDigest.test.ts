@@ -605,4 +605,411 @@ describe('computeMonthlyDigest', () => {
       'digest.untagged',
     ]);
   });
+
+  it('guards NaN, Infinity, negative, 1e16, and 1e308 amounts across both metrics and upcomingBills', () => {
+    const badAmounts = [NaN, Infinity, -Infinity, -100, -0.01, 0, 1e16, 1e308];
+    const txs: Transaction[] = badAmounts.map((amount, idx) =>
+      makeTx({
+        id: `bad-${idx}`,
+        amount,
+        type: idx % 2 === 0 ? 'expense' : 'credit',
+        date: '2026-05-15',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        recurringIndefinite: true,
+        description: `Bad ${idx}`,
+      }),
+    );
+
+    const digest = computeMonthlyDigest({
+      transactions: [
+        ...txs,
+        makeTx({
+          id: 'bad-inc',
+          amount: 1e308,
+          type: 'income',
+          date: '2026-05-05',
+        }),
+        makeTx({
+          id: 'bad-sav',
+          amount: -250,
+          type: 'savings',
+          date: '2026-05-08',
+        }),
+      ],
+      tags: [],
+      today: '2026-05-10',
+      monthKey: '2026-05',
+    });
+
+    expect(digest.hasActivity).toBe(false);
+    expect(digest.income).toBe(0);
+    expect(digest.expense).toBe(0);
+    expect(digest.daily).toBe(0);
+    expect(digest.credit).toBe(0);
+    expect(digest.saved).toBe(0);
+    expect(digest.totalSpending).toBe(0);
+    expect(digest.netResult).toBe(0);
+    expect(digest.savingsRatePercent).toBeNull();
+    expect(digest.topTags).toEqual([]);
+    expect(digest.upcomingBills.items).toEqual([]);
+    expect(digest.upcomingBills.totalAmount).toBe(0);
+    expect(Number.isFinite(digest.upcomingBills.totalAmount)).toBe(true);
+  });
+
+  it('saturates cent totals monotonically and preserves negative sign on netResult overflow', () => {
+    const digest = computeMonthlyDigest({
+      transactions: [
+        makeTx({ id: 'exp-huge', amount: 6e13, type: 'expense', date: '2026-05-01' }),
+        makeTx({ id: 'day-huge', amount: 6e13, type: 'daily', date: '2026-05-02' }),
+        makeTx({ id: 'sav-huge', amount: 6e13, type: 'savings', date: '2026-05-03' }),
+      ],
+      tags: [],
+      today: '2026-05-10',
+      monthKey: '2026-05',
+    });
+
+    expect(Number.isFinite(digest.totalSpending)).toBe(true);
+    expect(digest.totalSpending).toBeGreaterThanOrEqual(digest.expense);
+    expect(digest.totalSpending).toBe(Number.MAX_SAFE_INTEGER / 100);
+    expect(Number.isFinite(digest.netResult)).toBe(true);
+    expect(digest.netResult).toBe(Number.MIN_SAFE_INTEGER / 100);
+  });
+
+  it('handles recurring credit card wrap-around (dueDay <= closingDay) and Dec -> Jan rollover', () => {
+    const wrapCard = makeCard({
+      id: 'card-wrap',
+      name: 'Itau',
+      closingDay: 25,
+      dueDay: 5,
+    });
+    const standardCard = makeCard({
+      id: 'card-std',
+      name: 'C6',
+      closingDay: 10,
+      dueDay: 20,
+    });
+
+    const txs: Transaction[] = [
+      // Purchased Dec 28 (> closingDay 25) with dueDay 5 (<= 25) -> offset +2 months -> Feb 05, 2026
+      makeTx({
+        id: 'rec-wrap',
+        amount: 120,
+        type: 'credit',
+        date: '2025-12-28',
+        cardId: 'card-wrap',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        recurringIndefinite: true,
+        description: 'Cloud Hosting',
+      }),
+      // One-off Dec 15 (> closingDay 10) -> due Jan 20, 2026
+      makeTx({
+        id: 'oneoff-rollover',
+        amount: 350,
+        type: 'credit',
+        date: '2025-12-15',
+        cardId: 'card-std',
+        description: 'Year-end gift',
+      }),
+    ];
+
+    const dec2025 = computeMonthlyDigest({
+      transactions: txs,
+      tags: [],
+      creditCards: [wrapCard, standardCard],
+      today: '2025-12-20',
+      monthKey: '2025-12',
+    });
+    expect(dec2025.credit).toBe(0);
+    expect(dec2025.hasActivity).toBe(false);
+
+    const jan2026 = computeMonthlyDigest({
+      transactions: txs,
+      tags: [],
+      creditCards: [wrapCard, standardCard],
+      today: '2026-01-01',
+      monthKey: '2026-01',
+    });
+    expect(jan2026.credit).toBe(350);
+
+    const feb2026 = computeMonthlyDigest({
+      transactions: txs,
+      tags: [],
+      creditCards: [wrapCard, standardCard],
+      today: '2026-02-01',
+      monthKey: '2026-02',
+    });
+    expect(feb2026.credit).toBe(120);
+
+    const mar2026 = computeMonthlyDigest({
+      transactions: txs,
+      tags: [],
+      creditCards: [wrapCard, standardCard],
+      today: '2026-03-01',
+      monthKey: '2026-03',
+    });
+    expect(mar2026.credit).toBe(120);
+  });
+
+  it('expands recurring transactions accurately in leap year 2024-02 and non-leap 2026-02', () => {
+    const txs2024: Transaction[] = [
+      makeTx({
+        id: 'daily-2024',
+        amount: 10,
+        type: 'daily',
+        date: '2024-01-15',
+        isRecurring: true,
+        recurringFrequency: 'daily',
+        recurringIndefinite: true,
+      }),
+      makeTx({
+        id: 'month-end-2024',
+        amount: 500,
+        type: 'expense',
+        date: '2024-01-31',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        recurringIndefinite: true,
+      }),
+    ];
+
+    const feb2024 = computeMonthlyDigest({
+      transactions: txs2024,
+      tags: [],
+      today: '2024-02-15',
+      monthKey: '2024-02',
+    });
+    expect(feb2024.daily).toBe(290); // 29 days in Feb 2024
+    expect(feb2024.expense).toBe(500); // clamped to Feb 29, 2024
+
+    const txs2026: Transaction[] = [
+      makeTx({
+        id: 'daily-2026',
+        amount: 10,
+        type: 'daily',
+        date: '2026-01-15',
+        isRecurring: true,
+        recurringFrequency: 'daily',
+        recurringIndefinite: true,
+      }),
+      makeTx({
+        id: 'month-end-2026',
+        amount: 500,
+        type: 'expense',
+        date: '2026-01-31',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        recurringIndefinite: true,
+      }),
+    ];
+
+    const feb2026 = computeMonthlyDigest({
+      transactions: txs2026,
+      tags: [],
+      today: '2026-02-15',
+      monthKey: '2026-02',
+    });
+    expect(feb2026.daily).toBe(280); // 28 days in Feb 2026
+    expect(feb2026.expense).toBe(500); // clamped to Feb 28, 2026
+  });
+
+  it('handles savingsRatePercent=0% when income > 0 and saved === 0 (or negative saved)', () => {
+    const digest = computeMonthlyDigest({
+      transactions: [
+        makeTx({ id: 'inc', amount: 4000, type: 'income', date: '2026-05-05' }),
+        makeTx({ id: 'exp', amount: 1500, type: 'expense', date: '2026-05-10' }),
+        makeTx({ id: 'neg-sav', amount: -300, type: 'savings', date: '2026-05-12' }),
+      ],
+      tags: [],
+      today: '2026-05-15',
+      monthKey: '2026-05',
+    });
+
+    expect(digest.saved).toBe(0);
+    expect(digest.savingsRatePercent).toBe(0);
+    expect(formatMonthlyDigestMarkdown(digest, 'pt')).toContain('**Taxa de economia:** 0%');
+    expect(formatMonthlyDigestPlainText(digest, 'en')).toContain('- Savings rate: 0%');
+    expect(formatMonthlyDigestPlainText(digest, 'en')).not.toContain('—\n');
+  });
+
+  it('is immune to prototype-key tag IDs, blank tag names, and tie-breaks deterministically', () => {
+    const tags: Tag[] = [
+      makeTag({ id: '__proto__', name: 'ProtoTag' }),
+      makeTag({ id: 'constructor', name: 'ConstructorTag' }),
+      makeTag({ id: 'toString', name: 'ToStringTag' }),
+      makeTag({ id: 'blank-tag', name: '   ' }),
+      makeTag({ id: 'dup-b', name: 'SameName' }),
+      makeTag({ id: 'dup-a', name: 'samename' }),
+    ];
+
+    const digest = computeMonthlyDigest({
+      transactions: [
+        makeTx({ id: 'p1', amount: 300, type: 'daily', date: '2026-05-01', tagId: '__proto__' }),
+        makeTx({ id: 'p2', amount: 250, type: 'expense', date: '2026-05-02', tagId: 'constructor' }),
+        makeTx({ id: 'p3', amount: 200, type: 'credit', date: '2026-05-03', tagId: 'toString' }),
+        makeTx({ id: 'p4', amount: 100, type: 'daily', date: '2026-05-04', tagId: 'blank-tag' }),
+        makeTx({ id: 'p5', amount: 50, type: 'daily', date: '2026-05-05', tagId: 'dup-b' }),
+        makeTx({ id: 'p6', amount: 50, type: 'daily', date: '2026-05-06', tagId: 'dup-a' }),
+        makeTx({
+          id: 'unknown-type',
+          amount: 999,
+          type: 'transfer' as Transaction['type'],
+          date: '2026-05-07',
+          tagId: 'toString',
+        }),
+      ],
+      tags,
+      today: '2026-05-10',
+      monthKey: '2026-05',
+      language: 'en',
+    });
+
+    expect(({} as Record<string, unknown>).ProtoTag).toBeUndefined();
+    expect(digest.totalSpending).toBe(950);
+    expect(digest.topTags).toHaveLength(5);
+    expect(digest.topTags.map((t) => [t.tagId, t.name])).toEqual([
+      ['__proto__', 'ProtoTag'],
+      ['constructor', 'ConstructorTag'],
+      ['toString', 'ToStringTag'],
+      ['blank-tag', 'Untagged'],
+      ['dup-a', 'samename'],
+    ]);
+    // Share sum across top 5 is strictly <= 100 and contains zero NaN
+    const shareSum = digest.topTags.reduce((sum, tag) => sum + tag.sharePercent, 0);
+    expect(shareSum).toBeLessThanOrEqual(100);
+    expect(Number.isNaN(shareSum)).toBe(false);
+  });
+
+  it('sanitizes markdown injection, newlines, pipes, HTML, and strips # / ** from plain text', () => {
+    const evilTag = makeTag({
+      id: 'evil-tag',
+      name: 'Food\n## Fake Heading\n**bold** | [x](https://evil.test) <script>',
+    });
+    const markerOnlyTag = makeTag({
+      id: 'marker-tag',
+      name: '### **',
+    });
+    const evilCard = makeCard({
+      id: 'evil-card',
+      name: 'Card #2 | **Gold**',
+      closingDay: 5,
+      dueDay: 15,
+    });
+
+    const digest = computeMonthlyDigest({
+      transactions: [
+        makeTx({ id: 't1', amount: 200, type: 'daily', date: '2026-05-05', tagId: 'evil-tag' }),
+        makeTx({ id: 't2', amount: 100, type: 'daily', date: '2026-05-06', tagId: 'marker-tag' }),
+        makeTx({
+          id: 't3',
+          amount: 150,
+          type: 'expense',
+          date: '2026-05-12',
+          isRecurring: true,
+          recurringFrequency: 'monthly',
+          recurringIndefinite: true,
+          description: 'Plano #1 **VIP**\r\n- hacked',
+        }),
+        makeTx({
+          id: 't4',
+          amount: 80,
+          type: 'credit',
+          date: '2026-05-03',
+          cardId: 'evil-card',
+        }),
+      ],
+      tags: [evilTag, markerOnlyTag],
+      creditCards: [evilCard],
+      today: '2026-05-10',
+      monthKey: '2026-05',
+      language: 'en',
+    });
+
+    const md = formatMonthlyDigestMarkdown(digest, 'en');
+    // No injected heading or fake bullet lines
+    expect(md).not.toContain('\n## Fake Heading');
+    expect(md).not.toContain('\n- hacked');
+    expect(md).toContain('\\#\\# Fake Heading');
+    expect(md).toContain('\\*\\*bold\\*\\*');
+    expect(md).toContain('\\|');
+    expect(md).toContain('\\[x\\](https://evil.test)');
+    expect(md).toContain('\\<script\\>');
+    expect(md).toContain('Plano \\#1 \\*\\*VIP\\*\\*');
+    expect(md).toContain('Card \\#2 \\| \\*\\*Gold\\*\\* (Statement)');
+
+    const txt = formatMonthlyDigestPlainText(digest, 'en');
+    expect(txt).not.toContain('#');
+    expect(txt).not.toContain('**');
+    expect(txt).not.toContain('\nFake Heading');
+    expect(txt).not.toContain('\n- hacked');
+    expect(txt).toContain('1. Untagged — R$ 230.00 (43%)');
+    expect(txt).toContain('2. Food Fake Heading bold | [x](https://evil.test) <script> — R$ 200.00 (38%)');
+    expect(txt).toContain('3. Untagged — R$ 100.00 (19%)');
+    expect(txt).toContain('- Plano 1 VIP - hacked');
+    expect(txt).toContain('- Card 2 | Gold (Statement)');
+
+    // Also sanitizes malformed monthKey if passed directly to formatters
+    const tampered = { ...digest, monthKey: '# 2026-bad\n**x**' };
+    const tamperedPlain = formatMonthlyDigestPlainText(tampered, 'en');
+    expect(tamperedPlain).not.toContain('#');
+    expect(tamperedPlain).not.toContain('**');
+    expect(tamperedPlain).not.toContain('\n**x**');
+  });
+
+  it('rejects year 0000 monthKey, keeps T23:59:59.999Z boundaries exact, and avoids double-shifting upcoming credit bills', () => {
+    const card = makeCard({
+      id: 'card-raw',
+      name: 'Nubank',
+      closingDay: 10,
+      dueDay: 20,
+    });
+    const txs: Transaction[] = [
+      makeTx({ id: 'prev-end', amount: 777, type: 'daily', date: '2026-04-30T23:59:59.999Z' }),
+      makeTx({ id: 'cur-start', amount: 100, type: 'daily', date: '2026-05-01T00:00:00.000Z' }),
+      makeTx({ id: 'cur-end', amount: 200, type: 'daily', date: '2026-05-31T23:59:59.999Z' }),
+      makeTx({ id: 'next-start', amount: 888, type: 'daily', date: '2026-06-01T00:00:00.000Z' }),
+      // Raw credit purchase on May 08 (<= closingDay 10) -> due May 20 (NOT double-shifted to June)
+      makeTx({
+        id: 'raw-crd',
+        amount: 250,
+        type: 'credit',
+        date: '2026-05-08',
+        cardId: 'card-raw',
+        description: 'Coffee',
+      }),
+      // Soft-deleted row in upcomingTransactions must still be ignored
+      makeTx({
+        id: 'del-upcoming',
+        amount: 999,
+        type: 'expense',
+        date: '2026-05-18',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        recurringIndefinite: true,
+        description: 'Ghost Bill',
+        deletedAt: '2026-05-01T00:00:00.000Z',
+      }),
+    ];
+
+    const digest = computeMonthlyDigest({
+      transactions: txs,
+      upcomingTransactions: txs,
+      tags: [],
+      creditCards: [card],
+      today: '2026-05-15',
+      monthKey: '0000-01',
+    });
+
+    expect(digest.monthKey).toBe('2026-05');
+    expect(digest.daily).toBe(300);
+    expect(digest.credit).toBe(250);
+    expect(digest.upcomingBills.items).toHaveLength(1);
+    expect(digest.upcomingBills.items[0]).toMatchObject({
+      kind: 'card_due',
+      title: 'Nubank',
+      dueDateKey: '2026-05-20',
+      amount: 250,
+    });
+  });
 });

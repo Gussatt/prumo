@@ -46,7 +46,7 @@ export interface MonthlyDigest {
   hasActivity: boolean;
 }
 
-const MONTH_KEY_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
+const MONTH_KEY_REGEX = /^[1-9]\d{3}-(0[1-9]|1[0-2])$/;
 const MAX_TOP_TAGS = 5;
 const UPCOMING_WINDOW_DAYS = 14;
 
@@ -63,7 +63,8 @@ function toPositiveCents(value: number): number {
 function addSafeCents(acc: number, delta: number): number {
   if (!Number.isSafeInteger(delta)) return acc;
   const next = acc + delta;
-  return Number.isSafeInteger(next) ? next : acc;
+  if (Number.isSafeInteger(next)) return next;
+  return delta >= 0 ? Number.MAX_SAFE_INTEGER : Number.MIN_SAFE_INTEGER;
 }
 
 function centsToAmount(cents: number): number {
@@ -108,9 +109,13 @@ export function computeMonthlyDigest(input: MonthlyDigestInput): MonthlyDigest {
   const safeTransactions = Array.isArray(input.transactions)
     ? input.transactions.filter((tx) => tx != null && tx.deletedAt == null)
     : [];
-  const rawUpcomingTransactions = Array.isArray(input.upcomingTransactions)
-    ? input.upcomingTransactions.filter((tx) => tx != null && tx.deletedAt == null)
+  const rawUpcomingSource = Array.isArray(input.upcomingTransactions)
+    ? input.upcomingTransactions
     : safeTransactions;
+  // Filter invalid/unsafe amounts before delegating to aggregateUpcomingBills (which lacks safe-int guards)
+  const rawUpcomingTransactions = rawUpcomingSource.filter(
+    (tx) => tx != null && tx.deletedAt == null && toPositiveCents(tx.amount) > 0,
+  );
   const safeTags = Array.isArray(input.tags)
     ? input.tags.filter((tag) => tag != null && tag.deletedAt == null)
     : [];
@@ -175,7 +180,11 @@ export function computeMonthlyDigest(input: MonthlyDigestInput): MonthlyDigest {
     creditCents,
   );
   const rawNetCents = incomeCents - totalSpendingCents - savedCents;
-  const netResultCents = Number.isSafeInteger(rawNetCents) ? rawNetCents : 0;
+  const netResultCents = Number.isSafeInteger(rawNetCents)
+    ? rawNetCents
+    : rawNetCents < 0
+      ? Number.MIN_SAFE_INTEGER
+      : Number.MAX_SAFE_INTEGER;
 
   const savingsRatePercent =
     incomeCents > 0 && Number.isFinite(savedCents / incomeCents)
@@ -186,16 +195,19 @@ export function computeMonthlyDigest(input: MonthlyDigestInput): MonthlyDigest {
     .filter(([, cents]) => cents > 0)
     .map(([tagId, cents]) => {
       const tag = tagId !== null ? tagMap.get(tagId) ?? null : null;
+      const cleanName = tag && typeof tag.name === 'string' ? tag.name.trim() : '';
       return {
         tagId,
-        name: tag ? tag.name : untaggedLabel,
+        name: cleanName || untaggedLabel,
         color: tag ? tag.color : null,
         cents,
       };
     })
     .sort((a, b) => {
       if (b.cents !== a.cents) return b.cents - a.cents;
-      return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+      const nameCmp = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+      if (nameCmp !== 0) return nameCmp;
+      return (a.tagId ?? '').localeCompare(b.tagId ?? '');
     })
     .slice(0, MAX_TOP_TAGS)
     .map((entry) => ({
@@ -234,9 +246,29 @@ export function computeMonthlyDigest(input: MonthlyDigestInput): MonthlyDigest {
   };
 }
 
-function formatMonthTitle(monthKey: string, language: Language): string {
+function collapseSingleLine(raw: string): string {
+  // Replace control characters (including \r, \n, \t) with spaces so user strings cannot inject new lines/blocks
+  return raw.replace(/\p{Cc}+/gu, ' ').replace(/\s{2,}/g, ' ').trim();
+}
+
+function sanitizeDigestText(raw: string, markdown: boolean): string {
+  const singleLine = collapseSingleLine(typeof raw === 'string' ? raw : '');
+  if (!singleLine) return '';
+  if (markdown) {
+    return singleLine.replace(/([\\*_`[\]<>|#])/g, '\\$1');
+  }
+  return singleLine
+    .replace(/#+/g, '')
+    .replace(/\*{2,}/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function formatMonthTitle(monthKey: string, language: Language, markdown: boolean): string {
   const parsed = parseDateKey(`${monthKey}-01`);
-  if (Number.isNaN(parsed.getTime())) return monthKey;
+  if (Number.isNaN(parsed.getTime())) {
+    return sanitizeDigestText(monthKey, markdown);
+  }
   const monthName = formatMonthLong(parsed, language);
   const year = monthKey.slice(0, 4);
   return `${monthName} ${year}`;
@@ -249,8 +281,8 @@ function resolveTagDisplayName(tag: MonthlyDigestTopTag, language: Language): st
   return tag.name;
 }
 
-function formatShortDueDate(dateKey: string, language: Language): string {
-  if (dateKey.length !== 10) return dateKey;
+function formatShortDueDate(dateKey: string, language: Language, markdown: boolean): string {
+  if (dateKey.length !== 10) return sanitizeDigestText(dateKey, markdown);
   const mm = dateKey.slice(5, 7);
   const dd = dateKey.slice(8, 10);
   return language === 'en' ? `${mm}/${dd}` : `${dd}/${mm}`;
@@ -262,17 +294,21 @@ function formatUpcomingWhen(daysUntil: number, language: Language): string {
   return language === 'en' ? `In ${daysUntil}d` : `Em ${daysUntil}d`;
 }
 
-function formatUpcomingItemTitle(item: UpcomingBillItem, language: Language): string {
+function formatUpcomingItemTitle(
+  item: UpcomingBillItem,
+  language: Language,
+  markdown: boolean,
+): string {
   const isEn = language === 'en';
-  const baseTitle =
-    item.title.trim() ||
-    (item.kind === 'card_due'
+  const fallbackTitle =
+    item.kind === 'card_due'
       ? isEn
         ? 'Card'
         : 'Cartão'
       : isEn
         ? 'Bill'
-        : 'Conta');
+        : 'Conta';
+  const baseTitle = sanitizeDigestText(item.title, markdown) || fallbackTitle;
 
   if (item.kind === 'card_due') {
     return isEn ? `${baseTitle} (Statement)` : `${baseTitle} (Fatura)`;
@@ -301,7 +337,7 @@ function formatMonthlyDigestText(
 ): string {
   const isEn = language === 'en';
   const fmt = (value: number) => formatCurrency(value, language);
-  const titleText = formatMonthTitle(digest.monthKey, language);
+  const titleText = formatMonthTitle(digest.monthKey, language, markdown);
   const lines: string[] = [];
 
   const heading = (level: 1 | 2, text: string) => {
@@ -349,7 +385,10 @@ function formatMonthlyDigestText(
       lines.push('');
       lines.push(heading(2, isEn ? 'Top Categories' : 'Maiores Categorias'));
       digest.topTags.forEach((tag, index) => {
-        const displayName = resolveTagDisplayName(tag, language);
+        const rawDisplayName = resolveTagDisplayName(tag, language);
+        const displayName =
+          sanitizeDigestText(rawDisplayName, markdown) ||
+          sanitizeDigestText(resolveDefaultUntaggedLabel(language), markdown);
         const formattedName = markdown ? `**${displayName}**` : displayName;
         lines.push(
           `${index + 1}. ${formattedName} — ${fmt(tag.amount)} (${tag.sharePercent}%)`,
@@ -376,9 +415,9 @@ function formatMonthlyDigestText(
     );
 
     for (const item of digest.upcomingBills.items) {
-      const itemTitle = formatUpcomingItemTitle(item, language);
+      const itemTitle = formatUpcomingItemTitle(item, language, markdown);
       const whenLabel = formatUpcomingWhen(item.daysUntil, language);
-      const dateLabel = formatShortDueDate(item.dueDateKey, language);
+      const dateLabel = formatShortDueDate(item.dueDateKey, language, markdown);
       const formattedTitle = markdown ? `**${itemTitle}**` : itemTitle;
       lines.push(`- ${formattedTitle} (${whenLabel} · ${dateLabel}) — ${fmt(item.amount)}`);
     }
