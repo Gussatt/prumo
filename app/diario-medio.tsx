@@ -16,11 +16,13 @@ import type { Transaction } from '../src/db/db';
 import { startOfMonth, endOfMonth, getDaysInMonth } from 'date-fns';
 import { useAppTheme } from '../src/styles/theme';
 import { useLanguage } from '../src/context/LanguageContext';
+import { usePrivacy } from '../src/context/PrivacyContext';
 import { useFilteredTransactions } from '../src/hooks/useFilteredTransactions';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { formatCurrency, formatMonthLong } from '../src/utils/format';
+import { formatMonthLong } from '../src/utils/format';
 import { expandRecurringTransactions } from '../src/utils/recurrence';
 import { computeDailyAverage } from '../src/utils/ledgerEngine';
+import { WeekdaySpendingChart } from '../src/components/Charts/WeekdaySpendingChart';
 
 export default function DiarioMedioScreen() {
   const router = useRouter();
@@ -28,6 +30,7 @@ export default function DiarioMedioScreen() {
   const isDesktop = width >= 900;
   const { colors } = useAppTheme();
   const { language, t } = useLanguage();
+  const { formatMoney } = usePrivacy();
   const insets = useSafeAreaInsets();
   const [currentYear, setCurrentYear] = useState(() => new Date().getFullYear());
   const [showExplanation, setShowExplanation] = useState(true);
@@ -130,9 +133,14 @@ export default function DiarioMedioScreen() {
             {t('diario_medio.annual_avg')} ({currentYear})
           </Text>
           <Text style={[styles.summaryValue, { color: colors.textPrimary }]}>
-            {formatCurrency(annualAvg, language)}
+            {formatMoney(annualAvg, language)}
           </Text>
         </View>
+
+        <WeekdaySpendingChart
+          transactions={filteredTransactions}
+          year={currentYear}
+        />
 
         <View
           style={[
@@ -171,10 +179,10 @@ export default function DiarioMedioScreen() {
               <Text style={[styles.listMonth, { color: colors.textPrimary }]}>{data.name}</Text>
               <View style={styles.listRight}>
                 <Text style={[styles.listAvg, { color: colors.textPrimary }]}>
-                  {formatCurrency(data.avg, language)}
+                  {formatMoney(data.avg, language)}
                 </Text>
                 <Text style={[styles.listDetail, { color: colors.textSecondary }]}>
-                  {formatCurrency(data.total, language)} / {data.days}
+                  {formatMoney(data.total, language)} / {data.days}
                 </Text>
               </View>
             </View>
