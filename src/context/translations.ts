@@ -754,6 +754,7 @@ export const translations = {
     'payoff.a11y_toggle_expand': 'Expandir parcelas futuras, {plans}, total restante {amount}',
     'payoff.a11y_toggle_collapse': 'Recolher parcelas futuras',
     'payoff.a11y_month_bar': '{month}: {amount}, {count}',
+    'payoff.a11y_month_bar_freed': '{month}: {amount}, {count}, +{freed}/mês livre',
   },
   en: {
     // Tabs
@@ -1506,6 +1507,7 @@ export const translations = {
     'payoff.a11y_toggle_expand': 'Expand installment payoff timeline, {plans}, total remaining {amount}',
     'payoff.a11y_toggle_collapse': 'Collapse installment payoff timeline',
     'payoff.a11y_month_bar': '{month}: {amount}, {count}',
+    'payoff.a11y_month_bar_freed': '{month}: {amount}, {count}, +{freed}/mo freed',
   },
 } as const;
 

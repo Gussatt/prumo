@@ -5,6 +5,7 @@ import {
   Pressable,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
   type PressableStateCallbackType,
 } from 'react-native';
@@ -13,6 +14,7 @@ import type { CreditCard, Transaction } from '../../db/db';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
 import { usePrivacy } from '../../context/PrivacyContext';
+import { parseDateKey } from '../../utils/dateKey';
 import { formatMonthShort } from '../../utils/format';
 import {
   buildInstallmentPayoffTimeline,
@@ -51,6 +53,8 @@ export const InstallmentPayoffSection: React.FC<InstallmentPayoffSectionProps> =
   const { colors } = useAppTheme();
   const { language, t } = useLanguage();
   const { formatMoney } = usePrivacy();
+  const { width } = useWindowDimensions();
+  const isNarrow = width < 360;
 
   const [expanded, setExpanded] = useState(false);
   const [selectedMonthKey, setSelectedMonthKey] = useState<string | null>(null);
@@ -115,17 +119,9 @@ export const InstallmentPayoffSection: React.FC<InstallmentPayoffSectionProps> =
   const renderPlanRow = (plan: InstallmentPayoffPlan, index: number) => {
     const planTitle = plan.title || t('payoff.untitled_plan');
     const cardLabel = plan.cardName ?? t('payoff.no_card');
-    const dotColor = plan.cardColor || colors.brand;
+    const dotColor = plan.cardColor || colors.brandText;
     const endsShort = formatMonthShort(
-      new Date(
-        Number(plan.lastDueMonthKey.slice(0, 4)),
-        Number(plan.lastDueMonthKey.slice(5, 7)) - 1,
-        1,
-        12,
-        0,
-        0,
-        0,
-      ),
+      parseDateKey(`${plan.lastDueMonthKey}-01`),
       language,
     );
     const freedShort = formatMonthShort(plan.freedUpMonthDate, language);
@@ -156,7 +152,7 @@ export const InstallmentPayoffSection: React.FC<InstallmentPayoffSectionProps> =
             <View style={styles.planNameCol}>
               <Text
                 style={[styles.planTitle, { color: colors.textPrimary }]}
-                numberOfLines={1}
+                numberOfLines={2}
               >
                 {planTitle}
               </Text>
@@ -246,6 +242,7 @@ export const InstallmentPayoffSection: React.FC<InstallmentPayoffSectionProps> =
     <View
       style={[
         styles.card,
+        isNarrow && styles.cardNarrow,
         {
           backgroundColor: colors.cardBg,
         },
@@ -270,7 +267,7 @@ export const InstallmentPayoffSection: React.FC<InstallmentPayoffSectionProps> =
             <View style={styles.headerTitleCol}>
               <Text
                 style={[styles.headerTitle, { color: colors.textPrimary }]}
-                numberOfLines={1}
+                numberOfLines={2}
               >
                 {t('payoff.title')}
               </Text>
@@ -291,6 +288,8 @@ export const InstallmentPayoffSection: React.FC<InstallmentPayoffSectionProps> =
               <Text
                 style={[styles.headerTotalValue, { color: colors.textPrimary }]}
                 numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.85}
               >
                 {formattedTotalRemaining}
               </Text>
@@ -353,11 +352,19 @@ export const InstallmentPayoffSection: React.FC<InstallmentPayoffSectionProps> =
                 const isSelected = activeMonth?.monthKey === month.monthKey;
                 const shortLabel = formatMonthShort(month.monthDate, language).slice(0, 3);
                 const monthLabelFull = formatMonthShort(month.monthDate, language);
-                const barA11y = interpolate(t('payoff.a11y_month_bar'), {
-                  month: monthLabelFull,
-                  amount: formatMoney(month.totalAmount, language),
-                  count: formatMonthCount(month.installmentCount),
-                });
+                const barA11y =
+                  month.freedUpAmount > 0
+                    ? interpolate(t('payoff.a11y_month_bar_freed'), {
+                        month: monthLabelFull,
+                        amount: formatMoney(month.totalAmount, language),
+                        count: formatMonthCount(month.installmentCount),
+                        freed: formatMoney(month.freedUpAmount, language),
+                      })
+                    : interpolate(t('payoff.a11y_month_bar'), {
+                        month: monthLabelFull,
+                        amount: formatMoney(month.totalAmount, language),
+                        count: formatMonthCount(month.installmentCount),
+                      });
 
                 return (
                   <Pressable
@@ -381,7 +388,15 @@ export const InstallmentPayoffSection: React.FC<InstallmentPayoffSectionProps> =
                         />
                       )}
                     </View>
-                    <View style={[styles.barTrack, { backgroundColor: colors.surface }]}>
+                    <View
+                      style={[
+                        styles.barTrack,
+                        {
+                          backgroundColor: colors.surface,
+                          borderColor: isSelected ? colors.brandText : 'transparent',
+                        },
+                      ]}
+                    >
                       <View
                         style={[
                           styles.barFill,
@@ -391,10 +406,9 @@ export const InstallmentPayoffSection: React.FC<InstallmentPayoffSectionProps> =
                               month.totalAmount <= 0
                                 ? colors.cellBorder
                                 : isSelected
-                                  ? colors.brand
-                                  : colors.brandText,
-                            opacity:
-                              month.totalAmount <= 0 ? 0.6 : isSelected ? 1 : 0.45,
+                                  ? colors.brandText
+                                  : colors.textMuted,
+                            opacity: month.totalAmount <= 0 ? 0.6 : 1,
                           },
                         ]}
                       />
@@ -402,6 +416,7 @@ export const InstallmentPayoffSection: React.FC<InstallmentPayoffSectionProps> =
                     <Text
                       style={[
                         styles.barMonthTick,
+                        isNarrow && styles.barMonthTickNarrow,
                         {
                           color: isSelected
                             ? colors.textPrimary
@@ -410,6 +425,8 @@ export const InstallmentPayoffSection: React.FC<InstallmentPayoffSectionProps> =
                         },
                       ]}
                       numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.7}
                     >
                       {shortLabel}
                     </Text>
@@ -420,6 +437,7 @@ export const InstallmentPayoffSection: React.FC<InstallmentPayoffSectionProps> =
 
             {activeMonth && (
               <View
+                accessibilityLiveRegion="polite"
                 style={[
                   styles.selectedMonthReadout,
                   { backgroundColor: colors.surface },
@@ -518,6 +536,10 @@ const styles = StyleSheet.create({
     padding: 15,
     marginTop: 14,
   },
+  cardNarrow: {
+    paddingHorizontal: 12,
+    paddingVertical: 14,
+  },
   headerPressable: {
     gap: 10,
   },
@@ -549,6 +571,7 @@ const styles = StyleSheet.create({
   headerTitle: {
     fontSize: 15,
     fontWeight: '700',
+    lineHeight: 19,
   },
   headerSubtitle: {
     fontSize: 12,
@@ -560,9 +583,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     flexShrink: 0,
+    maxWidth: '55%',
   },
   headerTotalCol: {
     alignItems: 'flex-end',
+    flexShrink: 1,
   },
   headerTotalLabel: {
     fontSize: 10,
@@ -598,6 +623,7 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
+    flexShrink: 1,
   },
   expandedBody: {
     marginTop: 14,
@@ -620,12 +646,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-end',
     justifyContent: 'space-between',
-    gap: 4,
+    gap: 2,
   },
   barColumn: {
     flex: 1,
     minWidth: 0,
+    minHeight: 44,
     alignItems: 'center',
+    justifyContent: 'flex-end',
     gap: 4,
   },
   barDotSlot: {
@@ -642,6 +670,7 @@ const styles = StyleSheet.create({
     width: '100%',
     height: 58,
     borderRadius: 6,
+    borderWidth: 1,
     justifyContent: 'flex-end',
     overflow: 'hidden',
   },
@@ -652,6 +681,9 @@ const styles = StyleSheet.create({
   barMonthTick: {
     fontSize: 9,
     fontVariant: ['tabular-nums'],
+  },
+  barMonthTickNarrow: {
+    fontSize: 8,
   },
   selectedMonthReadout: {
     borderRadius: 10,
@@ -718,7 +750,7 @@ const styles = StyleSheet.create({
   },
   planTopRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'space-between',
     gap: 10,
   },

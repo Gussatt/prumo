@@ -113,6 +113,13 @@ function toPositiveCents(value: number | null | undefined): number {
   return cents;
 }
 
+function safeAddCents(a: number, b: number): number {
+  if (a <= 0) return Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, b));
+  if (b <= 0) return Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, a));
+  if (a > Number.MAX_SAFE_INTEGER - b) return Number.MAX_SAFE_INTEGER;
+  return a + b;
+}
+
 function centsToAmount(cents: number): number {
   return cents === 0 ? 0 : cents / 100;
 }
@@ -198,9 +205,17 @@ export function buildInstallmentPayoffTimeline(
     if (
       tx == null ||
       tx.deletedAt != null ||
-      tx.type !== 'credit' ||
-      !tx.installmentGroupId
+      tx.type !== 'credit'
     ) {
+      continue;
+    }
+
+    if (typeof tx.id === 'string' && (tx.id.startsWith('virtual-') || tx.id.includes('__occ_'))) {
+      continue;
+    }
+
+    const groupId = tx.installmentGroupId == null ? '' : String(tx.installmentGroupId).trim();
+    if (!groupId) {
       continue;
     }
 
@@ -220,9 +235,8 @@ export function buildInstallmentPayoffTimeline(
     const dueDateKey = toDateKey(shiftedDate);
     if (!dueDateKey) continue;
 
-    const groupId = String(tx.installmentGroupId);
     const cardName = card ? (card.name || '').trim() || null : null;
-    const cardColor = card ? (card.color ?? null) : null;
+    const cardColor = card ? (card.color || '').trim() || null : null;
 
     const entry: NormalizedInstallmentEntry = {
       groupId,
@@ -246,6 +260,7 @@ export function buildInstallmentPayoffTimeline(
   }
 
   const plans: InstallmentPayoffPlan[] = [];
+  const planRemainingCentsByGroup = new Map<string, number>();
   const milestoneMap = new Map<string, MutableMilestone>();
 
   let portfolioTotalRemainingCents = 0;
@@ -273,6 +288,18 @@ export function buildInstallmentPayoffTimeline(
     let resolvedCardId: string | null = null;
     let resolvedCardName: string | null = null;
     let resolvedCardColor: string | null = null;
+
+    // Prefer sorted remaining entries so title/card reflect the active portion of the plan.
+    for (const entry of remainingEntries) {
+      if (!resolvedTitle && entry.title) {
+        resolvedTitle = entry.title;
+      }
+      if (resolvedCardId == null && entry.cardId != null) {
+        resolvedCardId = entry.cardId;
+        resolvedCardName = entry.cardName;
+        resolvedCardColor = entry.cardColor;
+      }
+    }
 
     for (const entry of groupEntries) {
       if (entry.installmentTotal != null && entry.installmentTotal > maxDeclaredTotal) {
@@ -305,21 +332,27 @@ export function buildInstallmentPayoffTimeline(
     let planBeyondHorizonCount = 0;
 
     for (const entry of remainingEntries) {
-      planTotalRemainingCents += entry.cents;
+      planTotalRemainingCents = safeAddCents(planTotalRemainingCents, entry.cents);
       const bucket = monthBucketByKey.get(entry.dueMonthKey);
       if (bucket) {
-        planInHorizonCents += entry.cents;
-        bucket.totalCents += entry.cents;
+        planInHorizonCents = safeAddCents(planInHorizonCents, entry.cents);
+        bucket.totalCents = safeAddCents(bucket.totalCents, entry.cents);
         bucket.installmentCount += 1;
       } else if (entry.dueMonthKey > horizonEndMonthKey) {
-        planBeyondHorizonCents += entry.cents;
+        planBeyondHorizonCents = safeAddCents(planBeyondHorizonCents, entry.cents);
         planBeyondHorizonCount += 1;
       }
     }
 
-    portfolioTotalRemainingCents += planTotalRemainingCents;
-    portfolioInHorizonCents += planInHorizonCents;
-    portfolioBeyondHorizonCents += planBeyondHorizonCents;
+    portfolioTotalRemainingCents = safeAddCents(
+      portfolioTotalRemainingCents,
+      planTotalRemainingCents,
+    );
+    portfolioInHorizonCents = safeAddCents(portfolioInHorizonCents, planInHorizonCents);
+    portfolioBeyondHorizonCents = safeAddCents(
+      portfolioBeyondHorizonCents,
+      planBeyondHorizonCents,
+    );
     portfolioBeyondHorizonCount += planBeyondHorizonCount;
 
     const nextDueDateKey = remainingEntries[0].dueDateKey;
@@ -328,7 +361,7 @@ export function buildInstallmentPayoffTimeline(
     let freedUpCents = 0;
     for (const entry of remainingEntries) {
       if (entry.dueMonthKey === lastDueMonthKey) {
-        freedUpCents += entry.cents;
+        freedUpCents = safeAddCents(freedUpCents, entry.cents);
       }
     }
 
@@ -338,14 +371,14 @@ export function buildInstallmentPayoffTimeline(
 
     const freedBucket = monthBucketByKey.get(freedUpMonthKey);
     if (freedBucket) {
-      freedBucket.freedUpCents += freedUpCents;
+      freedBucket.freedUpCents = safeAddCents(freedBucket.freedUpCents, freedUpCents);
       freedBucket.finishingPlanCount += 1;
       freedBucket.finishingPlanIds.push(groupId);
     }
 
     const existingMilestone = milestoneMap.get(freedUpMonthKey);
     if (existingMilestone) {
-      existingMilestone.freedUpCents += freedUpCents;
+      existingMilestone.freedUpCents = safeAddCents(existingMilestone.freedUpCents, freedUpCents);
       existingMilestone.finishingPlanCount += 1;
       existingMilestone.planIds.push(groupId);
     } else {
@@ -358,6 +391,8 @@ export function buildInstallmentPayoffTimeline(
         isWithinHorizon: Boolean(freedBucket),
       });
     }
+
+    planRemainingCentsByGroup.set(groupId, planTotalRemainingCents);
 
     plans.push({
       groupId,
@@ -384,7 +419,9 @@ export function buildInstallmentPayoffTimeline(
   plans.sort((a, b) => {
     const lastCmp = a.lastDueMonthKey.localeCompare(b.lastDueMonthKey);
     if (lastCmp !== 0) return lastCmp;
-    const remDiff = toPositiveCents(b.totalRemaining) - toPositiveCents(a.totalRemaining);
+    const remDiff =
+      (planRemainingCentsByGroup.get(b.groupId) ?? 0) -
+      (planRemainingCentsByGroup.get(a.groupId) ?? 0);
     if (remDiff !== 0) return remDiff;
     const titleCmp = a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
     if (titleCmp !== 0) return titleCmp;
