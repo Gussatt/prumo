@@ -70,7 +70,9 @@ export default function SignUpScreen() {
         ? colors.redDark
         : colors.red
       : pwCheck.score <= 2
-        ? colors.yellow
+        ? isDark
+          ? colors.amber
+          : '#B45309'
         : isDark
           ? colors.greenDark
           : colors.green;

@@ -780,7 +780,7 @@ export default function MenuScreen() {
         <View style={[styles.privacyFooter, { borderColor: colors.border }]}>
           <ShieldCheck
             size={18}
-            color={user ? (isDark ? colors.greenDark : colors.green) : colors.brand}
+            color={user ? (isDark ? colors.greenDark : colors.green) : colors.brandText}
           />
           <Text style={[styles.privacyText, { color: colors.textSecondary }]}>
             {user ? t('menu.cloud_sync_note') : t('menu.local_first_note')}
@@ -918,7 +918,7 @@ export default function MenuScreen() {
                 <View
                   style={[
                     styles.errorBanner,
-                    { backgroundColor: `${dangerColor}18`, borderColor: dangerColor },
+                    { backgroundColor: `${dangerColor}10`, borderColor: dangerColor },
                   ]}
                 >
                   <AlertTriangle size={16} color={dangerColor} />
@@ -1025,7 +1025,7 @@ export default function MenuScreen() {
                             styles.modeCard,
                             {
                               borderColor: selected ? activeAccent : colors.border,
-                              backgroundColor: selected ? `${activeAccent}12` : colors.bg,
+                              backgroundColor: selected ? `${activeAccent}10` : colors.bg,
                             },
                           ]}
                         >
@@ -1077,7 +1077,7 @@ export default function MenuScreen() {
                     <View
                       style={[
                         styles.errorBanner,
-                        { backgroundColor: `${dangerColor}18`, borderColor: dangerColor },
+                        { backgroundColor: `${dangerColor}10`, borderColor: dangerColor },
                       ]}
                     >
                       <AlertTriangle size={16} color={dangerColor} />

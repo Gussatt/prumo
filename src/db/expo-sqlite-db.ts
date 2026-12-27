@@ -388,8 +388,14 @@ class SheetingSQLiteDB {
   async withTransactionAsync(task: () => Promise<void>): Promise<void> {
     await this.init();
     if (!this.db && !this.webFallback) return;
-    const previous = this.suppressEvents;
-    const previousPending = this.pendingChangedTables;
+    if (this.suppressEvents) {
+      if (this.db) {
+        await this.db.withTransactionAsync(task);
+      } else if (this.webFallback) {
+        await this.webFallback.withTransaction(task);
+      }
+      return;
+    }
     this.suppressEvents = true;
     this.pendingChangedTables = new Set<string>();
     let changedTables: Set<string> | null;
@@ -401,8 +407,8 @@ class SheetingSQLiteDB {
       }
       changedTables = this.pendingChangedTables;
     } finally {
-      this.suppressEvents = previous;
-      this.pendingChangedTables = previousPending;
+      this.suppressEvents = false;
+      this.pendingChangedTables = null;
     }
     if (changedTables === null) {
       dbEvents.next(undefined);
