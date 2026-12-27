@@ -727,6 +727,15 @@ export const translations = {
     'whatif.impact': 'Impacto',
     'whatif.no_negative': 'Sem saldo negativo no horizonte',
     'whatif.first_negative': 'Fica negativo em',
+
+    // NL Search Filters
+    'search_filter.hint_type': 'type:cartao',
+    'search_filter.hint_untagged': 'sem-tag',
+    'search_filter.insert_a11y': 'Adicionar filtro {filter}',
+    'search_filter.remove_a11y': 'Remover filtro {filter}',
+    'search_filter.remove_invalid_a11y': 'Filtro inválido: {filter}. Toque para remover',
+    'search_filter.invalid_hint':
+      'Filtro inválido. Tente >100, type:cartao, tag:nome, sem-tag ou month:AAAA-MM.',
   },
   en: {
     // Tabs
@@ -1452,6 +1461,15 @@ export const translations = {
     'whatif.impact': 'Impact',
     'whatif.no_negative': 'Stays positive across horizon',
     'whatif.first_negative': 'Goes negative on',
+
+    // NL Search Filters
+    'search_filter.hint_type': 'type:credit',
+    'search_filter.hint_untagged': 'untagged',
+    'search_filter.insert_a11y': 'Add filter {filter}',
+    'search_filter.remove_a11y': 'Remove filter {filter}',
+    'search_filter.remove_invalid_a11y': 'Invalid filter: {filter}. Tap to remove',
+    'search_filter.invalid_hint':
+      'Invalid filter. Try >100, type:credit, tag:name, untagged, or month:YYYY-MM.',
   },
 } as const;
 

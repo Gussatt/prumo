@@ -43,6 +43,12 @@ import { formatCurrency } from '../../utils/format';
 import { interpolate } from '../../utils/interpolate';
 import { emitJumpToToday } from '../../utils/jumpTodayBus';
 import {
+  parseSearchFilters,
+  removeFilterToken,
+  shouldSuppressQuickAdd,
+  type SearchFilterChip,
+} from '../../utils/searchFilterParser';
+import {
   normalizeSearchText,
   searchTransactions,
   type TransactionSearchHit,
@@ -51,6 +57,22 @@ import { TypeIcon } from '../Ledger/TypeIcon';
 import { appAlert } from './AppAlertHost';
 import { ResponsiveModal, isAnyWebModalOpen } from './ResponsiveModal';
 import { showToast } from './ToastHost';
+
+function interpolate(template: string, vars: Record<string, string>): string {
+  return Object.entries(vars).reduce(
+    (acc, [key, value]) => acc.replace(`{${key}}`, () => value),
+    template,
+  );
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return hex;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
 
 type OpenListener = () => void;
 const openListeners = new Set<OpenListener>();
@@ -293,9 +315,13 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
   const trimmedQuery = query.trim();
   const normalizedQuery = useMemo(() => normalizeSearchText(query), [query]);
+  const parsedQuery = useMemo(() => parseSearchFilters(query), [query]);
+  const currentMonthKey = toDateKey(new Date()).slice(0, 7);
+
+  const suppressQuickAdd = useMemo(() => shouldSuppressQuickAdd(parsedQuery), [parsedQuery]);
 
   const quickAddPreview = useMemo<QuickAddPreview | null>(() => {
-    if (!visible || !trimmedQuery) return null;
+    if (!visible || !trimmedQuery || suppressQuickAdd) return null;
     return parseCommandPaletteQuickAdd({
       query: trimmedQuery,
       todayYmd: toDateKey(new Date()),
@@ -303,7 +329,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       tagKeywords,
       creditCards,
     });
-  }, [visible, trimmedQuery, tags, tagKeywords, creditCards]);
+  }, [visible, trimmedQuery, suppressQuickAdd, tags, tagKeywords, creditCards]);
 
   const txHits = useMemo(() => {
     if (!visible || !trimmedQuery) return [];
@@ -317,6 +343,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   }, [visible, trimmedQuery, transactions, tags, creditCards]);
 
   const filteredActions = useMemo(() => {
+    if (suppressQuickAdd) return [];
     if (!trimmedQuery) return quickActions;
     const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
     if (tokens.length === 0) return quickActions;
@@ -324,7 +351,48 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       const haystack = `${normalizeSearchText(action.label)} ${action.keywords}`;
       return tokens.every((tok) => haystack.includes(tok));
     });
-  }, [trimmedQuery, normalizedQuery, quickActions]);
+  }, [suppressQuickAdd, trimmedQuery, normalizedQuery, quickActions]);
+
+  const hintChips = useMemo(() => {
+    if (!visible || quickAddPreview) return [];
+    const typeHint = t('search_filter.hint_type');
+    const untaggedHint = t('search_filter.hint_untagged');
+    const monthHint = `month:${currentMonthKey}`;
+    const allHints = [
+      { id: 'amount', label: '>100', snippet: '>100', active: parsedQuery.amountFilters.length > 0 },
+      { id: 'type', label: typeHint, snippet: typeHint, active: parsedQuery.typeFilters.length > 0 },
+      { id: 'tag', label: 'tag:', snippet: 'tag:', active: /(?:^|\s)tag:$/i.test(trimmedQuery) },
+      { id: 'untagged', label: untaggedHint, snippet: untaggedHint, active: parsedQuery.untagged },
+      {
+        id: 'month',
+        label: monthHint,
+        snippet: monthHint,
+        active: parsedQuery.monthFilters.includes(currentMonthKey),
+      },
+    ];
+    if (!trimmedQuery) {
+      return allHints;
+    }
+    return allHints.filter((hint) => !hint.active);
+  }, [visible, quickAddPreview, parsedQuery, t, currentMonthKey, trimmedQuery]);
+
+  const handleInsertFilterHint = useCallback(
+    (snippet: string) => {
+      const base = query.trimEnd();
+      const next = base.length > 0 ? `${base} ${snippet}` : snippet;
+      handleQueryChange(next);
+      inputRef.current?.focus();
+    },
+    [query, handleQueryChange],
+  );
+
+  const handleRemoveFilterChip = useCallback(
+    (chip: SearchFilterChip) => {
+      handleQueryChange(removeFilterToken(query, chip));
+      inputRef.current?.focus();
+    },
+    [query, handleQueryChange],
+  );
 
   const flatEntries = useMemo<PaletteEntry[]>(() => {
     if (!trimmedQuery) {
@@ -528,6 +596,88 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             </Pressable>
           )}
         </View>
+
+        {/* Active Filter Pills & Syntax Hint Chips */}
+        {(parsedQuery.chips.length > 0 || hintChips.length > 0) && (
+          <View style={[styles.filterBar, { borderBottomColor: colors.border }]}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={styles.filterChipsContent}
+            >
+              {parsedQuery.chips.map((chip, idx) => {
+                const invalidColor = isDark ? colors.redDark : colors.red;
+                const isInvalid = !chip.isValid;
+                const validBorderColor = isDark ? colors.brand : colors.brandText;
+                return (
+                  <Pressable
+                    key={`${chip.kind}-${chip.start}-${chip.end}-${idx}`}
+                    onPress={() => handleRemoveFilterChip(chip)}
+                    hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+                    accessibilityRole="button"
+                    accessibilityLabel={interpolate(
+                      t(
+                        isInvalid
+                          ? 'search_filter.remove_invalid_a11y'
+                          : 'search_filter.remove_a11y',
+                      ),
+                      { filter: chip.raw },
+                    )}
+                    style={({ pressed }) => [
+                      styles.filterChip,
+                      {
+                        backgroundColor: isInvalid
+                          ? hexToRgba(invalidColor, isDark ? 0.16 : 0.1)
+                          : colors.brandSoft,
+                        borderColor: isInvalid ? invalidColor : validBorderColor,
+                        opacity: pressed ? 0.72 : 1,
+                      },
+                    ]}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.filterChipText, { color: colors.textPrimary }]}
+                    >
+                      {chip.raw}
+                    </Text>
+                    <X
+                      size={12}
+                      color={isInvalid ? invalidColor : colors.textPrimary}
+                      strokeWidth={2.4}
+                    />
+                  </Pressable>
+                );
+              })}
+              {hintChips.map((hint) => (
+                <Pressable
+                  key={hint.id}
+                  onPress={() => handleInsertFilterHint(hint.snippet)}
+                  hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={interpolate(t('search_filter.insert_a11y'), {
+                    filter: hint.label,
+                  })}
+                  style={({ pressed }) => [
+                    styles.filterChip,
+                    {
+                      backgroundColor: colors.surface,
+                      borderColor: colors.border,
+                      opacity: pressed ? 0.72 : 1,
+                    },
+                  ]}
+                >
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.filterChipText, { color: colors.textSecondary }]}
+                  >
+                    {hint.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+          </View>
+        )}
 
         {/* Results Body */}
         <ScrollView
@@ -875,7 +1025,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 {t('search.no_results')}
               </Text>
               <Text style={[styles.emptyHint, { color: colors.textMuted }]}>
-                {t('search.no_results_hint')}
+                {parsedQuery.hasInvalidFilter
+                  ? t('search_filter.invalid_hint')
+                  : t('search.no_results_hint')}
               </Text>
             </View>
           )}
@@ -919,6 +1071,31 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 14,
     borderBottomWidth: 1,
+  },
+  filterBar: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  filterChipsContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+  },
+  filterChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    minHeight: 32,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+    maxWidth: 220,
+  },
+  filterChipText: {
+    fontSize: 12,
+    fontWeight: '600',
   },
   searchInput: {
     flex: 1,
