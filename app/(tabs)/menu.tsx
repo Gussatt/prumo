@@ -46,6 +46,7 @@ import { emitOpenOnboarding, emitResetOnboarding } from '../../src/utils/onboard
 import Constants from 'expo-constants';
 import {
   useSQL,
+  useConfigValue,
   db,
   setConfigValue,
   type Transaction,
@@ -74,7 +75,11 @@ import {
 } from '../../src/utils/dataExport';
 import { filterTransactionsByMetric } from '../../src/hooks/useFilteredTransactions';
 import { computeMonthlyDigest, formatMonthlyDigestMarkdown } from '../../src/utils/monthlyDigest';
-import { detectDuplicateTransactions } from '../../src/utils/duplicateDetector';
+import {
+  detectDuplicateTransactions,
+  IGNORED_DUPLICATES_CONFIG_KEY,
+  parseIgnoredDuplicatesConfig,
+} from '../../src/utils/duplicateDetector';
 import { restoreBackup, type BackupRestoreMode } from '../../src/services/backupRestore';
 import { BankImportModal } from '../../src/components/Import/BankImportModal';
 import { DuplicateCleanupModal } from '../../src/components/Menu/DuplicateCleanupModal';
@@ -160,9 +165,14 @@ export default function MenuScreen() {
     deleteAccountAndData,
   } = useAuth();
   const { transactions } = useFinanceData();
+  const rawIgnoredDuplicates = useConfigValue(IGNORED_DUPLICATES_CONFIG_KEY, '[]');
+  const ignoredPairKeys = useMemo(
+    () => parseIgnoredDuplicatesConfig(rawIgnoredDuplicates),
+    [rawIgnoredDuplicates]
+  );
   const duplicateCount = useMemo(
-    () => detectDuplicateTransactions(transactions).duplicateCount,
-    [transactions]
+    () => detectDuplicateTransactions(transactions, { ignoredPairKeys }).duplicateCount,
+    [transactions, ignoredPairKeys]
   );
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
