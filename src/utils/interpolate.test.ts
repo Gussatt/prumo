@@ -58,5 +58,38 @@ describe('interpolate', () => {
         b: 'final',
       }),
     ).toBe('{b} then final');
+
+    expect(interpolate('{a} / {b}', { a: '{b}', b: '{a}' })).toBe('{b} / {a}');
+    expect(interpolate('{self}', { self: '{self}' })).toBe('{self}');
+  });
+
+  it('handles empty templates, plain strings, and empty-string replacement values', () => {
+    expect(interpolate('', { name: 'Ana' })).toBe('');
+    expect(interpolate('No placeholders here', { name: 'Ana' })).toBe('No placeholders here');
+    expect(interpolate('Prefix{empty}Suffix', { empty: '' })).toBe('PrefixSuffix');
+  });
+
+  it('handles negative numbers, -0, and digit/underscore placeholder keys', () => {
+    expect(interpolate('Delta {step_1}: {delta}', { step_1: 1, delta: -42.5 })).toBe(
+      'Delta 1: -42.5',
+    );
+    expect(interpolate('Balance: {val}', { val: -0 })).toBe('Balance: 0');
+  });
+
+  it('ignores valueOf prototype key and safely handles shadowed own hasOwnProperty', () => {
+    expect(interpolate('{valueOf}', {})).toBe('{valueOf}');
+    expect(
+      interpolate('{hasOwnProperty} {name}', {
+        hasOwnProperty: 'safe',
+        name: 'Prumo',
+      }),
+    ).toBe('safe Prumo');
+  });
+
+  it('leaves empty, unclosed, and non-word braces untouched and handles named capture tokens', () => {
+    expect(interpolate('{} {unclosed {foo-bar} {{name}}', { name: 'Ana' })).toBe(
+      '{} {unclosed {foo-bar} {Ana}',
+    );
+    expect(interpolate('Ref: {code}', { code: '$<group>' })).toBe('Ref: $<group>');
   });
 });

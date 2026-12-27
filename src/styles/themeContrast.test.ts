@@ -63,7 +63,8 @@ function relativeLuminance(color: string | RgbColor): number {
   const rgb = typeof color === 'string' ? parseColor(color) : color;
   const linearize = (channel: number): number => {
     const srgb = channel / 255;
-    return srgb <= 0.03928 ? srgb / 12.92 : Math.pow((srgb + 0.055) / 1.055, 2.4);
+    // WCAG 2.1 / IEC 61966-2-1 exact sRGB transfer threshold
+    return srgb <= 0.04045 ? srgb / 12.92 : Math.pow((srgb + 0.055) / 1.055, 2.4);
   };
 
   return (
@@ -81,7 +82,34 @@ function contrastRatio(fg: string | RgbColor, bg: string | RgbColor): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
+function hexWithAlpha(hex: string, alpha: number): string {
+  const { r, g, b } = parseColor(hex);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function hueDegrees(hex: string): number {
+  const { r, g, b } = parseColor(hex);
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const delta = max - min;
+  if (delta === 0) return 0;
+  let hue: number;
+  if (max === rn) hue = ((gn - bn) / delta) % 6;
+  else if (max === gn) hue = (bn - rn) / delta + 2;
+  else hue = (rn - gn) / delta + 4;
+  return (hue * 60 + 360) % 360;
+}
+
+function hueDistance(a: string, b: string): number {
+  const diff = Math.abs(hueDegrees(a) - hueDegrees(b)) % 360;
+  return Math.min(diff, 360 - diff);
+}
+
 const WCAG_AA_MIN = 4.5;
+const ERROR_BANNER_ALPHA = 0x14 / 255;
 
 describe('COLOR_SCHEMES WCAG 2.1 AA contrast', () => {
   it('preserves vibrant Mango & Cafe brand fill and accessible dark ink on brand', () => {
@@ -90,6 +118,12 @@ describe('COLOR_SCHEMES WCAG 2.1 AA contrast', () => {
     expect(
       contrastRatio(COLOR_SCHEMES.mango.light.brandOn, COLOR_SCHEMES.mango.light.brand),
     ).toBeGreaterThanOrEqual(WCAG_AA_MIN);
+  });
+
+  it('keeps all 5 schemes visually distinct in brand and light background tokens', () => {
+    expect(new Set(COLOR_SCHEME_LIST.map((s) => s.light.brand)).size).toBe(5);
+    expect(new Set(COLOR_SCHEME_LIST.map((s) => s.dark.brand)).size).toBe(5);
+    expect(new Set(COLOR_SCHEME_LIST.map((s) => s.light.bg)).size).toBe(5);
   });
 
   for (const scheme of COLOR_SCHEME_LIST) {
@@ -110,6 +144,10 @@ describe('COLOR_SCHEMES WCAG 2.1 AA contrast', () => {
           {
             name: 'brandSoft over cardBg',
             color: compositeOver(tokens.brandSoft, tokens.cardBg),
+          },
+          {
+            name: 'brandSoft over weekendBg',
+            color: compositeOver(tokens.brandSoft, tokens.weekendBg),
           },
         ];
 
@@ -134,24 +172,31 @@ describe('COLOR_SCHEMES WCAG 2.1 AA contrast', () => {
           ).toBeGreaterThanOrEqual(WCAG_AA_MIN);
         });
 
-        it('primary passes >= 4.5:1 on bg, surface, and cardBg', () => {
-          for (const bgKey of ['bg', 'surface', 'cardBg'] as const) {
+        it('primary passes >= 4.5:1 on bg, surface, cardBg, and weekendBg with accessible inverse ink', () => {
+          for (const bgKey of ['bg', 'surface', 'cardBg', 'weekendBg'] as const) {
             const ratio = contrastRatio(tokens.primary, tokens[bgKey]);
             expect(
               ratio,
               `${scheme.id}.${mode}.primary on ${bgKey} = ${ratio.toFixed(2)}`,
             ).toBeGreaterThanOrEqual(WCAG_AA_MIN);
           }
+
+          const inverseInk = mode === 'light' ? '#FFFFFF' : tokens.bg;
+          const inverseRatio = contrastRatio(inverseInk, tokens.primary);
+          expect(
+            inverseRatio,
+            `${scheme.id}.${mode} inverse ink (${inverseInk}) on primary (${tokens.primary}) = ${inverseRatio.toFixed(2)}`,
+          ).toBeGreaterThanOrEqual(WCAG_AA_MIN);
         });
 
-        it('status semantic text/icon tokens pass >= 4.5:1 on cardBg and surface', () => {
+        it('status semantic text/icon tokens pass >= 4.5:1 on bg, surface, cardBg, and weekendBg', () => {
           const statusKeys =
             mode === 'light'
               ? (['green', 'lightGreen', 'red', 'pink', 'purple'] as const)
               : (['greenDark', 'lightGreenDark', 'redDark', 'pinkDark', 'purpleDark'] as const);
 
           for (const statusKey of statusKeys) {
-            for (const bgKey of ['cardBg', 'surface'] as const) {
+            for (const bgKey of ['bg', 'surface', 'cardBg', 'weekendBg'] as const) {
               const ratio = contrastRatio(scheme.status[statusKey], tokens[bgKey]);
               expect(
                 ratio,
@@ -160,8 +205,37 @@ describe('COLOR_SCHEMES WCAG 2.1 AA contrast', () => {
             }
           }
         });
+
+        it('danger error banner tint passes >= 4.5:1 on cardBg', () => {
+          const danger = mode === 'light' ? scheme.status.red : scheme.status.redDark;
+          const tintedBg = compositeOver(hexWithAlpha(danger, ERROR_BANNER_ALPHA), tokens.cardBg);
+          const ratio = contrastRatio(danger, tintedBg);
+          expect(
+            ratio,
+            `${scheme.id}.${mode} danger (${danger}) on 0x14 tint over cardBg = ${ratio.toFixed(2)}`,
+          ).toBeGreaterThanOrEqual(WCAG_AA_MIN);
+        });
       });
     }
+
+    it(`${scheme.id} white ink passes >= 4.5:1 on light status fill tokens`, () => {
+      for (const fillKey of ['green', 'lightGreen', 'red', 'pink', 'purple'] as const) {
+        const ratio = contrastRatio('#FFFFFF', scheme.status[fillKey]);
+        expect(
+          ratio,
+          `${scheme.id} #FFFFFF on status.${fillKey} (${scheme.status[fillKey]}) = ${ratio.toFixed(2)}`,
+        ).toBeGreaterThanOrEqual(WCAG_AA_MIN);
+      }
+    });
+
+    it(`${scheme.id} keeps semantic hue separation between green/lightGreen and red/pink`, () => {
+      expect(hueDistance(scheme.status.green, scheme.status.lightGreen)).toBeGreaterThanOrEqual(10);
+      expect(
+        hueDistance(scheme.status.greenDark, scheme.status.lightGreenDark),
+      ).toBeGreaterThanOrEqual(10);
+      expect(hueDistance(scheme.status.red, scheme.status.pink)).toBeGreaterThanOrEqual(15);
+      expect(hueDistance(scheme.status.redDark, scheme.status.pinkDark)).toBeGreaterThanOrEqual(15);
+    });
 
     it(`${scheme.id} balanceText passes >= 4.5:1 on all 5 balance backgrounds`, () => {
       const balanceKeys = [

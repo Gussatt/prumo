@@ -126,7 +126,7 @@ export const TransactionForm: React.FC<Props> = ({
   onDelete,
   onDuplicate,
 }) => {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
   const isPt = language === 'pt';
 
@@ -421,7 +421,16 @@ export const TransactionForm: React.FC<Props> = ({
                 }}
                 style={styles.installmentHeader}
               >
-                <Layers size={24} color={isInstallment ? colors.purple : colors.textSecondary} />
+                <Layers
+                  size={24}
+                  color={
+                    isInstallment
+                      ? isDark
+                        ? colors.purpleDark
+                        : colors.purple
+                      : colors.textSecondary
+                  }
+                />
                 <Text style={[styles.rowLabel, { color: colors.textPrimary }]}>
                   {t('installment.toggle')}
                 </Text>
@@ -542,7 +551,7 @@ export const TransactionForm: React.FC<Props> = ({
 
           {initialData?.id && initialData?.installmentGroupId ? (
             <View style={[styles.row, { borderBottomColor: colors.border }]}>
-              <Layers size={24} color={colors.purple} />
+              <Layers size={24} color={isDark ? colors.purpleDark : colors.purple} />
               <Text style={[styles.rowLabel, { color: colors.textPrimary }]}>
                 {interpolate(t('installment.badge_of'), {
                   index: initialData.installmentIndex ?? 1,

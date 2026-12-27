@@ -701,6 +701,8 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
       ? t('bank_import.import_cta_one')
       : interpolate(t('bank_import.import_cta'), { count: summary.selectedCount });
 
+  const dangerColor = isDark ? colors.redDark : colors.red;
+
   return (
     <ResponsiveModal visible={visible} onClose={handleClose} maxWidth={680} maxHeight="88%">
       <View style={styles.modalContainer}>
@@ -784,11 +786,11 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
               <View
                 style={[
                   styles.errorBanner,
-                  { backgroundColor: `${colors.red}18`, borderColor: colors.red },
+                  { backgroundColor: `${dangerColor}14`, borderColor: dangerColor },
                 ]}
               >
-                <AlertTriangle size={16} color={colors.red} />
-                <Text style={[styles.errorText, { color: colors.red }]}>{errorMessage}</Text>
+                <AlertTriangle size={16} color={dangerColor} />
+                <Text style={[styles.errorText, { color: dangerColor }]}>{errorMessage}</Text>
               </View>
             )}
 
@@ -1107,11 +1109,11 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
               <View
                 style={[
                   styles.errorBanner,
-                  { backgroundColor: `${colors.red}18`, borderColor: colors.red },
+                  { backgroundColor: `${dangerColor}14`, borderColor: dangerColor },
                 ]}
               >
-                <AlertTriangle size={16} color={colors.red} />
-                <Text style={[styles.errorText, { color: colors.red }]}>{errorMessage}</Text>
+                <AlertTriangle size={16} color={dangerColor} />
+                <Text style={[styles.errorText, { color: dangerColor }]}>{errorMessage}</Text>
               </View>
             )}
 

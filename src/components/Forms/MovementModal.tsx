@@ -156,7 +156,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
   initialDateKey,
   onOpenEdit,
 }) => {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
   const isPt = language === 'pt';
 
@@ -454,7 +454,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
               accessibilityRole="button"
               accessibilityLabel={t('common.delete')}
             >
-              <Trash2 size={18} color={colors.red} />
+              <Trash2 size={18} color={isDark ? colors.redDark : colors.red} />
             </Pressable>
           )}
           <Pressable onPress={onClose} hitSlop={8} style={styles.iconBtn}>
