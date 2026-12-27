@@ -3,7 +3,7 @@ set -euo pipefail
 
 REPO_ROOT="/home/antigravity/Gussatt/prumo"
 WORKTREE_ROOT="/home/antigravity/Gussatt/prumo-worktrees"
-TAG="checkpoint/pre-feature-loop"
+TAG="${1:-checkpoint/pre-feature-loop-r2}"
 
 echo "Restoring Prumo to deterministic checkpoint: ${TAG}..."
 
