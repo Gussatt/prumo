@@ -74,6 +74,7 @@ export const SubscriptionAuditSection: React.FC = () => {
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inlineUndoRef = useRef<PendingUndoAction | null>(null);
   const busyRef = useRef<string | null>(null);
+  const modalOpenRef = useRef(false);
   const isMountedRef = useRef(true);
 
   const clearUndoTimer = useCallback(() => {
@@ -97,10 +98,18 @@ export const SubscriptionAuditSection: React.FC = () => {
     }
   }, []);
 
+  const setModalVisible = useCallback((nextOpen: boolean) => {
+    modalOpenRef.current = nextOpen;
+    if (isMountedRef.current) {
+      setModalOpen(nextOpen);
+    }
+  }, []);
+
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      modalOpenRef.current = false;
       inlineUndoRef.current = null;
       clearUndoTimer();
     };
@@ -152,17 +161,6 @@ export const SubscriptionAuditSection: React.FC = () => {
         if (user) {
           void syncNow();
         }
-        if (!isMountedRef.current) {
-          if (!options?.fromInline) {
-            showToast({
-              message:
-                action.kind === 'convert'
-                  ? interpolate(t('subs.undone_toast'), { name: action.candidate.label })
-                  : interpolate(t('subs_v2.dismiss_undone_toast'), { name: action.label }),
-            });
-          }
-          return;
-        }
         // Skip global ToastHost on inline undo because native/web Modals render above ToastHost;
         // the reverted row immediately reappears in the open modal list.
         if (!options?.fromInline) {
@@ -174,9 +172,7 @@ export const SubscriptionAuditSection: React.FC = () => {
           });
         }
       } catch {
-        if (isMountedRef.current) {
-          setModalOpen(false);
-        }
+        setModalVisible(false);
         showToast({ message: t('tx.save_error') });
       } finally {
         if (busyRef.current === lockKey) {
@@ -184,7 +180,7 @@ export const SubscriptionAuditSection: React.FC = () => {
         }
       }
     },
-    [clearUndoTimer, setActiveBusyKey, setPendingInlineUndo, syncNow, t, user],
+    [clearUndoTimer, setActiveBusyKey, setModalVisible, setPendingInlineUndo, syncNow, t, user],
   );
 
   const executeConvert = useCallback(
@@ -215,23 +211,10 @@ export const SubscriptionAuditSection: React.FC = () => {
           message: toastMessage,
         };
 
-        if (!isMountedRef.current) {
+        if (!isMountedRef.current || isLastCandidate || !modalOpenRef.current) {
           clearUndoTimer();
           setPendingInlineUndo(null);
-          showToast({
-            message: toastMessage,
-            actionLabel: t('subs.undo'),
-            onAction: () => {
-              void handleUndo(undoAction);
-            },
-          });
-          return;
-        }
-
-        if (isLastCandidate) {
-          clearUndoTimer();
-          setPendingInlineUndo(null);
-          setModalOpen(false);
+          setModalVisible(false);
           showToast({
             message: toastMessage,
             actionLabel: t('subs.undo'),
@@ -248,9 +231,7 @@ export const SubscriptionAuditSection: React.FC = () => {
           }, UNDO_BANNER_DURATION_MS);
         }
       } catch {
-        if (isMountedRef.current) {
-          setModalOpen(false);
-        }
+        setModalVisible(false);
         showToast({ message: t('tx.save_error') });
       } finally {
         if (busyRef.current === lockKey) {
@@ -262,6 +243,7 @@ export const SubscriptionAuditSection: React.FC = () => {
       clearUndoTimer,
       handleUndo,
       setActiveBusyKey,
+      setModalVisible,
       setPendingInlineUndo,
       summary.candidates.length,
       syncNow,
@@ -332,23 +314,10 @@ export const SubscriptionAuditSection: React.FC = () => {
           message: toastMessage,
         };
 
-        if (!isMountedRef.current) {
+        if (!isMountedRef.current || isLastCandidate || !modalOpenRef.current) {
           clearUndoTimer();
           setPendingInlineUndo(null);
-          showToast({
-            message: toastMessage,
-            actionLabel: t('subs.undo'),
-            onAction: () => {
-              void handleUndo(undoAction);
-            },
-          });
-          return;
-        }
-
-        if (isLastCandidate) {
-          clearUndoTimer();
-          setPendingInlineUndo(null);
-          setModalOpen(false);
+          setModalVisible(false);
           showToast({
             message: toastMessage,
             actionLabel: t('subs.undo'),
@@ -365,9 +334,7 @@ export const SubscriptionAuditSection: React.FC = () => {
           }, UNDO_BANNER_DURATION_MS);
         }
       } catch {
-        if (isMountedRef.current) {
-          setModalOpen(false);
-        }
+        setModalVisible(false);
         showToast({ message: t('tx.save_error') });
       } finally {
         if (busyRef.current === lockKey) {
@@ -379,6 +346,7 @@ export const SubscriptionAuditSection: React.FC = () => {
       clearUndoTimer,
       handleUndo,
       setActiveBusyKey,
+      setModalVisible,
       setPendingInlineUndo,
       summary.candidates.length,
       syncNow,
@@ -409,7 +377,7 @@ export const SubscriptionAuditSection: React.FC = () => {
         clearUndoTimer();
         setPendingInlineUndo(null);
       }
-      if (!modalOpen && previousCount > 0) {
+      if (!modalOpenRef.current && previousCount > 0) {
         showToast({
           message: interpolate(t('subs_v2.reset_dismissed_toast'), {
             count: String(previousCount),
@@ -417,9 +385,7 @@ export const SubscriptionAuditSection: React.FC = () => {
         });
       }
     } catch {
-      if (isMountedRef.current) {
-        setModalOpen(false);
-      }
+      setModalVisible(false);
       showToast({ message: t('tx.save_error') });
     } finally {
       if (busyRef.current === lockKey) {
@@ -429,8 +395,8 @@ export const SubscriptionAuditSection: React.FC = () => {
   }, [
     clearUndoTimer,
     dismissedKeys.length,
-    modalOpen,
     setActiveBusyKey,
+    setModalVisible,
     setPendingInlineUndo,
     syncNow,
     t,
@@ -441,9 +407,7 @@ export const SubscriptionAuditSection: React.FC = () => {
     const pendingUndo = inlineUndoRef.current;
     clearUndoTimer();
     setPendingInlineUndo(null);
-    if (isMountedRef.current) {
-      setModalOpen(false);
-    }
+    setModalVisible(false);
     if (pendingUndo) {
       showToast({
         message: pendingUndo.message,
@@ -453,7 +417,7 @@ export const SubscriptionAuditSection: React.FC = () => {
         },
       });
     }
-  }, [clearUndoTimer, handleUndo, setPendingInlineUndo, t]);
+  }, [clearUndoTimer, handleUndo, setModalVisible, setPendingInlineUndo, t]);
 
   const formatLatestDate = useCallback(
     (dateKey: string) => {
@@ -486,6 +450,7 @@ export const SubscriptionAuditSection: React.FC = () => {
       <Pressable
         onPress={() => void handleResetDismissed()}
         disabled={Boolean(busyKey)}
+        hitSlop={4}
         accessibilityRole="button"
         accessibilityState={{ disabled: Boolean(busyKey), busy: busyKey === 'reset' }}
         accessibilityLabel={resetA11yLabel}
@@ -530,7 +495,7 @@ export const SubscriptionAuditSection: React.FC = () => {
         </View>
       ) : (
         <Pressable
-          onPress={() => setModalOpen(true)}
+          onPress={() => setModalVisible(true)}
           accessibilityRole="button"
           accessibilityLabel={interpolate(t('subs.a11y_open_modal'), {
             count: String(count),
@@ -596,7 +561,12 @@ export const SubscriptionAuditSection: React.FC = () => {
               <Text style={[styles.totalLabel, { color: colors.textMuted }]}>
                 {t('subs.total_monthly')}
               </Text>
-              <Text style={[styles.totalValue, { color: colors.textPrimary }]}>
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.8}
+                style={[styles.totalValue, { color: colors.textPrimary }]}
+              >
                 {monthlyFormatted}
               </Text>
             </View>
@@ -605,7 +575,12 @@ export const SubscriptionAuditSection: React.FC = () => {
               <Text style={[styles.totalLabel, { color: colors.textMuted }]}>
                 {t('subs.total_annualized')}
               </Text>
-              <Text style={[styles.totalValue, { color: colors.brandText }]}>
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.8}
+                style={[styles.totalValue, { color: colors.brandText }]}
+              >
                 {annualizedFormatted}
               </Text>
             </View>

@@ -103,14 +103,26 @@ export function serializeDismissedSubscriptionsConfig(keys: Iterable<string>): s
   return JSON.stringify(Array.from(unique).sort());
 }
 
+function isNoiseHashToken(token: string): boolean {
+  if (/^\d{4,}$/.test(token)) return true;
+  if (token.length < 6 || !/\d/.test(token)) return false;
+  // Long embedded numeric run (e.g. `inv12345`, `tx9912`, `ref202601`)
+  if (/\d{4,}/.test(token)) return true;
+  // Hex-like hash containing both digits and a-f letters (e.g. `a1b2c3`, `ab12cd34`, `dead01`)
+  if (/^[0-9a-f]+$/.test(token) && /[a-f]/.test(token)) return true;
+  // Repeated letter<->digit alternation (e.g. `tx99ab12`, `q9w8e7`) while preserving brands like `1password`, `office365`, `c6bank`, `icloud2tb`
+  const transitions = token.match(/[a-z]\d|\d[a-z]/g);
+  return Boolean(transitions && transitions.length >= 3);
+}
+
 /**
  * Normalize a transaction description into a stable merchant key:
  * 1. Strip trailing installment suffix `(i/N)` via `stripInstallmentSuffix`
  * 2. Strip diacritics / accents and lowercase
- * 3. Repeatedly strip leading gateway prefixes (`pagseguro *`, `paypal *`, `pag *`, `mp *`, `pg *`, `pix `)
+ * 3. Repeatedly strip leading gateway prefixes (`pagseguro *`, `paypal *`, `pag *`, `mp *`, `pg *`, `pix *`, `pix `)
  * 4. Strip domain TLDs (`.com.br`, `.com`, `.net`, `.io`, `.app`) at non-alphanumeric boundaries
  * 5. Replace punctuation/symbols with spaces and collapse whitespace
- * 6. Strip long numeric tokens (>= 4 digits) and alphanumeric hashes (>= 6 chars with digits), keeping pre-hash tokens if all would be stripped
+ * 6. Strip long numeric tokens (>= 4 digits) and hash-like alphanumeric tokens (>= 6 chars with digits), keeping pre-hash tokens if all would be stripped
  * 7. Strip trailing ` br` only when at least 2 tokens exist
  */
 export function normalizeSubscriptionDescription(description: string): string {
@@ -123,7 +135,7 @@ export function normalizeSubscriptionDescription(description: string): string {
   let stripped = lowered.trimStart();
   while (true) {
     const next = stripped
-      .replace(/^(?:pagseguro|paypal|pag|mp|pg)\s*\*\s*/, '')
+      .replace(/^(?:pagseguro|paypal|pag|mp|pg|pix)\s*\*\s*/, '')
       .replace(/^pix\s+/, '');
     if (next === stripped) break;
     stripped = next.trimStart();
@@ -145,11 +157,7 @@ export function normalizeSubscriptionDescription(description: string): string {
   const preHashTokens = collapsed.split(' ').filter(Boolean);
   if (preHashTokens.length === 0) return '';
 
-  const postHashTokens = preHashTokens.filter((token) => {
-    if (/^\d{4,}$/.test(token)) return false;
-    if (token.length >= 6 && /\d/.test(token)) return false;
-    return true;
-  });
+  const postHashTokens = preHashTokens.filter((token) => !isNoiseHashToken(token));
 
   const tokens = postHashTokens.length > 0 ? postHashTokens : preHashTokens;
   let result = tokens.join(' ');

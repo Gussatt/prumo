@@ -932,4 +932,142 @@ describe('subscriptionDetector', () => {
     expect(afterResetAudit.candidates.map((c) => c.key)).toEqual(['netflix', 'spotify']);
     expect(afterResetAudit.dismissedCount).toBe(0);
   });
+
+  it('preserves brand tokens containing digits while still stripping hashes and handling empty/nullish inputs', () => {
+    // Explicit requested cases & nested/PIX* gateway prefixes
+    expect(normalizeSubscriptionDescription('Netflix')).toBe('netflix');
+    expect(normalizeSubscriptionDescription('NETFLIX.COM')).toBe('netflix');
+    expect(normalizeSubscriptionDescription('NETFLIX.COM BR')).toBe('netflix');
+    expect(normalizeSubscriptionDescription('Netflix.com.br')).toBe('netflix');
+    expect(normalizeSubscriptionDescription('MP*Spotify.com')).toBe('spotify');
+    expect(normalizeSubscriptionDescription('PAG*Spotify.app')).toBe('spotify');
+    expect(normalizeSubscriptionDescription('PG*Spotify.net')).toBe('spotify');
+    expect(normalizeSubscriptionDescription('PAYPAL*Spotify.io')).toBe('spotify');
+    expect(normalizeSubscriptionDescription('PIX Academia SmartFit')).toBe('academia smartfit');
+    expect(normalizeSubscriptionDescription('PIX*Netflix.com.br')).toBe('netflix');
+    expect(normalizeSubscriptionDescription('MP* PAG* Netflix.com')).toBe('netflix');
+    expect(normalizeSubscriptionDescription('Netflix 482910')).toBe('netflix');
+    expect(normalizeSubscriptionDescription('Spotify AB12CD34')).toBe('spotify');
+    expect(normalizeSubscriptionDescription('Office 365')).toBe('office 365');
+    expect(normalizeSubscriptionDescription('BR')).toBe('br');
+    expect(normalizeSubscriptionDescription('apple')).toBe('apple');
+    expect(normalizeSubscriptionDescription('comercio')).toBe('comercio');
+    expect(normalizeSubscriptionDescription('SPOTIFY *BRASIL')).toBe('spotify brasil');
+    expect(normalizeSubscriptionDescription('Disney+')).toBe('disney');
+    expect(normalizeSubscriptionDescription('99 POP')).toBe('99 pop');
+
+    // Empty, nullish, and symbols-only inputs
+    expect(normalizeSubscriptionDescription('')).toBe('');
+    expect(normalizeSubscriptionDescription('   ')).toBe('');
+    expect(normalizeSubscriptionDescription(null as unknown as string)).toBe('');
+    expect(normalizeSubscriptionDescription(undefined as unknown as string)).toBe('');
+    expect(normalizeSubscriptionDescription('*** ... ///')).toBe('');
+
+    // Real brand tokens with digits must NOT be over-stripped when paired with other words
+    expect(normalizeSubscriptionDescription('1Password')).toBe('1password');
+    expect(normalizeSubscriptionDescription('1Password Family')).toBe('1password family');
+    expect(normalizeSubscriptionDescription('1Password 2026')).toBe('1password');
+    expect(normalizeSubscriptionDescription('Office365 Personal')).toBe('office365 personal');
+    expect(normalizeSubscriptionDescription('99Food Entrega')).toBe('99food entrega');
+    expect(normalizeSubscriptionDescription('123Milhas Clube')).toBe('123milhas clube');
+    expect(normalizeSubscriptionDescription('4Shared Pro')).toBe('4shared pro');
+    expect(normalizeSubscriptionDescription('PlayStation5 Plus')).toBe('playstation5 plus');
+    expect(normalizeSubscriptionDescription('C6Bank Plano')).toBe('c6bank plano');
+    expect(normalizeSubscriptionDescription('iCloud2TB')).toBe('icloud2tb');
+
+    // Hash-like alphanumeric tokens still stripped (long digit run, hex+digit, 3+ alternations)
+    expect(normalizeSubscriptionDescription('Netflix inv12345 dead01 q9w8e7')).toBe('netflix');
+    expect(normalizeSubscriptionDescription('Spotify ab12cd tx9912')).toBe('spotify');
+    // Known trade-off: leading 4-digit year token matches /^\d{4,}$/ rule
+    expect(normalizeSubscriptionDescription('2026 Club')).toBe('club');
+  });
+
+  it('does not count dismissed merchants that are outside lookback or already active recurring', () => {
+    const txs: Transaction[] = [
+      // Inside window -> counts toward dismissedCount
+      makeTx({ id: 'in-1', description: 'Netflix', amount: 55.9, date: '2026-10-15T12:00:00.000Z' }),
+      makeTx({ id: 'in-2', description: 'Netflix', amount: 55.9, date: '2026-11-15T12:00:00.000Z' }),
+      makeTx({ id: 'in-3', description: 'Netflix', amount: 55.9, date: '2026-12-15T12:00:00.000Z' }),
+      // Outside 6-month lookback (before 2026-06-27) -> must NOT count toward dismissedCount
+      makeTx({ id: 'old-1', description: 'OldGym', amount: 90, date: '2026-01-10T12:00:00.000Z' }),
+      makeTx({ id: 'old-2', description: 'OldGym', amount: 90, date: '2026-02-10T12:00:00.000Z' }),
+      makeTx({ id: 'old-3', description: 'OldGym', amount: 90, date: '2026-03-10T12:00:00.000Z' }),
+      // Already active recurring -> suppressed by activeRecurringKeys before dismissed check
+      makeTx({ id: 'rec-sp', description: 'Spotify', amount: 21.9, date: '2026-08-05T12:00:00.000Z', isRecurring: true, recurringFrequency: 'monthly' }),
+      makeTx({ id: 'sp-1', description: 'Spotify', amount: 21.9, date: '2026-10-05T12:00:00.000Z' }),
+      makeTx({ id: 'sp-2', description: 'Spotify', amount: 21.9, date: '2026-11-05T12:00:00.000Z' }),
+      makeTx({ id: 'sp-3', description: 'Spotify', amount: 21.9, date: '2026-12-05T12:00:00.000Z' }),
+    ];
+
+    const result = detectUnflaggedSubscriptions(txs, {
+      todayYmd: '2026-12-27',
+      lookbackMonths: 6,
+      dismissedKeys: ['netflix', 'oldgym', 'spotify'],
+    });
+    expect(result.candidates).toEqual([]);
+    expect(result.dismissedCount).toBe(1);
+  });
+
+  it('handles local Date timezone boundaries, fuzzy future duplicates, malformed future recurring, and legacy null recurringIndefinite', () => {
+    const txs: Transaction[] = [
+      // Past 3 months (including Dec 27 late evening local Date which is Dec 28 UTC in America/Sao_Paulo)
+      makeTx({ id: 'nf-1', description: 'Netflix', amount: 55.9, date: '2026-10-27T12:00:00.000Z' }),
+      makeTx({ id: 'nf-2', description: 'Netflix', amount: 55.9, date: '2026-11-27T12:00:00.000Z' }),
+      makeTx({
+        id: 'nf-3',
+        description: 'Netflix',
+        amount: 55.9,
+        date: new Date(2026, 11, 27, 23, 30, 0),
+        recurringIndefinite: null as unknown as boolean,
+      }),
+      // Local Dec 28 00:15 -> strictly future (dateKey '2026-12-28' > '2026-12-27')
+      makeTx({
+        id: 'fut-local',
+        description: 'PIX*NETFLIX.COM BR',
+        amount: 55.9,
+        type: 'expense',
+        date: new Date(2026, 11, 28, 0, 15, 0),
+      }),
+      // Future malformed recurring (isRecurring=true, missing frequency) must NOT enter futureManualDuplicates
+      makeTx({
+        id: 'fut-rec-malformed',
+        description: 'Netflix',
+        amount: 55.9,
+        date: '2027-01-10T12:00:00.000Z',
+        isRecurring: true,
+      }),
+    ];
+
+    const result = detectUnflaggedSubscriptions(txs, { todayYmd: '2026-12-27' });
+    expect(result.candidates).toHaveLength(1);
+    expect(result.candidates[0]).toMatchObject({
+      key: 'netflix',
+      monthlyAmount: 55.9,
+      averageAmount: 55.9,
+      occurrenceCount: 3,
+      monthKeys: ['2026-10', '2026-11', '2026-12'],
+      latestTxId: 'nf-3',
+      latestDateKey: '2026-12-27',
+      previousState: {
+        isRecurring: false,
+        recurringFrequency: null,
+        recurringIndefinite: null,
+        recurringCount: null,
+      },
+      futureManualDuplicates: [
+        { id: 'fut-local', dateKey: '2026-12-28', amount: 55.9 },
+      ],
+    });
+  });
+
+  it('rejects additional non-array JSON primitives and whitespace-only strings in config parser', () => {
+    expect(parseDismissedSubscriptionsConfig('   \n\t  ')).toEqual([]);
+    expect(parseDismissedSubscriptionsConfig('null')).toEqual([]);
+    expect(parseDismissedSubscriptionsConfig('true')).toEqual([]);
+    expect(parseDismissedSubscriptionsConfig('false')).toEqual([]);
+    expect(parseDismissedSubscriptionsConfig('["a",')).toEqual([]);
+    expect(parseDismissedSubscriptionsConfig(JSON.stringify([{}, [], true, '  ', 'HBO Max', 'hbo max']))).toEqual([
+      'hbo max',
+    ]);
+  });
 });
