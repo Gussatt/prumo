@@ -1,0 +1,399 @@
+import { describe, expect, it } from 'vitest';
+import type { Transaction } from '../db/db';
+import {
+  detectDuplicateTransactions,
+  normalizeDuplicateDescription,
+} from './duplicateDetector';
+
+const makeTx = (overrides: Partial<Transaction> = {}): Transaction => ({
+  id: 'tx-1',
+  amount: 45,
+  type: 'daily',
+  date: '2026-06-10T12:00:00.000Z',
+  tagId: '',
+  isRecurring: false,
+  description: 'Padaria Central',
+  ...overrides,
+});
+
+describe('normalizeDuplicateDescription', () => {
+  it('strips accents, lowers case, collapses punctuation and whitespace', () => {
+    expect(normalizeDuplicateDescription('  Café & Pão — Centro!! ')).toBe('cafe pao centro');
+    expect(normalizeDuplicateDescription('UBER *TRIP 123')).toBe('uber trip 123');
+    expect(normalizeDuplicateDescription('---...   ')).toBe('');
+    expect(normalizeDuplicateDescription('')).toBe('');
+  });
+
+  it('handles null and undefined inputs safely', () => {
+    expect(normalizeDuplicateDescription(null)).toBe('');
+    expect(normalizeDuplicateDescription(undefined)).toBe('');
+  });
+});
+
+describe('detectDuplicateTransactions', () => {
+  it('detects exact duplicate transactions and calculates savings', () => {
+    const txs = [
+      makeTx({ id: 'tx-a', amount: 32.5, date: '2026-06-10', description: 'Almoço Executivo' }),
+      makeTx({ id: 'tx-b', amount: 32.5, date: '2026-06-10', description: 'Almoço Executivo' }),
+    ];
+
+    const result = detectDuplicateTransactions(txs);
+
+    expect(result.clusters).toHaveLength(1);
+    expect(result.duplicateCount).toBe(1);
+    expect(result.potentialSavings).toBe(32.5);
+    expect(result.clusters[0].id).toBe('dupe-tx-a');
+    expect(result.clusters[0].keep.id).toBe('tx-a');
+    expect(result.clusters[0].duplicates.map((d) => d.id)).toEqual(['tx-b']);
+    expect(result.clusters[0].totalWastedAmount).toBe(32.5);
+  });
+
+  it('detects 3-way exact duplicate clusters with integer-cent precision', () => {
+    const txs = [
+      makeTx({ id: 'tx-c', amount: 0.1, date: '2026-06-10', description: 'Taxa Bancaria' }),
+      makeTx({ id: 'tx-a', amount: 0.1, date: '2026-06-10', description: 'Taxa Bancaria' }),
+      makeTx({ id: 'tx-b', amount: 0.1, date: '2026-06-10', description: 'Taxa Bancaria' }),
+    ];
+
+    const result = detectDuplicateTransactions(txs);
+
+    expect(result.clusters).toHaveLength(1);
+    expect(result.duplicateCount).toBe(2);
+    expect(result.clusters[0].keep.id).toBe('tx-a');
+    expect(result.clusters[0].duplicates.map((d) => d.id)).toEqual(['tx-b', 'tx-c']);
+    expect(result.clusters[0].totalWastedAmount).toBe(0.2);
+    expect(result.potentialSavings).toBe(0.2);
+  });
+
+  it('respects default amount tolerance (±R$0.01) and custom tolerance', () => {
+    const txs = [
+      makeTx({ id: 'tx-1', amount: 100.0, description: 'Farmacia Sao Paulo' }),
+      makeTx({ id: 'tx-2', amount: 100.01, description: 'Farmacia Sao Paulo' }),
+      makeTx({ id: 'tx-3', amount: 100.02, description: 'Farmacia Sao Paulo' }),
+    ];
+
+    // Default tolerance = 1 cent: tx-1 (10000) matches tx-2 (10001); tx-3 (10002) is 2 cents from anchor tx-1
+    const defaultResult = detectDuplicateTransactions(txs);
+    expect(defaultResult.clusters).toHaveLength(1);
+    expect(defaultResult.clusters[0].duplicates.map((d) => d.id)).toEqual(['tx-2']);
+
+    // Cross-integer R$0.01 vs R$0.02 boundary and floating-point representation
+    const boundaryResult = detectDuplicateTransactions([
+      makeTx({ id: 'b1', amount: 19.99, description: 'Assinatura App' }),
+      makeTx({ id: 'b2', amount: 20.0, description: 'Assinatura App' }),
+      makeTx({ id: 'b3', amount: 20.01, description: 'Assinatura App' }),
+      makeTx({ id: 'fp1', amount: 0.1 + 0.2, description: 'Selo Correios' }),
+      makeTx({ id: 'fp2', amount: 0.3, description: 'Selo Correios' }),
+    ]);
+    expect(boundaryResult.clusters).toHaveLength(2);
+    const appCluster = boundaryResult.clusters.find((c) => c.keep.id === 'b1');
+    expect(appCluster?.duplicates.map((d) => d.id)).toEqual(['b2']);
+    const fpCluster = boundaryResult.clusters.find((c) => c.keep.id === 'fp1');
+    expect(fpCluster?.duplicates.map((d) => d.id)).toEqual(['fp2']);
+
+    // Strict tolerance = 0 cents: none match
+    const strictResult = detectDuplicateTransactions(txs, { amountToleranceCents: 0 });
+    expect(strictResult.clusters).toHaveLength(0);
+    expect(strictResult.duplicateCount).toBe(0);
+
+    // Wider tolerance = 5 cents: all 3 cluster together
+    const wideResult = detectDuplicateTransactions(txs, { amountToleranceCents: 5 });
+    expect(wideResult.clusters).toHaveLength(1);
+    expect(wideResult.duplicateCount).toBe(2);
+    expect(wideResult.potentialSavings).toBe(200.03);
+  });
+
+  it('respects calendar day difference across month, year, and leap-year boundaries', () => {
+    const txs = [
+      makeTx({ id: 'tx-1', date: '2026-06-30', description: 'Mercado Bom' }),
+      makeTx({ id: 'tx-2', date: '2026-07-01', description: 'Mercado Bom' }),
+      makeTx({ id: 'tx-3', date: '2026-07-03', description: 'Mercado Bom' }),
+    ];
+
+    const result = detectDuplicateTransactions(txs);
+    expect(result.clusters).toHaveLength(1);
+    expect(result.clusters[0].keep.id).toBe('tx-1');
+    expect(result.clusters[0].duplicates.map((d) => d.id)).toEqual(['tx-2']);
+
+    const zeroDayResult = detectDuplicateTransactions(txs, { maxDayDiff: 0 });
+    expect(zeroDayResult.clusters).toHaveLength(0);
+
+    // Dec 31 -> Jan 1 (day diff 1 matches, even with extreme UTC timestamps) vs Dec 30 -> Jan 1 (diff 2 non-match)
+    const yearEndMatch = detectDuplicateTransactions([
+      makeTx({ id: 'ye-1', date: '2026-12-31T23:59:59.000Z', description: 'Ceia Reveillon' }),
+      makeTx({ id: 'ye-2', date: '2027-01-01T00:01:00.000Z', description: 'Ceia Reveillon' }),
+    ]);
+    expect(yearEndMatch.duplicateCount).toBe(1);
+
+    const yearEndNoMatch = detectDuplicateTransactions([
+      makeTx({ id: 'ye-3', date: '2026-12-30T23:59:59.000Z', description: 'Ceia Reveillon' }),
+      makeTx({ id: 'ye-4', date: '2027-01-01T00:01:00.000Z', description: 'Ceia Reveillon' }),
+    ]);
+    expect(yearEndNoMatch.duplicateCount).toBe(0);
+
+    // Leap year Feb 28 -> Mar 1 is 2 days (no match); non-leap year Feb 28 -> Mar 1 is 1 day (match)
+    expect(
+      detectDuplicateTransactions([
+        makeTx({ id: 'ly-1', date: '2024-02-28', description: 'Estacionamento' }),
+        makeTx({ id: 'ly-2', date: '2024-03-01', description: 'Estacionamento' }),
+      ]).duplicateCount,
+    ).toBe(0);
+    expect(
+      detectDuplicateTransactions([
+        makeTx({ id: 'nly-1', date: '2026-02-28', description: 'Estacionamento' }),
+        makeTx({ id: 'nly-2', date: '2026-03-01', description: 'Estacionamento' }),
+      ]).duplicateCount,
+    ).toBe(1);
+  });
+
+  it('matches similar descriptions via accent/case normalization, substring (4 vs 5 chars), and token Jaccard (0.5 vs 0.6)', () => {
+    // Accent + case + punctuation
+    const accentMatch = detectDuplicateTransactions([
+      makeTx({ id: 'a1', description: 'Café, Pão!' }),
+      makeTx({ id: 'a2', description: 'cafe pao' }),
+    ]);
+    expect(accentMatch.duplicateCount).toBe(1);
+
+    // Substring match for length === 5
+    const substringLen5Match = detectDuplicateTransactions([
+      makeTx({ id: 's5-1', description: 'Cafes' }),
+      makeTx({ id: 's5-2', description: 'Cafes Central' }),
+    ]);
+    expect(substringLen5Match.duplicateCount).toBe(1);
+
+    // Longer substring match
+    const substringMatch = detectDuplicateTransactions([
+      makeTx({ id: 's1', description: 'Mercado Livre' }),
+      makeTx({ id: 's2', description: 'Compra Mercado Livre SP' }),
+    ]);
+    expect(substringMatch.duplicateCount).toBe(1);
+
+    // Short (length === 4) substring should NOT match when Jaccard < 0.6
+    const shortNoMatch = detectDuplicateTransactions([
+      makeTx({ id: 'sh1', description: 'Cafe' }),
+      makeTx({ id: 'sh2', description: 'Cafe Central' }),
+    ]);
+    expect(shortNoMatch.duplicateCount).toBe(0);
+
+    // Exact Jaccard 0.6 (3/5) boundary -> match
+    const jaccard06Match = detectDuplicateTransactions([
+      makeTx({ id: 'j06-1', description: 'alpha beta gamma delta' }),
+      makeTx({ id: 'j06-2', description: 'alpha beta gamma epsilon' }),
+    ]);
+    expect(jaccard06Match.duplicateCount).toBe(1);
+
+    // Exact Jaccard 0.5 (2/4) boundary -> no match
+    const jaccard05NoMatch = detectDuplicateTransactions([
+      makeTx({ id: 'j05-1', description: 'alpha beta gamma' }),
+      makeTx({ id: 'j05-2', description: 'alpha beta delta' }),
+    ]);
+    expect(jaccard05NoMatch.duplicateCount).toBe(0);
+
+    // Duplicate repeated tokens inside one description must not inflate Jaccard
+    const repeatedTokenNoMatch = detectDuplicateTransactions([
+      makeTx({ id: 'rt-1', description: 'pix pix pix joao' }),
+      makeTx({ id: 'rt-2', description: 'pix maria' }),
+    ]);
+    expect(repeatedTokenNoMatch.duplicateCount).toBe(0);
+
+    // Different merchants with Jaccard < 0.6 (1/3 = 0.33)
+    const jaccardNoMatch = detectDuplicateTransactions([
+      makeTx({ id: 'd1', description: 'Pix Joao' }),
+      makeTx({ id: 'd2', description: 'Pix Maria' }),
+    ]);
+    expect(jaccardNoMatch.duplicateCount).toBe(0);
+  });
+
+  it('prefers richest metadata for keep (tagId > cardId > longest trimmed desc > earliest dateKey > id)', () => {
+    // tagId beats no tagId
+    const byTag = detectDuplicateTransactions([
+      makeTx({ id: 'tx-1', date: '2026-06-10', description: 'Supermercado Gigante', tagId: '' }),
+      makeTx({ id: 'tx-2', date: '2026-06-11', description: 'Supermercado', tagId: 'tag-food' }),
+    ]);
+    expect(byTag.clusters[0].keep.id).toBe('tx-2');
+    expect(byTag.clusters[0].id).toBe('dupe-tx-2');
+
+    // cardId beats no cardId when tagId is equal
+    const byCard = detectDuplicateTransactions([
+      makeTx({ id: 'tx-1', type: 'credit', date: '2026-06-10', description: 'Uber Trip Centro', cardId: null }),
+      makeTx({ id: 'tx-2', type: 'credit', date: '2026-06-11', description: 'Uber Trip', cardId: 'card-1' }),
+    ]);
+    expect(byCard.clusters[0].keep.id).toBe('tx-2');
+
+    // longest trimmed description wins next
+    const byDescLen = detectDuplicateTransactions([
+      makeTx({ id: 'tx-1', date: '2026-06-10', description: '   Mercado Livre   ' }),
+      makeTx({ id: 'tx-2', date: '2026-06-11', description: 'Mercado Livre Brasil' }),
+    ]);
+    expect(byDescLen.clusters[0].keep.id).toBe('tx-2');
+
+    // earliest dateKey wins next
+    const byDate = detectDuplicateTransactions([
+      makeTx({ id: 'tx-a', date: '2026-06-11', description: 'Padaria Sol' }),
+      makeTx({ id: 'tx-b', date: '2026-06-10', description: 'Padaria Sol' }),
+    ]);
+    expect(byDate.clusters[0].keep.id).toBe('tx-b');
+
+    // full tie-breaking falls back deterministically to smallest id regardless of input order
+    const tieA = makeTx({ id: 'id-10', date: '2026-06-10', description: 'Padaria Sol' });
+    const tieB = makeTx({ id: 'id-20', date: '2026-06-10', description: 'Padaria Sol' });
+    const res1 = detectDuplicateTransactions([tieB, tieA]);
+    const res2 = detectDuplicateTransactions([tieA, tieB]);
+    expect(res1.clusters[0].keep.id).toBe('id-10');
+    expect(res2.clusters[0].keep.id).toBe('id-10');
+    expect(res1.clusters[0].id).toBe(res2.clusters[0].id);
+  });
+
+  it('excludes deleted, virtual, occurrences, recurring, installments, invalid dates/amounts, empty descriptions, and mismatched types', () => {
+    const txs: Transaction[] = [
+      // Soft-deleted
+      makeTx({ id: 'del-1', deletedAt: '2026-06-10T12:00:00Z' }),
+      makeTx({ id: 'del-2' }),
+      // Virtual
+      makeTx({ id: 'virtual-1', description: 'Cafe Diario' }),
+      makeTx({ id: 'real-1', description: 'Cafe Diario' }),
+      // Occurrence id / flag
+      makeTx({ id: 'rec-1__occ_2', description: 'Netflix' }),
+      makeTx({ id: 'rec-base', description: 'Netflix' }),
+      Object.assign(makeTx({ id: 'occ-flag', description: 'Spotify' }), { isOccurrence: true }),
+      makeTx({ id: 'occ-real', description: 'Spotify' }),
+      // Recurring (boolean true and unmapped SQLite truthy 1)
+      makeTx({ id: 'rec-true-1', isRecurring: true, description: 'Aluguel' }),
+      makeTx({ id: 'rec-true-2', isRecurring: false, description: 'Aluguel' }),
+      Object.assign(makeTx({ id: 'rec-num-1', description: 'Internet' }), { isRecurring: 1 }),
+      makeTx({ id: 'rec-num-2', description: 'Internet' }),
+      // Installments
+      makeTx({ id: 'inst-1', installmentGroupId: 'grp-1', description: 'Notebook' }),
+      makeTx({ id: 'inst-2', installmentGroupId: 'grp-1', description: 'Notebook' }),
+      // Invalid / impossible date
+      makeTx({ id: 'bad-date-1', date: '', description: 'Invalid Date' }),
+      makeTx({ id: 'bad-date-2', date: 'not-a-date', description: 'Invalid Date' }),
+      makeTx({ id: 'bad-date-3', date: '2026-02-30', description: 'Impossible Date' }),
+      makeTx({ id: 'bad-date-4', date: '2026-02-30', description: 'Impossible Date' }),
+      // Non-positive, sub-cent, non-finite, or unsafe integer-cent amount
+      makeTx({ id: 'zero-1', amount: 0, description: 'Zero' }),
+      makeTx({ id: 'zero-2', amount: 0, description: 'Zero' }),
+      makeTx({ id: 'neg-1', amount: -20, description: 'Negative' }),
+      makeTx({ id: 'neg-2', amount: -20, description: 'Negative' }),
+      makeTx({ id: 'sub-1', amount: 0.001, description: 'Subcent' }),
+      makeTx({ id: 'sub-2', amount: 0.001, description: 'Subcent' }),
+      makeTx({ id: 'nan-1', amount: Number.NaN, description: 'NaN' }),
+      makeTx({ id: 'nan-2', amount: Number.NaN, description: 'NaN' }),
+      makeTx({ id: 'inf-1', amount: Number.POSITIVE_INFINITY, description: 'Infinity' }),
+      makeTx({ id: 'inf-2', amount: Number.POSITIVE_INFINITY, description: 'Infinity' }),
+      makeTx({ id: 'ninf-1', amount: Number.NEGATIVE_INFINITY, description: 'NegInfinity' }),
+      makeTx({ id: 'ninf-2', amount: Number.NEGATIVE_INFINITY, description: 'NegInfinity' }),
+      makeTx({ id: 'unsafe-1', amount: 1e16, description: 'UnsafeCents' }),
+      makeTx({ id: 'unsafe-2', amount: 1e16, description: 'UnsafeCents' }),
+      // Empty / null normalized descriptions
+      makeTx({ id: 'empty-1', description: '   ' }),
+      makeTx({ id: 'empty-2', description: '---' }),
+      makeTx({ id: 'null-1', description: null as unknown as string }),
+      makeTx({ id: 'null-2', description: undefined as unknown as string }),
+      // Different transaction types
+      makeTx({ id: 'type-inc', type: 'income', amount: 200, description: 'Transferencia Pix' }),
+      makeTx({ id: 'type-exp', type: 'expense', amount: 200, description: 'Transferencia Pix' }),
+      makeTx({ id: 'type-dai', type: 'daily', amount: 200, description: 'Transferencia Pix' }),
+      makeTx({ id: 'type-sav', type: 'savings', amount: 200, description: 'Transferencia Pix' }),
+      makeTx({ id: 'type-crd', type: 'credit', amount: 200, description: 'Transferencia Pix' }),
+    ];
+
+    const result = detectDuplicateTransactions(txs);
+    expect(result.clusters).toEqual([]);
+    expect(result.duplicateCount).toBe(0);
+    expect(result.potentialSavings).toBe(0);
+  });
+
+  it('keeps duplicate clusters isolated per type when types share amount, date, and description', () => {
+    const txs = [
+      makeTx({ id: 'd-1', type: 'daily', amount: 50, date: '2026-06-10', description: 'Pix Teste' }),
+      makeTx({ id: 'e-1', type: 'expense', amount: 50, date: '2026-06-10', description: 'Pix Teste' }),
+      makeTx({ id: 'e-2', type: 'expense', amount: 50, date: '2026-06-10', description: 'Pix Teste' }),
+    ];
+
+    const result = detectDuplicateTransactions(txs);
+    expect(result.clusters).toHaveLength(1);
+    expect(result.clusters[0].type).toBe('expense');
+    expect(result.clusters[0].keep.id).toBe('e-1');
+    expect(result.clusters[0].duplicates.map((d) => d.id)).toEqual(['e-2']);
+  });
+
+  it('prevents single-linkage chaining across 4 rows by date and by amount', () => {
+    const dateChainTxs = [
+      makeTx({ id: 'd1', date: '2026-06-01', amount: 12, description: 'Cafe Express' }),
+      makeTx({ id: 'd2', date: '2026-06-02', amount: 12, description: 'Cafe Express', tagId: 'tag-1' }),
+      makeTx({
+        id: 'd3',
+        date: '2026-06-03',
+        amount: 12,
+        description: 'Cafe Express Especial',
+        tagId: 'tag-1',
+        cardId: 'card-1',
+      }),
+      makeTx({ id: 'd4', date: '2026-06-04', amount: 12, description: 'Cafe Express' }),
+    ];
+
+    const dateResult = detectDuplicateTransactions(dateChainTxs);
+
+    // Must form two separate 2-item clusters ({d1, d2} and {d3, d4}) rather than chaining all 4 into 1 cluster
+    expect(dateResult.clusters).toHaveLength(2);
+    expect(dateResult.duplicateCount).toBe(2);
+    expect(dateResult.potentialSavings).toBe(24);
+    expect(dateResult.clusters[0].keep.id).toBe('d3');
+    expect(dateResult.clusters[0].duplicates.map((d) => d.id)).toEqual(['d4']);
+    expect(dateResult.clusters[1].keep.id).toBe('d2');
+    expect(dateResult.clusters[1].duplicates.map((d) => d.id)).toEqual(['d1']);
+
+    // Amount chaining across 4 consecutive cents must also split into two 2-item clusters
+    const amountChainTxs = [
+      makeTx({ id: 'a1', date: '2026-06-10', amount: 10.0, description: 'Lanche Rapido' }),
+      makeTx({ id: 'a2', date: '2026-06-10', amount: 10.01, description: 'Lanche Rapido' }),
+      makeTx({ id: 'a3', date: '2026-06-10', amount: 10.02, description: 'Lanche Rapido' }),
+      makeTx({ id: 'a4', date: '2026-06-10', amount: 10.03, description: 'Lanche Rapido' }),
+    ];
+
+    const amountResult = detectDuplicateTransactions(amountChainTxs);
+    expect(amountResult.clusters).toHaveLength(2);
+    expect(amountResult.duplicateCount).toBe(2);
+    expect(amountResult.potentialSavings).toBe(20.04);
+    // Clusters sort by date desc, then totalWastedAmount desc (10.03 > 10.01)
+    expect(amountResult.clusters.map((c) => [c.keep.id, ...c.duplicates.map((d) => d.id)])).toEqual([
+      ['a3', 'a4'],
+      ['a1', 'a2'],
+    ]);
+  });
+
+  it('sanitizes negative and non-finite options and sorts clusters by date desc then wasted desc then id asc', () => {
+    const txs = [
+      makeTx({ id: 'old-1', date: '2026-05-01', amount: 200, description: 'Aluguel Extra' }),
+      makeTx({ id: 'old-2', date: '2026-05-01', amount: 200, description: 'Aluguel Extra' }),
+      makeTx({ id: 'new-sm-1', date: '2026-06-10', amount: 20, description: 'Cafe Dia' }),
+      makeTx({ id: 'new-sm-2', date: '2026-06-10', amount: 20, description: 'Cafe Dia' }),
+      makeTx({ id: 'new-lg-1', date: '2026-06-10', amount: 90, description: 'Jantar Fora' }),
+      makeTx({ id: 'new-lg-2', date: '2026-06-10', amount: 90, description: 'Jantar Fora' }),
+    ];
+
+    const sorted = detectDuplicateTransactions(txs);
+    expect(sorted.clusters.map((c) => c.keep.id)).toEqual(['new-lg-1', 'new-sm-1', 'old-1']);
+
+    // Negative options clamp to 0 (strict exact amount and exact same day)
+    const clamped = detectDuplicateTransactions(
+      [
+        makeTx({ id: 'c1', date: '2026-06-10', amount: 10.0, description: 'Padaria' }),
+        makeTx({ id: 'c2', date: '2026-06-11', amount: 10.01, description: 'Padaria' }),
+      ],
+      { amountToleranceCents: -5, maxDayDiff: -2 },
+    );
+    expect(clamped.clusters).toHaveLength(0);
+
+    // Non-finite options fall back to defaults (1 cent, 1 day)
+    const fallback = detectDuplicateTransactions(
+      [
+        makeTx({ id: 'f1', date: '2026-06-10', amount: 10.0, description: 'Padaria' }),
+        makeTx({ id: 'f2', date: '2026-06-11', amount: 10.01, description: 'Padaria' }),
+      ],
+      { amountToleranceCents: Number.NaN, maxDayDiff: Number.POSITIVE_INFINITY },
+    );
+    expect(fallback.duplicateCount).toBe(1);
+  });
+});
