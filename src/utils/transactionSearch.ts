@@ -1,5 +1,6 @@
 import type { CreditCard, Tag, Transaction } from '../db/db';
 import { getDateKey } from './dateKey';
+import { parseSearchFilters, type AmountFilter } from './searchFilterParser';
 
 export interface TransactionSearchHit {
   transaction: Transaction;
@@ -34,6 +35,21 @@ function buildAmountSearchTokens(amount: number): string {
   return `${raw} ${fixedDot} ${fixedComma} ${intPart}`;
 }
 
+function matchesAmountFilter(amountCents: number, filter: AmountFilter): boolean {
+  switch (filter.op) {
+    case '>':
+      return amountCents > filter.cents;
+    case '>=':
+      return amountCents >= filter.cents;
+    case '<':
+      return amountCents < filter.cents;
+    case '<=':
+      return amountCents <= filter.cents;
+    case '=':
+      return amountCents === filter.cents;
+  }
+}
+
 export function searchTransactions(params: {
   query: string;
   transactions: Transaction[];
@@ -42,13 +58,20 @@ export function searchTransactions(params: {
   limit?: number;
 }): TransactionSearchHit[] {
   const { query, transactions, tags, creditCards, limit = 25 } = params;
-  const normalizedQuery = normalizeSearchText(query);
-  if (!normalizedQuery || limit <= 0) {
+  if (!query.trim() || limit <= 0) {
     return [];
   }
 
-  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
-  if (tokens.length === 0) {
+  const parsed = parseSearchFilters(query);
+  if (parsed.hasInvalidFilter) {
+    return [];
+  }
+
+  if (
+    !parsed.hasFilters &&
+    parsed.freeTextTokens.length === 0 &&
+    parsed.quotedPhrases.length === 0
+  ) {
     return [];
   }
 
@@ -62,44 +85,91 @@ export function searchTransactions(params: {
     cardMap.set(card.id, card);
   }
 
+  const needTextMatch = parsed.freeTextTokens.length > 0 || parsed.quotedPhrases.length > 0;
   const matched: { hit: TransactionSearchHit; dateKey: string }[] = [];
 
   for (const tx of transactions) {
     if (!tx.id || tx.id.startsWith('virtual-')) continue;
 
-    const tag = tx.tagId ? tagMap.get(tx.tagId) : undefined;
-    const card = tx.cardId ? cardMap.get(tx.cardId) : undefined;
-    const tagName = tag?.name ?? '';
-    const tagColor = tag?.color ?? null;
-    const cardName = card?.name ?? '';
+    if (parsed.untagged && tx.tagId && tagMap.has(tx.tagId)) {
+      continue;
+    }
 
-    const haystack = [
-      normalizeSearchText(tx.description ?? ''),
-      normalizeSearchText(tagName),
-      normalizeSearchText(cardName),
-      TYPE_KEYWORDS[tx.type] ?? '',
-      buildAmountSearchTokens(tx.amount),
-    ].join(' ');
+    if (
+      parsed.typeFilters.length > 0 &&
+      !parsed.typeFilters.every((expectedType) => tx.type === expectedType)
+    ) {
+      continue;
+    }
 
-    let allMatch = true;
-    for (const token of tokens) {
-      if (!haystack.includes(token)) {
-        allMatch = false;
-        break;
+    const dateKey = getDateKey(tx.date);
+    if (
+      parsed.monthFilters.length > 0 &&
+      !parsed.monthFilters.every((month) => dateKey.slice(0, 7) === month)
+    ) {
+      continue;
+    }
+
+    if (parsed.amountFilters.length > 0) {
+      const amountCents = Math.round(Math.abs(Number(tx.amount) || 0) * 100);
+      if (!parsed.amountFilters.every((filter) => matchesAmountFilter(amountCents, filter))) {
+        continue;
       }
     }
 
-    if (allMatch) {
-      matched.push({
-        hit: {
-          transaction: tx,
-          tagName,
-          tagColor,
-          cardName,
-        },
-        dateKey: getDateKey(tx.date),
-      });
+    const tag = tx.tagId ? tagMap.get(tx.tagId) : undefined;
+    const tagName = tag?.name ?? '';
+    const normalizedTagName = normalizeSearchText(tagName);
+
+    if (
+      parsed.tagFilters.length > 0 &&
+      !parsed.tagFilters.every((tagFilter) => normalizedTagName.includes(tagFilter))
+    ) {
+      continue;
     }
+
+    const card = tx.cardId ? cardMap.get(tx.cardId) : undefined;
+    const tagColor = tag?.color ?? null;
+    const cardName = card?.name ?? '';
+
+    if (needTextMatch) {
+      const haystack = [
+        normalizeSearchText(tx.description ?? ''),
+        normalizedTagName,
+        normalizeSearchText(cardName),
+        TYPE_KEYWORDS[tx.type] ?? '',
+        buildAmountSearchTokens(tx.amount),
+      ].join(' ');
+
+      let allMatch = true;
+      for (const phrase of parsed.quotedPhrases) {
+        if (!haystack.includes(phrase)) {
+          allMatch = false;
+          break;
+        }
+      }
+      if (allMatch) {
+        for (const token of parsed.freeTextTokens) {
+          if (!haystack.includes(token)) {
+            allMatch = false;
+            break;
+          }
+        }
+      }
+      if (!allMatch) {
+        continue;
+      }
+    }
+
+    matched.push({
+      hit: {
+        transaction: tx,
+        tagName,
+        tagColor,
+        cardName,
+      },
+      dateKey,
+    });
   }
 
   matched.sort((a, b) => {
