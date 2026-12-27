@@ -149,8 +149,8 @@ export default function LoginScreen() {
         )}
 
         {(lockoutSecs > 0 || errorMsg) && (
-          <View style={[styles.errorBox, { borderColor: colors.red }]}>
-            <Text style={[styles.errorText, { color: colors.red }]}>
+          <View style={[styles.errorBox, { borderColor: isDark ? colors.redDark : colors.red }]}>
+            <Text style={[styles.errorText, { color: isDark ? colors.redDark : colors.red }]}>
               {lockoutSecs > 0 ? resolveError(`rate_limit:${lockoutSecs}`) : errorMsg}
             </Text>
           </View>
@@ -264,7 +264,7 @@ export default function LoginScreen() {
         </View>
 
         <Pressable onPress={() => router.replace('/')} style={styles.offlineBtn}>
-          <ShieldCheck size={16} color={colors.green} />
+          <ShieldCheck size={16} color={isDark ? colors.greenDark : colors.green} />
           <Text style={[styles.offlineText, { color: colors.textSecondary }]}>
             {t('auth.continue_local')}
           </Text>

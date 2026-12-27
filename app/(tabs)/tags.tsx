@@ -972,8 +972,8 @@ export default function TagsScreen() {
               }}
               style={styles.menuOption}
             >
-              <Trash2 size={16} color={colors.red} />
-              <Text style={[styles.menuOptionText, { color: colors.red }]}>
+              <Trash2 size={16} color={overColor} />
+              <Text style={[styles.menuOptionText, { color: overColor }]}>
                 {isPt ? 'Apagar' : 'Delete'}
               </Text>
             </Pressable>

@@ -78,6 +78,7 @@ import { detectDuplicateTransactions } from '../../src/utils/duplicateDetector';
 import { restoreBackup, type BackupRestoreMode } from '../../src/services/backupRestore';
 import { BankImportModal } from '../../src/components/Import/BankImportModal';
 import { DuplicateCleanupModal } from '../../src/components/Menu/DuplicateCleanupModal';
+import { toDateKey } from '../../src/utils/dateKey';
 
 type SettingIconProps = { size?: number; color?: string };
 
@@ -148,6 +149,7 @@ const SettingItem = ({
 export default function MenuScreen() {
   const router = useRouter();
   const { colors, isDark } = useAppTheme();
+  const dangerColor = isDark ? colors.redDark : colors.red;
   const { toggleTheme } = useTheme();
   const { language, setLanguage, t } = useLanguage();
   const { hideBalances } = usePrivacy();
@@ -332,7 +334,7 @@ export default function MenuScreen() {
       });
 
       if (Platform.OS === 'web') {
-        const filename = `prumo-backup-${new Date().toISOString().slice(0, 10)}.json`;
+        const filename = `prumo-backup-${toDateKey(new Date())}.json`;
         downloadTextFileOnWeb(filename, json, 'application/json;charset=utf-8');
         appAlert(t('common.success'), filename);
       } else {
@@ -355,7 +357,7 @@ export default function MenuScreen() {
       ]);
       const csv = transactionsToCsv(transactions, tags);
       if (Platform.OS === 'web') {
-        const filename = `prumo-transactions-${new Date().toISOString().slice(0, 10)}.csv`;
+        const filename = `prumo-transactions-${toDateKey(new Date())}.csv`;
         downloadTextFileOnWeb(filename, csv, 'text/csv;charset=utf-8');
         appAlert(t('common.success'), filename);
       } else {
@@ -620,7 +622,7 @@ export default function MenuScreen() {
                   icon={Trash2}
                   label={t('cloud.delete_account')}
                   value={t('cloud.delete_account_sub')}
-                  color={colors.red}
+                  color={dangerColor}
                   onClick={handleDeleteCloudAccount}
                   isLast
                 />
@@ -767,7 +769,7 @@ export default function MenuScreen() {
               icon={AlertTriangle}
               label={t('menu.reset_account')}
               value={t('menu.reset_account_sub')}
-              color={colors.red}
+              color={dangerColor}
               onClick={handleReset}
               isLast
             />
@@ -776,7 +778,10 @@ export default function MenuScreen() {
         </FadeSlideIn>
 
         <View style={[styles.privacyFooter, { borderColor: colors.border }]}>
-          <ShieldCheck size={18} color={user ? colors.green : colors.brand} />
+          <ShieldCheck
+            size={18}
+            color={user ? (isDark ? colors.greenDark : colors.green) : colors.brand}
+          />
           <Text style={[styles.privacyText, { color: colors.textSecondary }]}>
             {user ? t('menu.cloud_sync_note') : t('menu.local_first_note')}
           </Text>
@@ -913,11 +918,11 @@ export default function MenuScreen() {
                 <View
                   style={[
                     styles.errorBanner,
-                    { backgroundColor: `${colors.red}18`, borderColor: colors.red },
+                    { backgroundColor: `${dangerColor}18`, borderColor: dangerColor },
                   ]}
                 >
-                  <AlertTriangle size={16} color={colors.red} />
-                  <Text style={[styles.errorBannerText, { color: colors.red }]}>
+                  <AlertTriangle size={16} color={dangerColor} />
+                  <Text style={[styles.errorBannerText, { color: dangerColor }]}>
                     {importError}
                   </Text>
                 </View>
@@ -1009,7 +1014,8 @@ export default function MenuScreen() {
                     {(['merge', 'replace'] as const).map((modeOption) => {
                       const selected = importMode === modeOption;
                       const isReplace = modeOption === 'replace';
-                      const activeAccent = isReplace ? colors.red : colors.primary;
+                      const activeAccent = isReplace ? dangerColor : colors.primary;
+                      const radioAccent = isReplace ? colors.red : colors.primary;
                       return (
                         <Pressable
                           key={modeOption}
@@ -1027,8 +1033,8 @@ export default function MenuScreen() {
                             style={[
                               styles.modeRadio,
                               {
-                                borderColor: selected ? activeAccent : colors.textSecondary,
-                                backgroundColor: selected ? activeAccent : 'transparent',
+                                borderColor: selected ? radioAccent : colors.textSecondary,
+                                backgroundColor: selected ? radioAccent : 'transparent',
                               },
                             ]}
                           >
@@ -1044,7 +1050,7 @@ export default function MenuScreen() {
                               style={{
                                 fontSize: 15,
                                 fontWeight: '700',
-                                color: selected && isReplace ? colors.red : colors.textPrimary,
+                                color: selected && isReplace ? dangerColor : colors.textPrimary,
                               }}
                             >
                               {isReplace ? t('backup.mode_replace') : t('backup.mode_merge')}
@@ -1071,11 +1077,11 @@ export default function MenuScreen() {
                     <View
                       style={[
                         styles.errorBanner,
-                        { backgroundColor: `${colors.red}18`, borderColor: colors.red },
+                        { backgroundColor: `${dangerColor}18`, borderColor: dangerColor },
                       ]}
                     >
-                      <AlertTriangle size={16} color={colors.red} />
-                      <Text style={[styles.errorBannerText, { color: colors.red }]}>
+                      <AlertTriangle size={16} color={dangerColor} />
+                      <Text style={[styles.errorBannerText, { color: dangerColor }]}>
                         {importError}
                       </Text>
                     </View>

@@ -62,7 +62,7 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
   onAddMovement,
   onEditMovement,
 }) => {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const { language } = useLanguage();
   const isPt = language === 'pt';
 
@@ -297,11 +297,11 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                 ]}
               >
                 <View style={styles.forecastHeader}>
-                  <AppIcon name="previsao_diario" size={18} color={colors.pink} />
+                  <AppIcon name="previsao_diario" size={18} color={isDark ? colors.pinkDark : colors.pink} />
                   <Text style={[styles.forecastTitle, { color: colors.textPrimary }]}>
                     {isPt ? 'Meta diária' : 'Daily target'}
                   </Text>
-                  <Text style={[styles.forecastAmount, { color: colors.pink }]}>
+                  <Text style={[styles.forecastAmount, { color: isDark ? colors.pinkDark : colors.pink }]}>
                     {formatCurrency(dailyPredictionValue, language)}
                   </Text>
                 </View>
@@ -363,7 +363,10 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                           )}
                           {card && (
                             <View style={styles.metaBadge}>
-                              <CardIcon size={11} color={card.color || colors.purple} />
+                              <CardIcon
+                                size={11}
+                                color={card.color || (isDark ? colors.purpleDark : colors.purple)}
+                              />
                               <Text style={[styles.metaText, { color: colors.textSecondary }]}>
                                 {card.name}
                               </Text>
@@ -378,7 +381,12 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                       style={[
                         styles.txAmount,
                         {
-                          color: tx.type === 'income' ? colors.green : colors.textPrimary,
+                          color:
+                            tx.type === 'income'
+                              ? isDark
+                                ? colors.greenDark
+                                : colors.green
+                              : colors.textPrimary,
                         },
                       ]}
                     >

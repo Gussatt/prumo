@@ -65,7 +65,15 @@ export default function SignUpScreen() {
 
   const pwCheck = useMemo(() => validatePassword(password), [password]);
   const strengthColor =
-    pwCheck.score <= 1 ? colors.red : pwCheck.score <= 2 ? colors.yellow : colors.green;
+    pwCheck.score <= 1
+      ? isDark
+        ? colors.redDark
+        : colors.red
+      : pwCheck.score <= 2
+        ? colors.yellow
+        : isDark
+          ? colors.greenDark
+          : colors.green;
 
   const resolveError = (code?: string) => {
     if (!code) return t('auth.generic_error');
@@ -161,8 +169,8 @@ export default function SignUpScreen() {
         )}
 
         {(lockoutSecs > 0 || errorMsg) && (
-          <View style={[styles.errorBox, { borderColor: colors.red }]}>
-            <Text style={[styles.errorText, { color: colors.red }]}>
+          <View style={[styles.errorBox, { borderColor: isDark ? colors.redDark : colors.red }]}>
+            <Text style={[styles.errorText, { color: isDark ? colors.redDark : colors.red }]}>
               {lockoutSecs > 0 ? resolveError(`rate_limit:${lockoutSecs}`) : errorMsg}
             </Text>
           </View>
@@ -236,10 +244,10 @@ export default function SignUpScreen() {
                 ))}
               </View>
               <View style={styles.rulesRow}>
-                <RulePill ok={pwCheck.hasMinLength} label="8+" colors={colors} />
-                <RulePill ok={pwCheck.hasUpper} label="A-Z" colors={colors} />
-                <RulePill ok={pwCheck.hasLower} label="a-z" colors={colors} />
-                <RulePill ok={pwCheck.hasNumber} label="0-9" colors={colors} />
+                <RulePill ok={pwCheck.hasMinLength} label="8+" colors={colors} isDark={isDark} />
+                <RulePill ok={pwCheck.hasUpper} label="A-Z" colors={colors} isDark={isDark} />
+                <RulePill ok={pwCheck.hasLower} label="a-z" colors={colors} isDark={isDark} />
+                <RulePill ok={pwCheck.hasNumber} label="0-9" colors={colors} isDark={isDark} />
               </View>
             </View>
           )}
@@ -324,19 +332,32 @@ export default function SignUpScreen() {
   );
 }
 
-const RulePill = ({ ok, label, colors }: { ok: boolean; label: string; colors: AppColors }) => (
-  <View
-    style={[
-      styles.rulePill,
-      { borderColor: ok ? colors.green : colors.border },
-    ]}
-  >
-    {ok && <Check size={11} color={colors.green} />}
-    <Text style={{ fontSize: 11, fontWeight: '600', color: ok ? colors.green : colors.textSecondary }}>
-      {label}
-    </Text>
-  </View>
-);
+const RulePill = ({
+  ok,
+  label,
+  colors,
+  isDark,
+}: {
+  ok: boolean;
+  label: string;
+  colors: AppColors;
+  isDark: boolean;
+}) => {
+  const okColor = isDark ? colors.greenDark : colors.green;
+  return (
+    <View
+      style={[
+        styles.rulePill,
+        { borderColor: ok ? okColor : colors.border },
+      ]}
+    >
+      {ok && <Check size={11} color={okColor} />}
+      <Text style={{ fontSize: 11, fontWeight: '600', color: ok ? okColor : colors.textSecondary }}>
+        {label}
+      </Text>
+    </View>
+  );
+};
 
 const styles = StyleSheet.create({
   container: { flex: 1 },

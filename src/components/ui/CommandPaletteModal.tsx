@@ -862,7 +862,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                     }}
                     onHoverIn={Platform.OS === 'web' ? () => setSelectedIndex(flatIdx) : undefined}
                     accessibilityRole="button"
-                    accessibilityLabel={`${label} ${formatCurrency(hit.transaction.amount, language)}`}
+                    accessibilityLabel={`${label} ${formatMoney(hit.transaction.amount, language)}`}
                     style={({ pressed, hovered }: WebPressableState) => [
                       styles.row,
                       {

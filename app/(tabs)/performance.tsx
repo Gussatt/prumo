@@ -33,7 +33,7 @@ import { BalanceMovementsDrawer, type DrawerFilterType } from '../../src/compone
 import { MovementModal } from '../../src/components/Forms/MovementModal';
 import { AnimatedProgressBar, FadeSlideIn } from '../../src/components/ui/Motion';
 import { getDirectionOffset } from '../../src/utils/motionConfig';
-import { formatCurrency, formatMonthShort } from '../../src/utils/format';
+import { formatMonthShort } from '../../src/utils/format';
 import { expandRecurringTransactions } from '../../src/utils/recurrence';
 import { computeDailyAverage } from '../../src/utils/ledgerEngine';
 import { getDateKey, parseDateKey, toDateKey } from '../../src/utils/dateKey';
@@ -208,8 +208,9 @@ function computeRemainingVirtualDaily(
 
 export default function PerformanceScreen() {
   const [currentDate, setCurrentDate] = useState(() => new Date());
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
+  const { formatMoney } = usePrivacy();
   const isPt = language === 'pt';
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -516,7 +517,7 @@ export default function PerformanceScreen() {
                     <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>-</Text>
                     <AppIcon name="cartao" size={14} />
                     <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>-</Text>
-                    <AppIcon name="previsao_diario" size={14} color={colors.pink} />
+                    <AppIcon name="previsao_diario" size={14} color={isDark ? colors.pinkDark : colors.pink} />
                   </View>
                 }
               />
@@ -528,10 +529,10 @@ export default function PerformanceScreen() {
                 math={
                   <View style={styles.mathRow}>
                     <AppIcon name="economia" size={14} />
-                    <View style={[styles.progressTrack, { borderColor: colors.lightGreen }]}>
+                    <View style={[styles.progressTrack, { borderColor: isDark ? colors.lightGreenDark : colors.lightGreen }]}>
                       <AnimatedProgressBar
                         percent={clampedSavedPercent}
-                        color={colors.lightGreen}
+                        color={isDark ? colors.lightGreenDark : colors.lightGreen}
                         style={styles.progressFill}
                       />
                     </View>
@@ -552,7 +553,7 @@ export default function PerformanceScreen() {
                     <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>+</Text>
                     <AppIcon name="cartao" size={14} />
                     <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>+</Text>
-                    <AppIcon name="previsao_diario" size={14} color={colors.pink} />
+                    <AppIcon name="previsao_diario" size={14} color={isDark ? colors.pinkDark : colors.pink} />
                   </View>
                 }
               />
@@ -571,9 +572,9 @@ export default function PerformanceScreen() {
                 }
                 subvalue={
                   <View style={[styles.mathRow, { gap: 5 }]}>
-                    <AppIcon name="previsao_diario" size={14} color={colors.pink} />
+                    <AppIcon name="previsao_diario" size={14} color={isDark ? colors.pinkDark : colors.pink} />
                     <Text style={[styles.metricCardSub, { color: colors.textSecondary }]}>
-                      {formatCurrency(dailyPlanned, language)}
+                      {formatMoney(dailyPlanned, language)}
                     </Text>
                   </View>
                 }
@@ -683,7 +684,7 @@ export default function PerformanceScreen() {
               ]}
             >
               <View style={styles.movementLeft}>
-                <AppIcon name="previsao_diario" size={18} color={colors.pink} />
+                <AppIcon name="previsao_diario" size={18} color={isDark ? colors.pinkDark : colors.pink} />
                 <Text style={[styles.movementLabel, { color: colors.textPrimary }]}>
                   {isPt
                     ? `Meta diária x ${remainingDailyCount}`
@@ -691,7 +692,7 @@ export default function PerformanceScreen() {
                 </Text>
               </View>
               <Text style={[styles.movementValue, { color: colors.textPrimary }]}>
-                {formatCurrency(remainingVirtualDaily, language)}
+                {formatMoney(remainingVirtualDaily, language)}
               </Text>
             </Pressable>
           </View>

@@ -563,9 +563,9 @@ export const TagEditorModal: React.FC<Props> = ({
               {tag && (
                 <Pressable
                   onPress={handleDelete}
-                  style={[styles.deleteBtn, { borderColor: colors.red }]}
+                  style={[styles.deleteBtn, { borderColor: isDark ? colors.redDark : colors.red }]}
                 >
-                  <Text style={[styles.deleteText, { color: colors.red }]}>
+                  <Text style={[styles.deleteText, { color: isDark ? colors.redDark : colors.red }]}>
                     {t('common.delete')}
                   </Text>
                 </Pressable>

@@ -16,7 +16,7 @@ const DIVISOR_OPTIONS = [28, 30, 31] as const;
 
 export default function DailyCalculationScreen() {
   const router = useRouter();
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
   const insets = useSafeAreaInsets();
   const [isDivisorOpen, setIsDivisorOpen] = useState(false);
@@ -120,7 +120,7 @@ export default function DailyCalculationScreen() {
                 </Text>
               </Pressable>
               <Pressable onPress={() => handleDelete(cat)} style={styles.deleteIconBtn} hitSlop={8}>
-                <Trash2 size={20} color={colors.red} />
+                <Trash2 size={20} color={isDark ? colors.redDark : colors.red} />
               </Pressable>
             </View>
           ))

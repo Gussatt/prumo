@@ -422,7 +422,7 @@ export default function TransactionsPage() {
             style={[
               styles.txAmount,
               styles.tabularNums,
-              { color: tx.type === 'income' ? colors.green : colors.textPrimary },
+              { color: tx.type === 'income' ? (isDark ? colors.greenDark : colors.green) : colors.textPrimary },
             ]}
           >
             {formatMoney(Number(tx.amount), language)}
@@ -511,9 +511,9 @@ export default function TransactionsPage() {
           <View style={styles.filterChipLeft}>
             {filter === 'all' ? (
               <View style={styles.dotsRow}>
-                <View style={[styles.dot, { backgroundColor: colors.green }]} />
-                <View style={[styles.dot, { backgroundColor: colors.red }]} />
-                <View style={[styles.dot, { backgroundColor: colors.pink }]} />
+                <View style={[styles.dot, { backgroundColor: isDark ? colors.greenDark : colors.green }]} />
+                <View style={[styles.dot, { backgroundColor: isDark ? colors.redDark : colors.red }]} />
+                <View style={[styles.dot, { backgroundColor: isDark ? colors.pinkDark : colors.pink }]} />
               </View>
             ) : (
               <TypeIcon type={filter as TransactionType} size={18} />

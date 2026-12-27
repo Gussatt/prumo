@@ -404,7 +404,11 @@ class SheetingSQLiteDB {
       this.suppressEvents = previous;
       this.pendingChangedTables = previousPending;
     }
-    dbEvents.next(changedTables && changedTables.size > 0 ? changedTables : undefined);
+    if (changedTables === null) {
+      dbEvents.next(undefined);
+    } else if (changedTables.size > 0) {
+      dbEvents.next(changedTables);
+    }
   }
 
   isWebMemoryFallback(): boolean {

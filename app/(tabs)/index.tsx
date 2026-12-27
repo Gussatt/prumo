@@ -68,7 +68,7 @@ interface DailyEntry {
 }
 
 export default function LedgerScreen() {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
   const { hideBalances, togglePrivacy } = usePrivacy();
   const router = useRouter();
@@ -605,9 +605,9 @@ export default function LedgerScreen() {
             <View style={styles.filterIconWrapper}>
               {filter === 'all' ? (
                 <View style={{ flexDirection: 'row', gap: 3 }}>
-                  <View style={[styles.dot, { backgroundColor: colors.green }]} />
-                  <View style={[styles.dot, { backgroundColor: colors.red }]} />
-                  <View style={[styles.dot, { backgroundColor: colors.pink }]} />
+                  <View style={[styles.dot, { backgroundColor: isDark ? colors.greenDark : colors.green }]} />
+                  <View style={[styles.dot, { backgroundColor: isDark ? colors.redDark : colors.red }]} />
+                  <View style={[styles.dot, { backgroundColor: isDark ? colors.pinkDark : colors.pink }]} />
                 </View>
               ) : (
                 <TypeIcon type={filter as TransactionType} size={16} />
@@ -686,7 +686,16 @@ export default function LedgerScreen() {
                 <Text
                   style={[
                     styles.openingValue,
-                    { color: openingBalance < 0 ? colors.red : colors.green },
+                    {
+                      color:
+                        openingBalance < 0
+                          ? isDark
+                            ? colors.redDark
+                            : colors.red
+                          : isDark
+                            ? colors.greenDark
+                            : colors.green,
+                    },
                   ]}
                 >
                   {formatCurrency(openingBalance, language)}
