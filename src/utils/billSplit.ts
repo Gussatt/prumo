@@ -53,7 +53,12 @@ export function parseSplitPercent(raw: number | string | undefined | null): numb
 
 export function calculateBillSplit(input: BillSplitInput): BillSplitResult {
   const { mode } = input;
-  const totalCents = Math.max(0, Math.round((Number.isFinite(input.total) ? input.total : 0) * 100));
+  const rawTotalCents =
+    typeof input.total === 'number' && Number.isFinite(input.total)
+      ? Math.round(input.total * 100)
+      : Number.NaN;
+  const isTotalValid = Number.isSafeInteger(rawTotalCents) && rawTotalCents > 0;
+  const totalCents = isTotalValid ? rawTotalCents : 0;
   const totalAmount = totalCents / 100;
   const userAbsorbsRemainder = input.userAbsorbsRemainder ?? true;
 
@@ -67,7 +72,7 @@ export function calculateBillSplit(input: BillSplitInput): BillSplitResult {
     ? Math.min(MAX_SPLIT_PEOPLE, Math.max(MIN_SPLIT_PEOPLE, Math.trunc(rawPeople)))
     : MIN_SPLIT_PEOPLE;
 
-  if (totalCents <= 0) {
+  if (!isTotalValid) {
     return {
       valid: false,
       errorCode: 'invalid_total',
@@ -109,9 +114,12 @@ export function calculateBillSplit(input: BillSplitInput): BillSplitResult {
 
   if (mode === 'custom_amount') {
     const rawCustom = input.customAmount ?? 0;
-    const customAmountCents = Number.isFinite(rawCustom) ? Math.round(rawCustom * 100) : 0;
+    const customAmountCents =
+      typeof rawCustom === 'number' && Number.isFinite(rawCustom)
+        ? Math.round(rawCustom * 100)
+        : Number.NaN;
 
-    if (!Number.isFinite(rawCustom) || customAmountCents <= 0) {
+    if (!Number.isSafeInteger(customAmountCents) || customAmountCents <= 0) {
       return {
         valid: false,
         errorCode: 'invalid_custom_amount',
@@ -175,7 +183,12 @@ export function calculateBillSplit(input: BillSplitInput): BillSplitResult {
     };
   }
 
-  const userShareCents = Math.round((totalCents * parsedPercent) / 100);
+  const scaledPercent = totalCents * parsedPercent;
+  const rawUserShareCents =
+    Number.isFinite(scaledPercent) && scaledPercent <= Number.MAX_SAFE_INTEGER
+      ? Math.round(scaledPercent / 100)
+      : Math.round((totalCents / 100) * parsedPercent);
+  const userShareCents = Math.min(totalCents, Math.max(0, rawUserShareCents));
   const othersTotalCents = totalCents - userShareCents;
 
   return {
@@ -200,7 +213,10 @@ export interface FormatSplitNoteParams {
   percent?: number | string;
 }
 
-function formatPercentLabel(percent: number | string | undefined, language: Language): string {
+export function formatSplitPercent(
+  percent: number | string | undefined,
+  language: Language = 'pt'
+): string {
   const parsed = parseSplitPercent(percent);
   const safe = parsed !== null && Number.isFinite(parsed) ? parsed : 0;
   const rounded = Number(safe.toFixed(2));
@@ -223,7 +239,7 @@ export function formatSplitNote(params: FormatSplitNoteParams): string {
   }
 
   if (params.mode === 'custom_percent') {
-    const pct = formatPercentLabel(params.percent, language);
+    const pct = formatSplitPercent(params.percent, language);
     return language === 'pt'
       ? `[${prefix} ${pct} de ${totalFormatted}]`
       : `[${prefix} ${pct} of ${totalFormatted}]`;
@@ -232,7 +248,8 @@ export function formatSplitNote(params: FormatSplitNoteParams): string {
   return `[${prefix} ${totalFormatted}]`;
 }
 
-const SPLIT_NOTE_REGEX = /\s*\[(?:div\.|split)\s+[^\]]+\]\s*/gi;
+const SPLIT_NOTE_REGEX =
+  /\s*\[(?:div\.|split)\s+(?:(?:\d+\/\d+|\d+(?:[.,]\d+)?%)\s+(?:de|of)\s+[^\]\n]+|[^\]\n]*R\$\s*\d[^\]\n]*)\]\s*/gi;
 
 export function stripSplitNote(description: string): string {
   return (description || '').replace(SPLIT_NOTE_REGEX, ' ').trim();

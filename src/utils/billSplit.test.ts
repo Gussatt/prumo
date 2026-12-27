@@ -3,10 +3,11 @@ import {
   applySplitNote,
   calculateBillSplit,
   formatSplitNote,
+  formatSplitPercent,
   parseSplitPercent,
   stripSplitNote,
 } from './billSplit';
-import { stripInstallmentSuffix } from './installments';
+import { formatInstallmentDescription, stripInstallmentSuffix } from './installments';
 
 function sumSharesCents(shares: number[]): number {
   return shares.reduce((acc, s) => acc + Math.round(s * 100), 0);
@@ -347,6 +348,195 @@ describe('billSplit', () => {
       expect(applySplitNote('Dinner [div. 1/2 de R$ 50,00]', noteWithDollarAmp)).toBe(
         'Dinner [split $& R$ 100.00]'
       );
+
+      const noteWithTokens = '[split $1 $$ $& R$ 100.00]';
+      expect(applySplitNote('Shop $1 $$', noteWithTokens)).toBe(
+        'Shop $1 $$ [split $1 $$ $& R$ 100.00]'
+      );
+      expect(applySplitNote('Shop $1 $$ [split $& R$ 50.00]', noteWithTokens)).toBe(
+        'Shop $1 $$ [split $1 $$ $& R$ 100.00]'
+      );
+    });
+
+    it('preserves unrelated bracket text and false-positive words, and handles NBSP/multiple notes', () => {
+      expect(stripSplitNote('Amazon [Prime] [div. 1/2 de R$ 100,00]')).toBe('Amazon [Prime]');
+      expect(stripSplitNote('[Amazon [Prime]] [split 50% of R$ 100.00]')).toBe(
+        '[Amazon [Prime]]'
+      );
+      expect(stripSplitNote('Buy [split pea soup]')).toBe('Buy [split pea soup]');
+      expect(stripSplitNote('Office [split AC]')).toBe('Office [split AC]');
+      expect(stripSplitNote('Dividends [div. payment]')).toBe('Dividends [div. payment]');
+      expect(stripSplitNote('Dinner [div. 1/2 de R$\u00a0100,00]')).toBe('Dinner');
+      expect(
+        stripSplitNote('Bar [div. 1/2 de R$ 50,00] [split 50% of R$ 100.00]')
+      ).toBe('Bar');
+    });
+
+    it('keeps installment suffix at the end when re-splitting an existing installment description', () => {
+      const existing = 'Jantar [div. 1/3 de R$ 150,00] (1/3)';
+      const newNote = formatSplitNote({
+        mode: 'equal',
+        totalAmount: 120,
+        language: 'pt',
+        peopleCount: 2,
+      });
+      const updated = formatInstallmentDescription(
+        applySplitNote(stripInstallmentSuffix(existing), newNote),
+        1,
+        3
+      );
+      expect(updated).toBe('Jantar [div. 1/2 de R$ 120,00] (1/3)');
+    });
+  });
+
+  describe('adversarial bounds & invariants', () => {
+    it('maintains sum(shares) === totalCents across totals and people 2..50', () => {
+      const totals = [0.01, 0.02, 0.07, 1, 9.99, 10, 33.33, 99.99, 100, 1234.57];
+      for (const total of totals) {
+        const totalCents = Math.round(total * 100);
+        for (const userAbsorbsRemainder of [true, false]) {
+          for (let people = 2; people <= 50; people++) {
+            const res = calculateBillSplit({
+              total,
+              mode: 'equal',
+              peopleCount: people,
+              userAbsorbsRemainder,
+            });
+            expect(res.valid).toBe(true);
+            expect(res.shares).toHaveLength(people);
+            expect(sumSharesCents(res.shares)).toBe(totalCents);
+            expect(Math.round(res.userShare * 100) + Math.round(res.othersTotal * 100)).toBe(
+              totalCents
+            );
+          }
+        }
+      }
+    });
+
+    it('rejects -0, -5, 0.001, NaN, +/-Infinity, 1e16, and 1e308 totals', () => {
+      for (const total of [
+        -0,
+        -5,
+        0.001,
+        0.004,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+        1e16,
+        1e308,
+      ]) {
+        const res = calculateBillSplit({ total, mode: 'equal', peopleCount: 2 });
+        expect(res.valid).toBe(false);
+        expect(res.errorCode).toBe('invalid_total');
+        expect(res.totalAmount).toBe(0);
+        expect(res.userShare).toBe(0);
+        expect(res.shares).toEqual([]);
+        expect(Number.isFinite(res.remainderCents)).toBe(true);
+      }
+    });
+
+    it('rejects NaN, +/-Infinity, 0, and negative peopleCount', () => {
+      for (const peopleCount of [
+        0,
+        -3,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+      ]) {
+        const res = calculateBillSplit({ total: 100, mode: 'equal', peopleCount });
+        expect(res.valid).toBe(false);
+        expect(res.errorCode).toBe('invalid_people_count');
+        expect(res.peopleCount).toBe(2);
+      }
+    });
+
+    it('rejects NaN, +/-Infinity, 0.001, 1e16, and 1e308 custom amounts', () => {
+      for (const customAmount of [
+        0.001,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+        1e16,
+        1e308,
+      ]) {
+        const res = calculateBillSplit({
+          total: 100,
+          mode: 'custom_amount',
+          customAmount,
+        });
+        expect(res.valid).toBe(false);
+        expect(res.errorCode).toBe('invalid_custom_amount');
+      }
+    });
+
+    it('handles custom_percent parsing edge cases and locale formatting', () => {
+      expect(parseSplitPercent('33,33%')).toBe(33.33);
+      expect(parseSplitPercent('33.33%')).toBe(33.33);
+      expect(parseSplitPercent('\u00a050\u00a0%\u00a0')).toBe(50);
+      expect(parseSplitPercent('.5%')).toBe(0.5);
+      expect(parseSplitPercent(',5%')).toBe(0.5);
+      expect(parseSplitPercent('50.')).toBe(50);
+      expect(parseSplitPercent('50,')).toBe(50);
+      expect(parseSplitPercent('+50%')).toBe(50);
+
+      for (const bad of [
+        undefined,
+        null,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        '',
+        '   ',
+        '%',
+        '.',
+        ',',
+        '-',
+        '+',
+        '1.000,5%',
+        '1,000.5%',
+        '1 000%',
+        '1.2.3%',
+        '12,3,4%',
+        '1e2%',
+        '100%%',
+      ]) {
+        expect(parseSplitPercent(bad)).toBeNull();
+      }
+
+      expect(formatSplitPercent(33.33, 'pt')).toBe('33,33%');
+      expect(formatSplitPercent(33.33, 'en')).toBe('33.33%');
+      expect(formatSplitPercent('50,00%', 'pt')).toBe('50%');
+    });
+
+    it('handles userShare rounding to 0 cents in custom_percent and high-value totals safely', () => {
+      const tinyPct = calculateBillSplit({
+        total: 0.01,
+        mode: 'custom_percent',
+        customPercent: '1%',
+      });
+      expect(tinyPct.valid).toBe(true);
+      expect(tinyPct.userShare).toBe(0);
+      expect(tinyPct.othersTotal).toBe(0.01);
+      expect(sumSharesCents(tinyPct.shares)).toBe(1);
+
+      const subCentPct = calculateBillSplit({
+        total: 100,
+        mode: 'custom_percent',
+        customPercent: '0,004%',
+      });
+      expect(subCentPct.valid).toBe(true);
+      expect(subCentPct.userShare).toBe(0);
+      expect(subCentPct.othersTotal).toBe(100);
+      expect(sumSharesCents(subCentPct.shares)).toBe(10000);
+
+      // Exercises overflow-safe branch where totalCents * 100 > Number.MAX_SAFE_INTEGER
+      const largeTotal = calculateBillSplit({
+        total: 1e13,
+        mode: 'custom_percent',
+        customPercent: 100,
+      });
+      expect(largeTotal.valid).toBe(true);
+      expect(largeTotal.userShare).toBe(1e13);
+      expect(largeTotal.othersTotal).toBe(0);
     });
   });
 });

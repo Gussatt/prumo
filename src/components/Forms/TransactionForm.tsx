@@ -40,12 +40,15 @@ import { toLocalNoonDate } from '../../utils/dateKey';
 import { computeRecentPresets } from '../../utils/recentPresets';
 import {
   calculateInstallmentPreview,
+  formatInstallmentDescription,
+  stripInstallmentSuffix,
   type InstallmentEditScope,
 } from '../../utils/installments';
 import {
   applySplitNote,
   calculateBillSplit,
   formatSplitNote,
+  formatSplitPercent,
   MAX_SPLIT_PEOPLE,
   MIN_SPLIT_PEOPLE,
   parseSplitPercent,
@@ -169,7 +172,8 @@ export const TransactionForm: React.FC<Props> = ({
   onDelete,
   onDuplicate,
 }) => {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
+  const splitErrorColor = isDark ? colors.redDark : '#B91C1C';
   const { language, t } = useLanguage();
   const isPt = language === 'pt';
 
@@ -249,11 +253,24 @@ export const TransactionForm: React.FC<Props> = ({
   );
 
   const splitInstallmentPreview = useMemo(() => {
-    if (!isSplitActive || !splitResult.valid || !(canUseInstallments && isInstallment && installmentMode === 'total')) {
+    if (
+      !isSplitActive ||
+      !splitResult.valid ||
+      splitResult.userShare <= 0 ||
+      !(canUseInstallments && isInstallment)
+    ) {
       return null;
     }
     return calculateInstallmentPreview(splitResult.userShare, installmentCount, installmentMode);
-  }, [isSplitActive, splitResult.valid, splitResult.userShare, canUseInstallments, isInstallment, installmentMode, installmentCount]);
+  }, [
+    isSplitActive,
+    splitResult.valid,
+    splitResult.userShare,
+    canUseInstallments,
+    isInstallment,
+    installmentMode,
+    installmentCount,
+  ]);
 
   const parsedSplitPercent = useMemo(
     () => parseSplitPercent(splitPercentText),
@@ -265,11 +282,14 @@ export const TransactionForm: React.FC<Props> = ({
     if (splitMode === 'equal') return `1/${splitResult.peopleCount}`;
     if (splitMode === 'custom_percent') {
       return parsedSplitPercent !== null && parsedSplitPercent > 0 && parsedSplitPercent <= 100
-        ? `${Number(parsedSplitPercent.toFixed(2))}%`
+        ? formatSplitPercent(parsedSplitPercent, language)
         : '%';
     }
     return t('bill_split.custom_badge');
-  }, [isSplitActive, splitMode, splitResult.peopleCount, parsedSplitPercent, t]);
+  }, [isSplitActive, splitMode, splitResult.peopleCount, parsedSplitPercent, language, t]);
+
+  const isSplitReady = !isSplitActive || (splitResult.valid && splitResult.userShare > 0);
+  const canSubmit = isAmountValid && isSplitReady;
 
   const validTagIds = useMemo(() => new Set(tags.map((tg) => tg.id)), [tags]);
   const validCardIds = useMemo(() => new Set(cards.map((c) => c.id)), [cards]);
@@ -289,7 +309,7 @@ export const TransactionForm: React.FC<Props> = ({
 
   const handleSubmit = useCallback(() => {
     if (isSplitActive) {
-      if (!amount || amount <= 0) {
+      if (!Number.isFinite(amount) || amount <= 0) {
         appAlert(t('common.error'), t('tx.amount_required'));
         return;
       }
@@ -312,10 +332,21 @@ export const TransactionForm: React.FC<Props> = ({
           peopleCount: splitResult.peopleCount,
           percent: parsedSplitPercent ?? 0,
         });
+        const baseDesc = payload.description ?? description;
+        const nextDesc =
+          initialData?.installmentGroupId &&
+          initialData.installmentIndex &&
+          initialData.installmentTotal
+            ? formatInstallmentDescription(
+                applySplitNote(stripInstallmentSuffix(baseDesc), note),
+                initialData.installmentIndex,
+                initialData.installmentTotal
+              )
+            : applySplitNote(baseDesc, note);
         finalPayload = {
           ...payload,
           amount: splitResult.userShare,
-          description: applySplitNote(payload.description ?? description, note),
+          description: nextDesc,
         };
       }
 
@@ -333,6 +364,7 @@ export const TransactionForm: React.FC<Props> = ({
     language,
     parsedSplitPercent,
     description,
+    initialData,
     submitForm,
     onSubmit,
     t,
@@ -679,7 +711,7 @@ export const TransactionForm: React.FC<Props> = ({
                   LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
                   setSplitEnabled((prev) => !prev);
                 }}
-                style={styles.installmentHeader}
+                style={[styles.installmentHeader, styles.splitHeader]}
               >
                 <Users
                   size={24}
@@ -712,8 +744,8 @@ export const TransactionForm: React.FC<Props> = ({
               </Pressable>
 
               {isSplitActive && (
-                <View style={styles.installmentBody}>
-                  <View style={styles.modeRow}>
+                <View style={styles.splitBody}>
+                  <View style={styles.splitModeRow}>
                     {(
                       [
                         { mode: 'equal', label: t('bill_split.mode_equal') },
@@ -732,7 +764,7 @@ export const TransactionForm: React.FC<Props> = ({
                             setSplitMode(opt.mode);
                           }}
                           style={[
-                            styles.modeChip,
+                            styles.splitModeChip,
                             {
                               backgroundColor: active ? colors.brand : colors.surface,
                               borderColor: active ? colors.brand : colors.border,
@@ -756,6 +788,9 @@ export const TransactionForm: React.FC<Props> = ({
 
                   {splitMode === 'equal' && (
                     <View style={styles.splitSectionGap}>
+                      <Text style={[styles.splitInputLabel, { color: colors.textSecondary }]}>
+                        {t('bill_split.people_label')}
+                      </Text>
                       <View style={styles.presetRow}>
                         {[2, 3, 4, 5, 6].map((preset) => {
                           const active = splitPeople === preset;
@@ -763,10 +798,11 @@ export const TransactionForm: React.FC<Props> = ({
                             <Pressable
                               key={preset}
                               accessibilityRole="button"
+                              accessibilityLabel={`${preset} ${t('bill_split.people_label').toLowerCase()}`}
                               accessibilityState={{ selected: active }}
                               onPress={() => setSplitPeople(preset)}
                               style={[
-                                styles.presetChip,
+                                styles.splitPresetChip,
                                 {
                                   backgroundColor: active ? colors.brand : colors.surface,
                                   borderColor: active ? colors.brand : colors.border,
@@ -789,15 +825,23 @@ export const TransactionForm: React.FC<Props> = ({
                         })}
                         <View
                           style={[
-                            styles.miniStepper,
+                            styles.splitStepper,
                             { borderColor: colors.border, backgroundColor: colors.surface },
                           ]}
                         >
                           <Pressable
-                            hitSlop={6}
+                            accessibilityRole="button"
+                            accessibilityLabel={isPt ? 'Diminuir pessoas' : 'Decrease people'}
+                            accessibilityState={{ disabled: splitPeople <= MIN_SPLIT_PEOPLE }}
+                            disabled={splitPeople <= MIN_SPLIT_PEOPLE}
+                            hitSlop={4}
                             onPress={() =>
                               setSplitPeople((c) => Math.max(MIN_SPLIT_PEOPLE, c - 1))
                             }
+                            style={[
+                              styles.splitStepperBtn,
+                              { opacity: splitPeople <= MIN_SPLIT_PEOPLE ? 0.35 : 1 },
+                            ]}
                           >
                             <Minus size={16} color={colors.textPrimary} />
                           </Pressable>
@@ -810,10 +854,18 @@ export const TransactionForm: React.FC<Props> = ({
                             {splitPeople}
                           </Text>
                           <Pressable
-                            hitSlop={6}
+                            accessibilityRole="button"
+                            accessibilityLabel={isPt ? 'Aumentar pessoas' : 'Increase people'}
+                            accessibilityState={{ disabled: splitPeople >= MAX_SPLIT_PEOPLE }}
+                            disabled={splitPeople >= MAX_SPLIT_PEOPLE}
+                            hitSlop={4}
                             onPress={() =>
                               setSplitPeople((c) => Math.min(MAX_SPLIT_PEOPLE, c + 1))
                             }
+                            style={[
+                              styles.splitStepperBtn,
+                              { opacity: splitPeople >= MAX_SPLIT_PEOPLE ? 0.35 : 1 },
+                            ]}
                           >
                             <Plus size={16} color={colors.textPrimary} />
                           </Pressable>
@@ -822,6 +874,8 @@ export const TransactionForm: React.FC<Props> = ({
 
                       {splitResult.remainderCents > 0 && (
                         <Pressable
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: userAbsorbsRemainder }}
                           onPress={() => setUserAbsorbsRemainder((prev) => !prev)}
                           style={[
                             styles.splitRemainderBtn,
@@ -868,6 +922,7 @@ export const TransactionForm: React.FC<Props> = ({
                           R$
                         </Text>
                         <TextInput
+                          accessibilityLabel={t('bill_split.your_share_input_label')}
                           keyboardType="numeric"
                           returnKeyType="done"
                           value={formatAmountDigits(splitCustomAmount, language)}
@@ -886,6 +941,9 @@ export const TransactionForm: React.FC<Props> = ({
 
                   {splitMode === 'custom_percent' && (
                     <View style={styles.splitSectionGap}>
+                      <Text style={[styles.splitInputLabel, { color: colors.textSecondary }]}>
+                        {t('bill_split.your_percent_input_label')}
+                      </Text>
                       <View style={styles.presetRow}>
                         {(['25', '50', '75'] as const).map((pct) => {
                           const active =
@@ -895,10 +953,11 @@ export const TransactionForm: React.FC<Props> = ({
                             <Pressable
                               key={pct}
                               accessibilityRole="button"
+                              accessibilityLabel={`${pct}%`}
                               accessibilityState={{ selected: active }}
                               onPress={() => setSplitPercentText(pct)}
                               style={[
-                                styles.presetChip,
+                                styles.splitPresetChip,
                                 {
                                   backgroundColor: active ? colors.brand : colors.surface,
                                   borderColor: active ? colors.brand : colors.border,
@@ -927,6 +986,7 @@ export const TransactionForm: React.FC<Props> = ({
                           ]}
                         >
                           <TextInput
+                            accessibilityLabel={t('bill_split.your_percent_input_label')}
                             keyboardType="decimal-pad"
                             returnKeyType="done"
                             placeholder="50"
@@ -950,18 +1010,24 @@ export const TransactionForm: React.FC<Props> = ({
                   )}
 
                   <View
+                    accessibilityLiveRegion="polite"
                     style={[
                       styles.splitPreviewCard,
                       { backgroundColor: colors.surface, borderColor: colors.border },
                     ]}
                   >
-                    {amount <= 0 ? (
+                    {!Number.isFinite(amount) || amount <= 0 ? (
                       <Text style={[styles.splitHintText, { color: colors.textSecondary }]}>
                         {t('bill_split.enter_total_hint')}
                       </Text>
-                    ) : !splitResult.valid ? (
-                      <Text style={[styles.splitErrorText, { color: colors.red }]}>
-                        {getSplitErrorMessage(splitResult.errorCode, t)}
+                    ) : !splitResult.valid || splitResult.userShare <= 0 ? (
+                      <Text
+                        accessibilityRole="alert"
+                        style={[styles.splitErrorText, { color: splitErrorColor }]}
+                      >
+                        {!splitResult.valid
+                          ? getSplitErrorMessage(splitResult.errorCode, t)
+                          : t('bill_split.err_zero_share')}
                       </Text>
                     ) : (
                       <>
@@ -995,19 +1061,27 @@ export const TransactionForm: React.FC<Props> = ({
                             {formatCurrency(splitResult.othersTotal, language)}
                           </Text>
                         </View>
-                        {splitMode === 'equal' && splitResult.peopleCount > 2 && (
-                          <Text
-                            style={[
-                              styles.splitHintText,
-                              { color: colors.textSecondary, fontVariant: ['tabular-nums'] },
-                            ]}
-                          >
-                            {interpolate(t('bill_split.per_other_hint'), {
-                              count: String(splitResult.peopleCount - 1),
-                              amount: formatCurrency(splitResult.perOtherShare, language),
-                            })}
-                          </Text>
-                        )}
+                        {splitMode === 'equal' && splitResult.peopleCount > 2 && (() => {
+                          const othersCount = splitResult.peopleCount - 1;
+                          const isExact =
+                            Math.round(splitResult.othersTotal * 100) % othersCount === 0;
+                          return (
+                            <Text
+                              style={[
+                                styles.splitHintText,
+                                { color: colors.textSecondary, fontVariant: ['tabular-nums'] },
+                              ]}
+                            >
+                              {interpolate(t('bill_split.per_other_hint'), {
+                                count: String(othersCount),
+                                amount: `${isExact ? '' : '~'}${formatCurrency(
+                                  splitResult.perOtherShare,
+                                  language
+                                )}`,
+                              })}
+                            </Text>
+                          );
+                        })()}
                         {splitInstallmentPreview && (
                           <Text
                             style={[
@@ -1126,8 +1200,8 @@ export const TransactionForm: React.FC<Props> = ({
             style={({ pressed }) => [
               styles.submitBtn,
               {
-                backgroundColor: isAmountValid ? colors.brand : colors.surface,
-                borderWidth: isAmountValid ? 0 : 1,
+                backgroundColor: canSubmit ? colors.brand : colors.surface,
+                borderWidth: canSubmit ? 0 : 1,
                 borderColor: colors.border,
                 opacity: pressed ? 0.85 : 1,
               },
@@ -1136,7 +1210,7 @@ export const TransactionForm: React.FC<Props> = ({
             <Text
               style={[
                 styles.submitText,
-                { color: isAmountValid ? colors.brandOn : colors.textPrimary },
+                { color: canSubmit ? colors.brandOn : colors.textPrimary },
               ]}
             >
               {initialData?.id
@@ -1503,12 +1577,52 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   installmentPreview: { fontSize: 13, fontWeight: '600' },
+  splitHeader: { minHeight: 44 },
+  splitBody: { marginTop: 12, gap: 12 },
+  splitModeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  splitModeChip: {
+    flexGrow: 1,
+    minHeight: 40,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  splitPresetChip: {
+    minHeight: 38,
+    minWidth: 40,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  splitStepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    paddingHorizontal: 4,
+    minHeight: 38,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  splitStepperBtn: {
+    minWidth: 36,
+    minHeight: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 10,
+  },
   splitSectionGap: { gap: 8 },
   splitRemainderBtn: {
     borderWidth: 1,
     borderRadius: 10,
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
     paddingVertical: 8,
+    minHeight: 40,
+    justifyContent: 'center',
   },
   splitInputLabel: { fontSize: 12, fontWeight: '600' },
   splitInputBox: {
@@ -1519,6 +1633,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 9,
+    minHeight: 44,
   },
   splitPercentBox: { minWidth: 96, flex: 1 },
   splitInputAffix: { fontSize: 14, fontWeight: '700' },
@@ -1535,9 +1650,9 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 12,
   },
-  splitPreviewLabel: { fontSize: 13, fontWeight: '600' },
-  splitPreviewValueStrong: { fontSize: 15, fontWeight: '800' },
-  splitPreviewValue: { fontSize: 14, fontWeight: '700' },
+  splitPreviewLabel: { fontSize: 13, fontWeight: '600', flexShrink: 1 },
+  splitPreviewValueStrong: { fontSize: 15, fontWeight: '800', flexShrink: 0 },
+  splitPreviewValue: { fontSize: 14, fontWeight: '700', flexShrink: 0 },
   splitHintText: { fontSize: 12, fontWeight: '600' },
   splitErrorText: { fontSize: 13, fontWeight: '600' },
 });
