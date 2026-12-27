@@ -938,6 +938,17 @@ export const translations = {
     'tag_budgets.left_short': 'Restam {amount}',
     'tag_budgets.a11y_summary': 'Orçamento mensal: {spent} de {cap} ({percent}%).',
     'tag_budgets.a11y_over': 'Orçamento mensal: {spent} de {cap} ({percent}%, acima em {over}).',
+    // Monthly Markdown Digest
+    'digest.menu_label': 'Exportar Resumo Mensal (Markdown)',
+    'digest.menu_sub': 'Copiar ou compartilhar resumo do mês em Markdown',
+    'digest.copied_toast': 'Resumo mensal copiado!',
+    'digest.downloaded_toast': 'Resumo mensal salvo ({filename})',
+    'digest.share_title': 'Resumo Mensal Prumo ({month})',
+    'digest.untagged': 'Sem tag',
+    'digest.privacy_confirm_title': 'Modo discreto ativo',
+    'digest.privacy_confirm_body':
+      'Os valores financeiros estão ocultos na tela. Deseja copiar ou compartilhar o resumo mensal com os valores visíveis?',
+    'digest.privacy_confirm_cta': 'Continuar',
   },
   en: {
     // Tabs
@@ -1874,6 +1885,17 @@ export const translations = {
     'tag_budgets.left_short': '{amount} left',
     'tag_budgets.a11y_summary': 'Monthly budget: {spent} of {cap} ({percent}%).',
     'tag_budgets.a11y_over': 'Monthly budget: {spent} of {cap} ({percent}%, over by {over}).',
+    // Monthly Markdown Digest
+    'digest.menu_label': 'Export Monthly Digest (Markdown)',
+    'digest.menu_sub': 'Copy or share this month’s summary in Markdown',
+    'digest.copied_toast': 'Monthly digest copied!',
+    'digest.downloaded_toast': 'Monthly digest saved ({filename})',
+    'digest.share_title': 'Prumo Monthly Digest ({month})',
+    'digest.untagged': 'Untagged',
+    'digest.privacy_confirm_title': 'Discreet mode is on',
+    'digest.privacy_confirm_body':
+      'Balances are currently hidden on screen. Do you want to copy or share the monthly digest with real amounts?',
+    'digest.privacy_confirm_cta': 'Continue',
   },
 } as const;
 
