@@ -883,6 +883,34 @@ export const translations = {
     'health.a11y_summary_no_data': '{title}: {band}. {action}',
     'health.a11y_toggle_expand': 'Expandir detalhes do Índice Prumo',
     'health.a11y_toggle_collapse': 'Recolher detalhes do Índice Prumo',
+    // Subscription & Recurring Audit Detector
+    'subs.section_title': 'Auditoria de assinaturas',
+    'subs.empty_title': 'Nenhuma assinatura pendente',
+    'subs.empty_body':
+      'Cobranças mensais semelhantes que ainda não foram marcadas aparecem aqui para revisão.',
+    'subs.found_one': '1 possível assinatura',
+    'subs.found_many': '{count} possíveis assinaturas',
+    'subs.summary_line': '{monthly}/mês · {annualized}/ano',
+    'subs.annualized_short': '{amount}/ano',
+    'subs.review_cta': 'Revisar',
+    'subs.modal_title': 'Assinaturas detectadas',
+    'subs.modal_subtitle':
+      'Gastos semelhantes em pelo menos 3 meses que ainda não estão marcados como recorrentes mensais.',
+    'subs.total_monthly': 'Total mensal',
+    'subs.total_annualized': 'Projeção anual',
+    'subs.months_count': '{count} meses',
+    'subs.occurrences_count': '{count} cobranças',
+    'subs.avg_label': 'Média {amount}',
+    'subs.latest_label': 'Última em {date}',
+    'subs.convert_cta': 'Converter em recorrente mensal',
+    'subs.converting': 'Convertendo...',
+    'subs.converted_toast': '"{name}" marcada como recorrente mensal',
+    'subs.undone_toast': 'Conversão de "{name}" desfeita',
+    'subs.all_converted': 'Todas as assinaturas foram revisadas!',
+    'subs.undo': 'Desfazer',
+    'subs.a11y_open_modal':
+      'Abrir auditoria de assinaturas ({count} detectadas, {monthly} por mês)',
+    'subs.a11y_convert': 'Converter {name} em recorrente mensal',
   },
   en: {
     // Tabs
@@ -1764,6 +1792,34 @@ export const translations = {
     'health.a11y_summary_no_data': '{title}: {band}. {action}',
     'health.a11y_toggle_expand': 'Expand Prumo Score details',
     'health.a11y_toggle_collapse': 'Collapse Prumo Score details',
+    // Subscription & Recurring Audit Detector
+    'subs.section_title': 'Subscription audit',
+    'subs.empty_title': 'No unflagged subscriptions',
+    'subs.empty_body':
+      'Similar monthly charges not yet flagged as recurring appear here for quick review.',
+    'subs.found_one': '1 possible subscription',
+    'subs.found_many': '{count} possible subscriptions',
+    'subs.summary_line': '{monthly}/mo · {annualized}/yr',
+    'subs.annualized_short': '{amount}/yr',
+    'subs.review_cta': 'Review',
+    'subs.modal_title': 'Detected subscriptions',
+    'subs.modal_subtitle':
+      'Similar charges across at least 3 months not yet flagged as monthly recurring.',
+    'subs.total_monthly': 'Monthly total',
+    'subs.total_annualized': 'Annualized',
+    'subs.months_count': '{count} months',
+    'subs.occurrences_count': '{count} charges',
+    'subs.avg_label': 'Avg {amount}',
+    'subs.latest_label': 'Latest {date}',
+    'subs.convert_cta': 'Convert to monthly recurring',
+    'subs.converting': 'Converting...',
+    'subs.converted_toast': '"{name}" marked as monthly recurring',
+    'subs.undone_toast': 'Reverted "{name}"',
+    'subs.all_converted': 'All detected subscriptions reviewed!',
+    'subs.undo': 'Undo',
+    'subs.a11y_open_modal':
+      'Open subscription audit ({count} detected, {monthly} per month)',
+    'subs.a11y_convert': 'Convert {name} to monthly recurring',
   },
 } as const;
 
