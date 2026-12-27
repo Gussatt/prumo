@@ -726,6 +726,30 @@ export const translations = {
     'whatif.impact': 'Impacto',
     'whatif.no_negative': 'Sem saldo negativo no horizonte',
     'whatif.first_negative': 'Fica negativo em',
+
+    // Weekday vs Weekend Spending Analytics
+    'weekday.title': 'Padrão semanal',
+    'weekday.subtitle': 'Média por dia da semana em {year}',
+    'weekday.empty_title': 'Sem gastos diários em {year}',
+    'weekday.empty_body':
+      'Registre lançamentos do tipo Diário para comparar dias úteis, fins de semana e intensidade mensal.',
+    'weekday.weekdays_label': 'Seg–Sex',
+    'weekday.weekend_label': 'Sáb–Dom',
+    'weekday.per_day': '{amount}/dia',
+    'weekday.ratio_badge': 'FDS {ratio}×',
+    'weekday.ratio_none': 'FDS —',
+    'weekday.peak_badge': 'Pico',
+    'weekday.avg_per_day': 'Média por dia',
+    'weekday.total_spent': 'Total no ano',
+    'weekday.share_entries': '{share}% do diário · {count} lançamentos em {days} dias',
+    'weekday.share_entries_one': '{share}% do diário · 1 lançamento em {days} dias',
+    'weekday.heatmap_title': 'Intensidade mensal',
+    'weekday.heatmap_less': 'Menor',
+    'weekday.heatmap_more': 'Maior',
+    'weekday.a11y_bar_chart':
+      'Gráfico de barras comparando média diária de gastos por dia da semana em {year}',
+    'weekday.a11y_heatmap':
+      'Mapa de intensidade mensal de gastos diários por dia da semana em {year}',
   },
   en: {
     // Tabs
@@ -1450,6 +1474,30 @@ export const translations = {
     'whatif.impact': 'Impact',
     'whatif.no_negative': 'Stays positive across horizon',
     'whatif.first_negative': 'Goes negative on',
+
+    // Weekday vs Weekend Spending Analytics
+    'weekday.title': 'Weekly pattern',
+    'weekday.subtitle': 'Daily average by weekday in {year}',
+    'weekday.empty_title': 'No daily spending in {year}',
+    'weekday.empty_body':
+      'Record Daily entries to compare weekdays, weekends, and monthly intensity.',
+    'weekday.weekdays_label': 'Mon–Fri',
+    'weekday.weekend_label': 'Sat–Sun',
+    'weekday.per_day': '{amount}/day',
+    'weekday.ratio_badge': 'Wknd {ratio}×',
+    'weekday.ratio_none': 'Wknd —',
+    'weekday.peak_badge': 'Peak',
+    'weekday.avg_per_day': 'Avg per day',
+    'weekday.total_spent': 'Year total',
+    'weekday.share_entries': '{share}% of daily · {count} entries across {days} days',
+    'weekday.share_entries_one': '{share}% of daily · 1 entry across {days} days',
+    'weekday.heatmap_title': 'Monthly intensity',
+    'weekday.heatmap_less': 'Less',
+    'weekday.heatmap_more': 'More',
+    'weekday.a11y_bar_chart':
+      'Bar chart comparing average daily spending by weekday in {year}',
+    'weekday.a11y_heatmap':
+      'Monthly intensity heatmap of daily spending by weekday in {year}',
   },
 } as const;
 

@@ -21,6 +21,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatCurrency, formatMonthLong } from '../src/utils/format';
 import { expandRecurringTransactions } from '../src/utils/recurrence';
 import { computeDailyAverage } from '../src/utils/ledgerEngine';
+import { WeekdaySpendingChart } from '../src/components/Charts/WeekdaySpendingChart';
 
 export default function DiarioMedioScreen() {
   const router = useRouter();
@@ -133,6 +134,11 @@ export default function DiarioMedioScreen() {
             {formatCurrency(annualAvg, language)}
           </Text>
         </View>
+
+        <WeekdaySpendingChart
+          transactions={filteredTransactions}
+          year={currentYear}
+        />
 
         <View
           style={[
