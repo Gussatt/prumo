@@ -41,6 +41,7 @@ import { AnimatedProgressBar } from '../src/components/ui/Motion';
 import { MOTION } from '../src/utils/motionConfig';
 import { MovementModal } from '../src/components/Forms/MovementModal';
 import { StatementTransactionsDrawer } from '../src/components/CreditCards/StatementTransactionsDrawer';
+import { InstallmentPayoffSection } from '../src/components/CreditCards/InstallmentPayoffSection';
 import { formatCurrency, getDateLocale } from '../src/utils/format';
 import { parseDateKey, toDateKey } from '../src/utils/dateKey';
 import { interpolate } from '../src/utils/interpolate';
@@ -1051,6 +1052,12 @@ export default function CreditCardsScreen() {
             })}
           </View>
         )}
+
+        <InstallmentPayoffSection
+          transactions={saldosTransactions}
+          creditCards={cards}
+          todayKey={todayKey}
+        />
       </ScrollView>
 
       {/* Create / Edit Card Modal */}
