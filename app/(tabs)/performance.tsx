@@ -42,6 +42,7 @@ import { SpendingInsightsSection } from '../../src/components/Performance/Spendi
 import { computeSixMonthComparison } from '../../src/utils/spendingCharts';
 import { SixMonthComparisonChart } from '../../src/components/Charts/SixMonthComparisonChart';
 import { SavingsGoalsSection } from '../../src/components/Performance/SavingsGoalsSection';
+import { FinancialHealthCard } from '../../src/components/Performance/FinancialHealthCard';
 
 const DESKTOP_BREAKPOINT = 900;
 
@@ -480,6 +481,14 @@ export default function PerformanceScreen() {
           variant="scroll"
         >
           <View style={[styles.centerCol, isDesktop && { maxWidth: 640 }]}>
+            <FinancialHealthCard
+              income={income}
+              costOfLiving={costOfLiving}
+              savedIncome={savedIncome}
+              savedTotal={savedTotal}
+              todayKey={todayKey}
+            />
+
             <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>
               {t('perf.calculations_title')}
             </Text>
