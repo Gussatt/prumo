@@ -88,31 +88,55 @@ const LONG_LABELS: Record<Language, readonly string[]> = {
 function toPositiveCents(value: number): number {
   const num = Number(value);
   if (!Number.isFinite(num) || num <= 0) return 0;
-  return Math.round(num * 100);
+  const cents = Math.round(num * 100);
+  if (!Number.isSafeInteger(cents) || cents <= 0) return 0;
+  return cents;
+}
+
+function safeAddCents(current: number, delta: number): number {
+  if (delta <= 0) return current;
+  const next = current + delta;
+  if (!Number.isFinite(next) || next > Number.MAX_SAFE_INTEGER) {
+    return Number.MAX_SAFE_INTEGER;
+  }
+  return next;
 }
 
 function toCurrency(cents: number): number {
-  return cents === 0 ? 0 : cents / 100;
+  if (!Number.isFinite(cents) || cents <= 0) return 0;
+  return cents / 100;
 }
 
 function roundAverageFromCents(cents: number, dayCount: number): number {
-  if (cents <= 0 || dayCount <= 0) return 0;
+  if (!Number.isFinite(cents) || cents <= 0 || !Number.isFinite(dayCount) || dayCount <= 0) {
+    return 0;
+  }
   const roundedCents = Math.round(cents / dayCount);
   return roundedCents === 0 ? 0 : roundedCents / 100;
 }
 
 function roundDecimal(value: number, decimals: number): number {
+  if (!Number.isFinite(value)) return 0;
   const factor = Math.pow(10, decimals);
   const rounded = Math.round(value * factor) / factor;
-  return rounded === 0 ? 0 : rounded;
+  return !Number.isFinite(rounded) || rounded === 0 ? 0 : rounded;
 }
 
 function toIntensityLevel(ratio: number): 0 | 1 | 2 | 3 | 4 {
-  if (ratio <= 0) return 0;
+  if (!Number.isFinite(ratio) || ratio <= 0) return 0;
   if (ratio <= 0.25) return 1;
   if (ratio <= 0.5) return 2;
   if (ratio <= 0.75) return 3;
   return 4;
+}
+
+/**
+ * Format a share percentage with locale-appropriate decimal separator (`32,5` in PT, `32.5` in EN).
+ */
+export function formatSharePercent(sharePercent: number, language: Language = 'pt'): string {
+  const safe = Number.isFinite(sharePercent) && sharePercent > 0 ? roundDecimal(sharePercent, 1) : 0;
+  const text = String(safe);
+  return language === 'pt' ? text.replace('.', ',') : text;
 }
 
 /**
@@ -144,16 +168,17 @@ export function formatWeekdayA11yLabel(
   const dayLabel = getWeekdayLongLabel(bucket.index, lang);
   const avgText = hidden ? '•••' : formatCurrency(bucket.average, lang);
   const totalText = hidden ? '•••' : formatCurrency(bucket.total, lang);
+  const shareText = formatSharePercent(bucket.sharePercent, lang);
 
   if (lang === 'pt') {
     const entryWord = bucket.transactionCount === 1 ? 'lançamento' : 'lançamentos';
     const dayWord = bucket.dayCount === 1 ? 'dia' : 'dias';
-    return `${dayLabel}: média ${avgText} por dia, total ${totalText} (${bucket.sharePercent}%), ${bucket.transactionCount} ${entryWord} em ${bucket.dayCount} ${dayWord}`;
+    return `${dayLabel}: média ${avgText} por dia, total ${totalText} (${shareText}%), ${bucket.transactionCount} ${entryWord} em ${bucket.dayCount} ${dayWord}`;
   }
 
   const entryWord = bucket.transactionCount === 1 ? 'entry' : 'entries';
   const dayWord = bucket.dayCount === 1 ? 'day' : 'days';
-  return `${dayLabel}: average ${avgText} per day, total ${totalText} (${bucket.sharePercent}%), ${bucket.transactionCount} ${entryWord} across ${bucket.dayCount} ${dayWord}`;
+  return `${dayLabel}: average ${avgText} per day, total ${totalText} (${shareText}%), ${bucket.transactionCount} ${entryWord} across ${bucket.dayCount} ${dayWord}`;
 }
 
 function buildEmptyResult(year: number): WeekdayAnalyticsResult {
@@ -222,9 +247,15 @@ export function computeWeekdayAnalytics(
     return buildEmptyResult(year);
   }
 
-  const yearStart = new Date(year, 0, 1, 12, 0, 0, 0);
-  const effectiveEnd =
-    year === currentYear ? todayNoon : new Date(year, 11, 31, 12, 0, 0, 0);
+  const yearStart = new Date(2000, 0, 1, 12, 0, 0, 0);
+  yearStart.setFullYear(year, 0, 1);
+  let effectiveEnd: Date;
+  if (year === currentYear) {
+    effectiveEnd = todayNoon;
+  } else {
+    effectiveEnd = new Date(2000, 11, 31, 12, 0, 0, 0);
+    effectiveEnd.setFullYear(year, 11, 31);
+  }
 
   const weekdayDayCounts = new Array<number>(7).fill(0);
   const weekdayTotalCents = new Array<number>(7).fill(0);
@@ -251,7 +282,9 @@ export function computeWeekdayAnalytics(
   }
 
   const safeTxs = Array.isArray(input.transactions) ? input.transactions : [];
-  const dailyTxs = safeTxs.filter((tx) => tx && tx.type === 'daily');
+  const dailyTxs = safeTxs.filter(
+    (tx) => tx && tx.type === 'daily' && toPositiveCents(tx.amount) > 0,
+  );
 
   if (dailyTxs.length > 0) {
     const startKey = toDateKey(yearStart);
@@ -271,14 +304,17 @@ export function computeWeekdayAnalytics(
       const weekday = toMondayIndex(txDate);
       const monthIndex = txDate.getMonth();
 
-      weekdayTotalCents[weekday] += cents;
+      weekdayTotalCents[weekday] = safeAddCents(weekdayTotalCents[weekday], cents);
       weekdayTxCounts[weekday] += 1;
-      monthWeekdayTotalCents[monthIndex][weekday] += cents;
+      monthWeekdayTotalCents[monthIndex][weekday] = safeAddCents(
+        monthWeekdayTotalCents[monthIndex][weekday],
+        cents,
+      );
       monthWeekdayTxCounts[monthIndex][weekday] += 1;
     }
   }
 
-  const totalCents = weekdayTotalCents.reduce((sum, c) => sum + c, 0);
+  const totalCents = weekdayTotalCents.reduce((sum, c) => safeAddCents(sum, c), 0);
   const hasActivity = totalCents > 0;
 
   const buckets: WeekdayBucket[] = WEEKDAY_INDICES.map((index) => {
@@ -299,21 +335,23 @@ export function computeWeekdayAnalytics(
   let weekdayCents = 0;
   let weekdayDays = 0;
   for (let i = 0; i < 5; i += 1) {
-    weekdayCents += weekdayTotalCents[i];
+    weekdayCents = safeAddCents(weekdayCents, weekdayTotalCents[i]);
     weekdayDays += weekdayDayCounts[i];
   }
 
   let weekendCents = 0;
   let weekendDays = 0;
   for (let i = 5; i < 7; i += 1) {
-    weekendCents += weekdayTotalCents[i];
+    weekendCents = safeAddCents(weekendCents, weekdayTotalCents[i]);
     weekendDays += weekdayDayCounts[i];
   }
 
   const weekdayAverage = roundAverageFromCents(weekdayCents, weekdayDays);
   const weekendAverage = roundAverageFromCents(weekendCents, weekendDays);
   const weekendToWeekdayRatio =
-    weekdayAverage > 0 ? roundDecimal(weekendAverage / weekdayAverage, 2) : null;
+    weekdayDays > 0 && weekendDays > 0 && weekdayAverage > 0
+      ? roundDecimal(weekendAverage / weekdayAverage, 2)
+      : null;
 
   // Deterministic peakDayIndex: highest average, then highest total, then lowest index
   let peakBucket: WeekdayBucket | null = null;

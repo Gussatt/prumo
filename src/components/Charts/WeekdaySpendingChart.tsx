@@ -19,6 +19,7 @@ import { formatCurrency, formatMonthShort } from '../../utils/format';
 import { formatCompactAxisValue } from '../../utils/spendingCharts';
 import {
   computeWeekdayAnalytics,
+  formatSharePercent,
   formatWeekdayA11yLabel,
   getWeekdayLongLabel,
   getWeekdayShortLabel,
@@ -34,6 +35,10 @@ export interface WeekdaySpendingChartProps {
 const PLOT_HEIGHT = 148;
 const PLOT_TOP_HEADROOM = 12;
 const BAR_CORNER_RADIUS = 4;
+/** Horizontal chrome on DiarioMedioScreen: content padding (40) + card padding (32) + y-axis (42) + gap (8). */
+const PLOT_HORIZONTAL_CHROME = 122;
+const MIN_PLOT_WIDTH = 70;
+const LIGHT_DAILY_DARKEN_FACTOR = 0.75;
 const WEEKDAY_INDICES: readonly WeekdayIndex[] = [0, 1, 2, 3, 4, 5, 6];
 const HEATMAP_OPACITIES: Record<0 | 1 | 2 | 3 | 4, number> = {
   0: 0,
@@ -42,6 +47,17 @@ const HEATMAP_OPACITIES: Record<0 | 1 | 2 | 3 | 4, number> = {
   3: 0.72,
   4: 1,
 };
+
+function darkenHex(hex: string, factor: number): string {
+  const match = /^#([0-9a-fA-F]{6})$/.exec(hex.trim());
+  if (!match) return hex;
+  const raw = match[1];
+  const channel = (offset: number) =>
+    Math.max(0, Math.min(255, Math.round(parseInt(raw.slice(offset, offset + 2), 16) * factor)))
+      .toString(16)
+      .padStart(2, '0');
+  return `#${channel(0)}${channel(2)}${channel(4)}`;
+}
 
 function interpolate(template: string, vars: Record<string, string>): string {
   return template.replace(/\{(\w+)\}/g, (match, key: string) =>
@@ -81,12 +97,20 @@ export const WeekdaySpendingChart: React.FC<WeekdaySpendingChartProps> = ({
   const { width: windowWidth } = useWindowDimensions();
 
   const [selectedDay, setSelectedDay] = useState<WeekdayIndex | null>(null);
-  const [plotWidth, setPlotWidth] = useState(280);
+  const [measuredPlotWidth, setMeasuredPlotWidth] = useState<number | null>(null);
 
-  const effectivePlotWidth = Math.min(
-    plotWidth,
-    Math.max(180, Math.round(windowWidth - 118)),
+  const maxContainerWidth = windowWidth >= 900 ? 640 : Math.min(windowWidth, 760);
+  const estimatedPlotWidth = Math.max(
+    MIN_PLOT_WIDTH,
+    Math.round(maxContainerWidth - PLOT_HORIZONTAL_CHROME),
   );
+  const effectivePlotWidth =
+    measuredPlotWidth !== null
+      ? Math.min(
+          measuredPlotWidth,
+          Math.max(MIN_PLOT_WIDTH, Math.round(windowWidth - PLOT_HORIZONTAL_CHROME)),
+        )
+      : estimatedPlotWidth;
 
   const nativeA11yHide =
     Platform.OS !== 'web'
@@ -96,7 +120,8 @@ export const WeekdaySpendingChart: React.FC<WeekdaySpendingChartProps> = ({
         }
       : {};
 
-  const dailyColor = isDark ? colors.pinkDark : colors.pink;
+  // Darken light-mode daily series slightly (preserving hue) so 0.72/0.86 bars and level-4 cells clear 3:1 contrast across all 5 schemes.
+  const dailyColor = isDark ? colors.pinkDark : darkenHex(colors.pink, LIGHT_DAILY_DARKEN_FACTOR);
 
   const data = useMemo(
     () => computeWeekdayAnalytics({ transactions, year, today }),
@@ -104,8 +129,10 @@ export const WeekdaySpendingChart: React.FC<WeekdaySpendingChartProps> = ({
   );
 
   const handlePlotLayout = useCallback((event: LayoutChangeEvent) => {
-    const nextWidth = Math.max(180, Math.round(event.nativeEvent.layout.width));
-    setPlotWidth((prev) => (prev === nextWidth ? prev : nextWidth));
+    const rawWidth = event.nativeEvent.layout.width;
+    if (!Number.isFinite(rawWidth) || rawWidth <= 0) return;
+    const nextWidth = Math.max(MIN_PLOT_WIDTH, Math.round(rawWidth));
+    setMeasuredPlotWidth((prev) => (prev === nextWidth ? prev : nextWidth));
   }, []);
 
   // Synchronous derivation of selected weekday (no useEffect calling setState).
@@ -142,7 +169,10 @@ export const WeekdaySpendingChart: React.FC<WeekdaySpendingChartProps> = ({
 
   const usableHeight = PLOT_HEIGHT - PLOT_TOP_HEADROOM;
   const colW = effectivePlotWidth / 7;
-  const barW = Math.max(10, Math.min(28, Math.round(colW * 0.56)));
+  const barW = Math.max(4, Math.min(28, Math.round(colW * 0.56)));
+
+  const weekdayElapsedDays = data.buckets.slice(0, 5).reduce((sum, b) => sum + b.dayCount, 0);
+  const weekendElapsedDays = data.buckets.slice(5, 7).reduce((sum, b) => sum + b.dayCount, 0);
 
   const weekdayAvgText = hideBalances
     ? '•••'
@@ -150,6 +180,15 @@ export const WeekdaySpendingChart: React.FC<WeekdaySpendingChartProps> = ({
   const weekendAvgText = hideBalances
     ? '•••'
     : formatCurrency(data.weekendAverage, language);
+
+  const weekdayMetricText =
+    weekdayElapsedDays === 0
+      ? '—'
+      : interpolate(t('weekday.per_day'), { amount: weekdayAvgText });
+  const weekendMetricText =
+    weekendElapsedDays === 0
+      ? '—'
+      : interpolate(t('weekday.per_day'), { amount: weekendAvgText });
 
   const ratioLabel =
     data.weekendToWeekdayRatio !== null
@@ -165,16 +204,20 @@ export const WeekdaySpendingChart: React.FC<WeekdaySpendingChartProps> = ({
     ? '•••'
     : formatCurrency(selectedBucket.total, language);
 
+  const shareText = formatSharePercent(selectedBucket.sharePercent, language);
+  const dayUnit = selectedBucket.dayCount === 1 ? t('weekday.day_one') : t('weekday.day_other');
   const selectedMetaText =
     selectedBucket.transactionCount === 1
       ? interpolate(t('weekday.share_entries_one'), {
-          share: String(selectedBucket.sharePercent),
+          share: shareText,
           days: String(selectedBucket.dayCount),
+          dayUnit,
         })
       : interpolate(t('weekday.share_entries'), {
-          share: String(selectedBucket.sharePercent),
+          share: shareText,
           count: String(selectedBucket.transactionCount),
           days: String(selectedBucket.dayCount),
+          dayUnit,
         });
 
   return (
@@ -185,7 +228,7 @@ export const WeekdaySpendingChart: React.FC<WeekdaySpendingChartProps> = ({
           <Text style={[styles.cardTitle, { color: colors.textPrimary }]} numberOfLines={1}>
             {t('weekday.title')}
           </Text>
-          <Text style={[styles.cardSubtitle, { color: colors.textMuted }]} numberOfLines={1}>
+          <Text style={[styles.cardSubtitle, { color: colors.textMuted }]}>
             {interpolate(t('weekday.subtitle'), { year: String(year) })}
           </Text>
         </View>
@@ -209,7 +252,7 @@ export const WeekdaySpendingChart: React.FC<WeekdaySpendingChartProps> = ({
             {t('weekday.weekdays_label')}
           </Text>
           <Text style={[styles.ratioMetricValue, { color: colors.textPrimary }]}>
-            {interpolate(t('weekday.per_day'), { amount: weekdayAvgText })}
+            {weekdayMetricText}
           </Text>
         </View>
 
@@ -220,7 +263,7 @@ export const WeekdaySpendingChart: React.FC<WeekdaySpendingChartProps> = ({
             {t('weekday.weekend_label')}
           </Text>
           <Text style={[styles.ratioMetricValue, { color: colors.textPrimary }]}>
-            {interpolate(t('weekday.per_day'), { amount: weekendAvgText })}
+            {weekendMetricText}
           </Text>
         </View>
       </View>
@@ -326,7 +369,7 @@ export const WeekdaySpendingChart: React.FC<WeekdaySpendingChartProps> = ({
                         cx={barX + barW / 2}
                         cy={Math.max(4, barY - 6)}
                         r={3}
-                        fill={colors.brand}
+                        fill={colors.brandText}
                       />
                     )}
                   </React.Fragment>
@@ -389,14 +432,26 @@ export const WeekdaySpendingChart: React.FC<WeekdaySpendingChartProps> = ({
       </View>
 
       {/* Inline Selected-Day Detail Row */}
-      <View style={[styles.detailBox, { backgroundColor: colors.surface }]}>
+      <View
+        style={[styles.detailBox, { backgroundColor: colors.surface }]}
+        accessibilityLiveRegion="polite"
+      >
         <View style={styles.detailHeader}>
           <View style={styles.detailTitleRow}>
             <Text style={[styles.detailDayName, { color: colors.textPrimary }]}>
               {getWeekdayLongLabel(selectedBucket.index, language)}
             </Text>
             {selectedBucket.index === data.peakDayIndex && (
-              <View style={[styles.peakBadge, { backgroundColor: colors.brandSoft }]}>
+              <View
+                style={[
+                  styles.peakBadge,
+                  {
+                    backgroundColor: colors.cardBg,
+                    borderColor: colors.brandSoft,
+                    borderWidth: 1,
+                  },
+                ]}
+              >
                 <Text style={[styles.peakBadgeText, { color: colors.brandText }]}>
                   {t('weekday.peak_badge')}
                 </Text>
@@ -498,7 +553,8 @@ export const WeekdaySpendingChart: React.FC<WeekdaySpendingChartProps> = ({
                   style={[
                     styles.heatmapMonthText,
                     {
-                      color: row.hasElapsedDays ? colors.textMuted : colors.textGhost,
+                      color: colors.textMuted,
+                      fontWeight: row.hasElapsedDays ? '600' : '400',
                     },
                   ]}
                   numberOfLines={1}
@@ -518,8 +574,10 @@ export const WeekdaySpendingChart: React.FC<WeekdaySpendingChartProps> = ({
                           backgroundColor: colors.surface,
                           opacity: row.hasElapsedDays ? 1 : 0.45,
                           borderColor:
-                            isSelectedCol && row.hasElapsedDays ? dailyColor : 'transparent',
-                          borderWidth: isSelectedCol && row.hasElapsedDays ? 1 : 0,
+                            isSelectedCol && row.hasElapsedDays
+                              ? colors.textPrimary
+                              : 'transparent',
+                          borderWidth: isSelectedCol && row.hasElapsedDays ? 1.5 : 0,
                         },
                       ]}
                     >
@@ -671,6 +729,7 @@ const styles = StyleSheet.create({
   svgContainer: {
     width: '100%',
     height: PLOT_HEIGHT,
+    overflow: 'hidden',
   },
   xAxisRow: {
     flexDirection: 'row',
@@ -708,6 +767,7 @@ const styles = StyleSheet.create({
   detailTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 8,
   },
   detailDayName: {
@@ -761,6 +821,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    flexWrap: 'wrap',
     gap: 8,
   },
   heatmapTitle: {
