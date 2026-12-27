@@ -1143,7 +1143,7 @@ const styles = StyleSheet.create({
   },
   selectionCountText: {
     fontSize: 13.5,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   selectionQuickBtns: {
     flexDirection: 'row',
@@ -1155,13 +1155,13 @@ const styles = StyleSheet.create({
     minHeight: 32,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 999,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     justifyContent: 'center',
   },
   selectionChipText: {
     fontSize: 12,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   inlineHintRow: {
     flexDirection: 'row',

@@ -22,7 +22,6 @@ import {
   Edit2,
   MoreVertical,
   Plus,
-  Sparkles,
   Trash2,
   Tag as TagIcon,
   X,
@@ -785,9 +784,6 @@ export default function TagsScreen() {
                   { borderBottomColor: colors.border },
                 ]}
               >
-                <View style={[styles.suggestIconBadge, { backgroundColor: colors.brandSoft }]}>
-                  <Sparkles size={15} color={colors.brandText} />
-                </View>
                 <View style={styles.suggestHeaderTextCol}>
                   <Text style={[styles.suggestHeaderTitle, { color: colors.textPrimary }]}>
                     {t('tag_suggest.title')}
@@ -1344,7 +1340,7 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
     fontSize: 15,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   suggestMeta: {
     fontSize: 12.5,
@@ -1358,12 +1354,12 @@ const styles = StyleSheet.create({
     minHeight: 34,
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 999,
+    borderRadius: 10,
     maxWidth: '100%',
   },
   suggestApplyText: {
     fontSize: 12.5,
-    fontWeight: '700',
+    fontWeight: '600',
     flexShrink: 1,
     maxWidth: 180,
   },

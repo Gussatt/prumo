@@ -610,13 +610,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 13,
-    paddingVertical: 9,
-    borderRadius: 20,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
   },
   cleanAllText: {
     fontSize: 13,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   scrollArea: {
     flexShrink: 1,
@@ -626,7 +626,7 @@ const styles = StyleSheet.create({
     paddingBottom: 4,
   },
   clusterCard: {
-    borderRadius: 16,
+    borderRadius: 14,
     overflow: 'hidden',
   },
   clusterHeader: {
@@ -652,11 +652,11 @@ const styles = StyleSheet.create({
   },
   clusterTypeText: {
     fontSize: 13.5,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   clusterWastedText: {
     fontSize: 12.5,
-    fontWeight: '600',
+    fontWeight: '500',
   },
   cleanClusterBtn: {
     minHeight: 36,
@@ -666,7 +666,7 @@ const styles = StyleSheet.create({
   },
   cleanClusterText: {
     fontSize: 12.5,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   hairline: {
     height: StyleSheet.hairlineWidth,
@@ -685,10 +685,8 @@ const styles = StyleSheet.create({
     gap: 3,
   },
   roleLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
+    fontSize: 12,
+    fontWeight: '600',
   },
   txDesc: {
     fontSize: 14,
@@ -723,7 +721,7 @@ const styles = StyleSheet.create({
   },
   txAmount: {
     fontSize: 14,
-    fontWeight: '700',
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
   dupActions: {
@@ -734,7 +732,7 @@ const styles = StyleSheet.create({
   removeBtn: {
     width: 32,
     height: 32,
-    borderRadius: 16,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',

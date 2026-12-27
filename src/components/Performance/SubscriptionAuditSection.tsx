@@ -433,14 +433,13 @@ export const SubscriptionAuditSection: React.FC = () => {
                         >
                           {item.label}
                         </Text>
-                        <View style={styles.pillsRow}>
-                          <View style={[styles.metaPill, { backgroundColor: colors.surface }]}>
-                            <Text style={[styles.metaPillText, { color: colors.textSecondary }]}>
-                              {t(`type.${item.type}`)}
-                            </Text>
-                          </View>
+                        <View style={styles.metaLineRow}>
+                          <Text style={[styles.metaInlineText, { color: colors.textSecondary }]}>
+                            {t(`type.${item.type}`)}
+                          </Text>
                           {linkedTag && (
-                            <View style={[styles.metaPill, { backgroundColor: colors.surface }]}>
+                            <>
+                              <Text style={[styles.metaInlineText, { color: colors.textMuted }]}>·</Text>
                               <View
                                 style={[
                                   styles.tagDot,
@@ -449,11 +448,11 @@ export const SubscriptionAuditSection: React.FC = () => {
                               />
                               <Text
                                 numberOfLines={1}
-                                style={[styles.metaPillText, { color: colors.textSecondary }]}
+                                style={[styles.metaInlineText, { color: colors.textSecondary }]}
                               >
                                 {linkedTag.name}
                               </Text>
-                            </View>
+                            </>
                           )}
                         </View>
                       </View>
@@ -495,13 +494,14 @@ export const SubscriptionAuditSection: React.FC = () => {
                       style={({ pressed }) => [
                         styles.convertBtn,
                         {
-                          backgroundColor: colors.brandSoft,
+                          backgroundColor: colors.surface,
+                          borderColor: colors.border,
                           opacity: busyTxId ? 0.55 : pressed ? 0.78 : 1,
                         },
                       ]}
                     >
-                      <Repeat size={14} color={colors.brandText} />
-                      <Text style={[styles.convertBtnText, { color: colors.brandText }]}>
+                      <Repeat size={14} color={colors.textSecondary} />
+                      <Text style={[styles.convertBtnText, { color: colors.textPrimary }]}>
                         {isBusy ? t('subs.converting') : t('subs.convert_cta')}
                       </Text>
                     </Pressable>
@@ -525,10 +525,8 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   sectionHeader: {
-    fontSize: 12,
-    fontWeight: '700',
-    textTransform: 'uppercase',
-    letterSpacing: 0.6,
+    fontSize: 13,
+    fontWeight: '600',
   },
   emptyRow: {
     flexDirection: 'row',
@@ -546,17 +544,17 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   iconBadge: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
+    width: 36,
+    height: 36,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
   },
-  emptyTitle: { fontSize: 14, fontWeight: '700' },
+  emptyTitle: { fontSize: 14, fontWeight: '600' },
   emptyBody: { fontSize: 12.5, lineHeight: 18, marginTop: 2 },
   summaryTextCol: { flex: 1, minWidth: 0, gap: 2 },
-  summaryTitle: { fontSize: 15, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  summaryTitle: { fontSize: 15, fontWeight: '600', fontVariant: ['tabular-nums'] },
   summaryAmounts: { fontSize: 12.5, lineHeight: 17, fontVariant: ['tabular-nums'] },
   reviewPill: {
     flexDirection: 'row',
@@ -564,10 +562,10 @@ const styles = StyleSheet.create({
     gap: 3,
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 999,
+    borderRadius: 8,
     flexShrink: 0,
   },
-  reviewPillText: { fontSize: 12, fontWeight: '700' },
+  reviewPillText: { fontSize: 12, fontWeight: '600' },
   modalBody: { padding: 20, gap: 12 },
   modalHeader: {
     flexDirection: 'row',
@@ -575,26 +573,24 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 10,
   },
-  modalTitle: { fontSize: 17, fontWeight: '700', flex: 1 },
+  modalTitle: { fontSize: 17, fontWeight: '600', flex: 1 },
   modalSubtitle: { fontSize: 13, lineHeight: 18 },
   totalsStrip: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 14,
+    borderRadius: 12,
     paddingVertical: 12,
     paddingHorizontal: 14,
     gap: 12,
   },
   totalCol: { flex: 1, minWidth: 0, gap: 2 },
   totalLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
+    fontSize: 12,
+    fontWeight: '500',
   },
   totalValue: {
-    fontSize: 16,
-    fontWeight: '800',
+    fontSize: 17,
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
   totalsDivider: {
@@ -621,10 +617,10 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 999,
+    borderRadius: 8,
     flexShrink: 0,
   },
-  undoBtnText: { fontSize: 12, fontWeight: '700' },
+  undoBtnText: { fontSize: 12, fontWeight: '600' },
   modalEmptyState: {
     alignItems: 'center',
     justifyContent: 'center',
@@ -643,33 +639,25 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 10,
   },
-  candidateTitleCol: { flex: 1, minWidth: 0, gap: 5 },
-  candidateLabel: { fontSize: 15, fontWeight: '700' },
-  pillsRow: {
+  candidateTitleCol: { flex: 1, minWidth: 0, gap: 3 },
+  candidateLabel: { fontSize: 15, fontWeight: '600' },
+  metaLineRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
+    alignItems: 'center',
     gap: 6,
   },
-  metaPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    maxWidth: 160,
-  },
   tagDot: { width: 7, height: 7, borderRadius: 999 },
-  metaPillText: { fontSize: 11.5, fontWeight: '600' },
+  metaInlineText: { fontSize: 12, fontWeight: '500', flexShrink: 1 },
   candidateAmountCol: { alignItems: 'flex-end', flexShrink: 0, gap: 2 },
   candidateMonthly: {
     fontSize: 15,
-    fontWeight: '800',
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
   candidateAnnual: {
     fontSize: 11.5,
-    fontWeight: '600',
+    fontWeight: '500',
     fontVariant: ['tabular-nums'],
   },
   candidateMeta: {
@@ -685,8 +673,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
     minHeight: 36,
-    borderRadius: 999,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
     marginTop: 2,
   },
-  convertBtnText: { fontSize: 12.5, fontWeight: '700' },
+  convertBtnText: { fontSize: 12.5, fontWeight: '600' },
 });

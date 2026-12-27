@@ -245,7 +245,7 @@ export const FinancialHealthCard: React.FC<FinancialHealthCardProps> = ({
   const showMonthScopeNote = !isCurrentMonth && Boolean(monthLabel);
 
   return (
-    <View style={[styles.card, { backgroundColor: colors.cardBg, borderColor: colors.border }]}>
+    <View style={[styles.card, { backgroundColor: colors.cardBg }]}>
       <Pressable
         onPress={handleToggle}
         accessibilityRole="button"
@@ -260,9 +260,7 @@ export const FinancialHealthCard: React.FC<FinancialHealthCardProps> = ({
       >
         <View style={styles.topRow}>
           <View style={styles.titleCluster}>
-            <View style={[styles.iconCircle, { backgroundColor: colors.surface }]}>
-              <Activity size={15} color={colors.textPrimary} />
-            </View>
+            <Activity size={16} color={colors.textPrimary} />
             <Text style={[styles.title, { color: colors.textPrimary }]} numberOfLines={1}>
               {t('health.title')}
             </Text>
@@ -286,14 +284,14 @@ export const FinancialHealthCard: React.FC<FinancialHealthCardProps> = ({
           <AnimatedProgressBar
             percent={health.score ?? 0}
             color={bandColors.barColor}
-            height={6}
-            borderRadius={999}
+            height={4}
+            borderRadius={4}
           />
         </View>
 
         <View style={styles.summaryRow}>
-          <View style={[styles.bandPill, { backgroundColor: bandColors.badgeBg }]}>
-            <Text style={[styles.bandPillText, { color: bandColors.badgeText }]} numberOfLines={1}>
+          <View style={[styles.bandBadge, { backgroundColor: bandColors.badgeBg }]}>
+            <Text style={[styles.bandBadgeText, { color: bandColors.badgeText }]} numberOfLines={1}>
               {bandLabel}
             </Text>
           </View>
@@ -314,7 +312,12 @@ export const FinancialHealthCard: React.FC<FinancialHealthCardProps> = ({
         <View style={[styles.expandedBody, { borderTopColor: colors.cellBorder }]}>
           <View style={styles.pillarsList}>
             {health.pillars.map((pillar, idx) => {
-              const accent = resolveHealthPillarAccent(pillar, colors, isDark);
+              const isWeakest = health.weakestPillar === pillar.id;
+              const isAlertScore = pillar.available && pillar.score !== null && pillar.score < 60;
+              const barColor =
+                isWeakest || isAlertScore
+                  ? resolveHealthPillarAccent(pillar, colors, isDark)
+                  : colors.textMuted;
               const detailText = getPillarDetail(pillar, language, t, formatMoney);
               const scoreText =
                 pillar.available && pillar.score !== null
@@ -334,14 +337,13 @@ export const FinancialHealthCard: React.FC<FinancialHealthCardProps> = ({
                 >
                   <View style={styles.pillarHeader}>
                     <View style={styles.pillarNameWrap}>
-                      <View style={[styles.pillarDot, { backgroundColor: accent }]} />
                       <Text
                         style={[styles.pillarName, { color: colors.textPrimary }]}
                         numberOfLines={2}
                       >
                         {getPillarLabel(pillar.id, t)}
                       </Text>
-                      {pillar.available && (
+                      {pillar.available && pillar.normalizedWeight !== 25 && (
                         <Text style={[styles.weightTag, { color: colors.textSecondary }]}>
                           {interpolate(t('health.weight_label'), {
                             weight: String(pillar.normalizedWeight),
@@ -365,9 +367,9 @@ export const FinancialHealthCard: React.FC<FinancialHealthCardProps> = ({
                   <View style={[styles.pillarTrack, { backgroundColor: colors.surface }]}>
                     <AnimatedProgressBar
                       percent={pillar.available && pillar.score !== null ? pillar.score : 0}
-                      color={accent}
-                      height={5}
-                      borderRadius={999}
+                      color={barColor}
+                      height={3}
+                      borderRadius={3}
                     />
                   </View>
 
@@ -383,7 +385,7 @@ export const FinancialHealthCard: React.FC<FinancialHealthCardProps> = ({
           </View>
 
           {tipText && (
-            <View style={[styles.tipBox, { backgroundColor: colors.surface }]}>
+            <View style={[styles.tipFooter, { borderTopColor: colors.cellBorder }]}>
               <Text style={[styles.tipText, { color: colors.textPrimary }]}>{tipText}</Text>
             </View>
           )}
@@ -403,7 +405,6 @@ export const FinancialHealthCard: React.FC<FinancialHealthCardProps> = ({
 const styles = StyleSheet.create({
   card: {
     borderRadius: 16,
-    borderWidth: 1,
     overflow: 'hidden',
     marginBottom: 18,
   },
@@ -425,17 +426,9 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
   },
-  iconCircle: {
-    width: 28,
-    height: 28,
-    borderRadius: 9,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
   title: {
     fontSize: 15,
-    fontWeight: '700',
+    fontWeight: '600',
     flexShrink: 1,
   },
   rightCluster: {
@@ -444,15 +437,15 @@ const styles = StyleSheet.create({
     gap: 8,
     flexShrink: 0,
   },
-  bandPill: {
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-    borderRadius: 999,
+  bandBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 8,
     flexShrink: 0,
   },
-  bandPillText: {
+  bandBadgeText: {
     fontSize: 11.5,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   scoreWrap: {
     flexDirection: 'row',
@@ -460,13 +453,13 @@ const styles = StyleSheet.create({
     gap: 1,
   },
   scoreValue: {
-    fontSize: 18,
-    fontWeight: '800',
+    fontSize: 20,
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
   scoreDenom: {
-    fontSize: 11.5,
-    fontWeight: '600',
+    fontSize: 12,
+    fontWeight: '500',
     fontVariant: ['tabular-nums'],
   },
   chevronWrap: {
@@ -475,8 +468,8 @@ const styles = StyleSheet.create({
   },
   miniTrack: {
     width: '100%',
-    height: 6,
-    borderRadius: 999,
+    height: 4,
+    borderRadius: 4,
     overflow: 'hidden',
   },
   summaryRow: {
@@ -501,15 +494,15 @@ const styles = StyleSheet.create({
   expandedBody: {
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 16,
-    paddingTop: 6,
+    paddingTop: 4,
     paddingBottom: 14,
-    gap: 12,
+    gap: 10,
   },
   pillarsList: {
     gap: 0,
   },
   pillarRow: {
-    paddingVertical: 11,
+    paddingVertical: 10,
     gap: 6,
   },
   pillarHeader: {
@@ -521,37 +514,31 @@ const styles = StyleSheet.create({
   pillarNameWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
+    gap: 6,
     flex: 1,
     minWidth: 0,
     flexWrap: 'wrap',
   },
-  pillarDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    flexShrink: 0,
-  },
   pillarName: {
     fontSize: 13.5,
-    fontWeight: '700',
+    fontWeight: '600',
     flexShrink: 1,
   },
   weightTag: {
     fontSize: 11,
-    fontWeight: '600',
+    fontWeight: '500',
     fontVariant: ['tabular-nums'],
   },
   pillarScore: {
     fontSize: 13,
-    fontWeight: '700',
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
     flexShrink: 0,
   },
   pillarTrack: {
     width: '100%',
-    height: 5,
-    borderRadius: 999,
+    height: 3,
+    borderRadius: 3,
     overflow: 'hidden',
   },
   pillarDetail: {
@@ -559,15 +546,14 @@ const styles = StyleSheet.create({
     lineHeight: 17,
     fontVariant: ['tabular-nums'],
   },
-  tipBox: {
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+  tipFooter: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: 10,
   },
   tipText: {
     fontSize: 12.5,
     lineHeight: 18,
-    fontWeight: '600',
+    fontWeight: '500',
   },
   noteRow: {
     flexDirection: 'row',

@@ -9,7 +9,7 @@ import {
   View,
   type PressableStateCallbackType,
 } from 'react-native';
-import { CalendarClock, ChevronDown, Layers, Sparkles } from 'lucide-react-native';
+import { CalendarClock, ChevronDown, Layers } from 'lucide-react-native';
 import type { CreditCard, Transaction } from '../../db/db';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
@@ -221,19 +221,14 @@ export const InstallmentPayoffSection: React.FC<InstallmentPayoffSectionProps> =
           </Text>
         </View>
 
-        <View
+        <Text
           style={[
-            styles.freedPill,
-            { backgroundColor: colors.balanceHealthy },
+            styles.milestoneAmount,
+            { color: index === 0 ? colors.brandText : colors.textPrimary },
           ]}
         >
-          <Text style={[styles.freedPillText, { color: colors.balanceText }]}>
-            {interpolate(t('payoff.milestone_freed'), {
-              amount: formatMoney(milestone.freedUpAmount, language),
-              month: monthLabel,
-            })}
-          </Text>
-        </View>
+          +{formatMoney(milestone.freedUpAmount, language)}/mo
+        </Text>
       </View>
     );
   };
@@ -261,9 +256,7 @@ export const InstallmentPayoffSection: React.FC<InstallmentPayoffSectionProps> =
       >
         <View style={styles.headerTopRow}>
           <View style={styles.headerLeft}>
-            <View style={[styles.iconBadge, { backgroundColor: colors.brandSoft }]}>
-              <Layers size={16} color={colors.brandText} />
-            </View>
+            <Layers size={17} color={colors.textPrimary} />
             <View style={styles.headerTitleCol}>
               <Text
                 style={[styles.headerTitle, { color: colors.textPrimary }]}
@@ -306,17 +299,9 @@ export const InstallmentPayoffSection: React.FC<InstallmentPayoffSectionProps> =
           </Text>
 
           {debtFreeShort && (
-            <View
-              style={[
-                styles.freedPill,
-                { backgroundColor: colors.balanceHealthy },
-              ]}
-            >
-              <Sparkles size={11} color={colors.balanceText} />
-              <Text style={[styles.freedPillText, { color: colors.balanceText }]}>
-                {interpolate(t('payoff.debt_free_by'), { month: debtFreeShort })}
-              </Text>
-            </View>
+            <Text style={[styles.debtFreeText, { color: colors.brandText }]}>
+              {interpolate(t('payoff.debt_free_by'), { month: debtFreeShort })}
+            </Text>
           )}
         </View>
       </Pressable>
@@ -335,7 +320,7 @@ export const InstallmentPayoffSection: React.FC<InstallmentPayoffSectionProps> =
             ]}
           >
             <View style={styles.sectionLabelRow}>
-              <CalendarClock size={14} color={colors.brandText} />
+              <CalendarClock size={14} color={colors.textSecondary} />
               <Text style={[styles.sectionLabel, { color: colors.textPrimary }]}>
                 {t('payoff.horizon_label')}
               </Text>
@@ -421,7 +406,7 @@ export const InstallmentPayoffSection: React.FC<InstallmentPayoffSectionProps> =
                           color: isSelected
                             ? colors.textPrimary
                             : colors.textSecondary,
-                          fontWeight: isSelected ? '700' : '500',
+                          fontWeight: isSelected ? '600' : '500',
                         },
                       ]}
                       numberOfLines={1}
@@ -440,7 +425,10 @@ export const InstallmentPayoffSection: React.FC<InstallmentPayoffSectionProps> =
                 accessibilityLiveRegion="polite"
                 style={[
                   styles.selectedMonthReadout,
-                  { backgroundColor: colors.surface },
+                  {
+                    borderTopWidth: StyleSheet.hairlineWidth,
+                    borderTopColor: colors.cellBorder,
+                  },
                 ]}
               >
                 <View style={styles.selectedMonthLeft}>
@@ -454,19 +442,12 @@ export const InstallmentPayoffSection: React.FC<InstallmentPayoffSectionProps> =
                 </View>
 
                 {activeMonth.freedUpAmount > 0 && (
-                  <View
-                    style={[
-                      styles.freedPill,
-                      { backgroundColor: colors.balanceHealthy },
-                    ]}
-                  >
-                    <Text style={[styles.freedPillText, { color: colors.balanceText }]}>
-                      {interpolate(t('payoff.milestone_freed'), {
-                        amount: formatMoney(activeMonth.freedUpAmount, language),
-                        month: formatMonthShort(activeMonth.monthDate, language),
-                      })}
-                    </Text>
-                  </View>
+                  <Text style={[styles.selectedMonthFreed, { color: colors.brandText }]}>
+                    {interpolate(t('payoff.milestone_freed'), {
+                      amount: formatMoney(activeMonth.freedUpAmount, language),
+                      month: formatMonthShort(activeMonth.monthDate, language),
+                    })}
+                  </Text>
                 )}
               </View>
             )}
@@ -594,8 +575,8 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   headerTotalValue: {
-    fontSize: 15,
-    fontWeight: '800',
+    fontSize: 16,
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
   summaryStrip: {
@@ -607,23 +588,13 @@ const styles = StyleSheet.create({
   },
   summaryStripText: {
     fontSize: 12,
+    fontWeight: '500',
+    fontVariant: ['tabular-nums'],
+  },
+  debtFreeText: {
+    fontSize: 12,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
-  },
-  freedPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 999,
-    flexShrink: 1,
-  },
-  freedPillText: {
-    fontSize: 11,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-    flexShrink: 1,
   },
   expandedBody: {
     marginTop: 14,
@@ -639,8 +610,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   sectionLabel: {
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 13.5,
+    fontWeight: '600',
   },
   barsRow: {
     flexDirection: 'row',
@@ -686,9 +657,7 @@ const styles = StyleSheet.create({
     fontSize: 8,
   },
   selectedMonthReadout: {
-    borderRadius: 10,
-    paddingHorizontal: 11,
-    paddingVertical: 9,
+    paddingTop: 10,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -701,25 +670,30 @@ const styles = StyleSheet.create({
     gap: 1,
   },
   selectedMonthTitle: {
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 13.5,
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
   selectedMonthMeta: {
-    fontSize: 11,
+    fontSize: 11.5,
     fontWeight: '500',
     fontVariant: ['tabular-nums'],
   },
-  beyondHorizonText: {
-    fontSize: 11,
+  selectedMonthFreed: {
+    fontSize: 12,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  beyondHorizonText: {
+    fontSize: 11.5,
+    fontWeight: '500',
     fontVariant: ['tabular-nums'],
   },
   milestonesList: {
     gap: 0,
   },
   milestoneRow: {
-    paddingVertical: 8,
+    paddingVertical: 9,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -734,12 +708,18 @@ const styles = StyleSheet.create({
   },
   milestoneMonth: {
     fontSize: 13,
-    fontWeight: '700',
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
   milestonePlansCount: {
     fontSize: 12,
     fontWeight: '500',
+  },
+  milestoneAmount: {
+    fontSize: 13,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 0,
   },
   plansList: {
     gap: 0,
@@ -762,8 +742,8 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   planColorDot: {
-    width: 9,
-    height: 9,
+    width: 7,
+    height: 7,
     borderRadius: 999,
     flexShrink: 0,
   },
@@ -772,23 +752,23 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   planTitle: {
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 13.5,
+    fontWeight: '600',
   },
   planCardLabel: {
-    fontSize: 11,
+    fontSize: 11.5,
     fontWeight: '500',
     marginTop: 1,
   },
   planRemainingAmount: {
     fontSize: 14,
-    fontWeight: '800',
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
     flexShrink: 0,
   },
   progressTrack: {
-    height: 5,
-    borderRadius: 999,
+    height: 3,
+    borderRadius: 3,
     overflow: 'hidden',
   },
   planMetaRow: {

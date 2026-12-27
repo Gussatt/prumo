@@ -663,19 +663,19 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 8,
     flexShrink: 0,
   },
   seriesDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
   ratioPillText: {
     fontSize: 12,
-    fontWeight: '700',
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
   ratioStrip: {
@@ -692,11 +692,11 @@ const styles = StyleSheet.create({
   },
   ratioMetricLabel: {
     fontSize: 11,
-    fontWeight: '600',
+    fontWeight: '500',
   },
   ratioMetricValue: {
     fontSize: 14,
-    fontWeight: '700',
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
   ratioDivider: {
@@ -717,7 +717,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     right: 0,
     fontSize: 10,
-    fontWeight: '600',
+    fontWeight: '500',
     textAlign: 'right',
     lineHeight: 12,
     fontVariant: ['tabular-nums'],
@@ -757,7 +757,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   detailBox: {
-    borderRadius: 14,
+    borderRadius: 12,
     padding: 12,
     gap: 10,
   },
@@ -772,16 +772,16 @@ const styles = StyleSheet.create({
   },
   detailDayName: {
     fontSize: 14,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   peakBadge: {
-    paddingHorizontal: 8,
+    paddingHorizontal: 7,
     paddingVertical: 2,
-    borderRadius: 999,
+    borderRadius: 6,
   },
   peakBadgeText: {
     fontSize: 11,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   detailMeta: {
     fontSize: 11,
