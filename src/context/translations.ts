@@ -726,6 +726,16 @@ export const translations = {
     'whatif.impact': 'Impacto',
     'whatif.no_negative': 'Sem saldo negativo no horizonte',
     'whatif.first_negative': 'Fica negativo em',
+
+    // Per-Tag Monthly Budget Caps
+    'tag_budgets.cap_label': 'Limite mensal (opcional)',
+    'tag_budgets.cap_placeholder': 'Ex: 800,00',
+    'tag_budgets.cap_hint': 'Acompanhe os gastos do mês desta tag na aba Tags. Deixe vazio para remover.',
+    'tag_budgets.invalid_cap': 'Informe um limite mensal válido maior que zero ou deixe o campo vazio.',
+    'tag_budgets.over_by': 'Acima em {amount}',
+    'tag_budgets.left_short': 'Restam {amount}',
+    'tag_budgets.a11y_summary': 'Orçamento mensal: {spent} de {cap} ({percent}%).',
+    'tag_budgets.a11y_over': 'Orçamento mensal: {spent} de {cap} ({percent}%, acima em {over}).',
   },
   en: {
     // Tabs
@@ -1450,6 +1460,16 @@ export const translations = {
     'whatif.impact': 'Impact',
     'whatif.no_negative': 'Stays positive across horizon',
     'whatif.first_negative': 'Goes negative on',
+
+    // Per-Tag Monthly Budget Caps
+    'tag_budgets.cap_label': 'Monthly budget cap (optional)',
+    'tag_budgets.cap_placeholder': 'e.g. 800.00',
+    'tag_budgets.cap_hint': 'Track monthly spending for this tag on the Tags tab. Leave blank to clear.',
+    'tag_budgets.invalid_cap': 'Enter a valid monthly budget cap greater than zero or leave it blank.',
+    'tag_budgets.over_by': 'Over by {amount}',
+    'tag_budgets.left_short': '{amount} left',
+    'tag_budgets.a11y_summary': 'Monthly budget: {spent} of {cap} ({percent}%).',
+    'tag_budgets.a11y_over': 'Monthly budget: {spent} of {cap} ({percent}%, over by {over}).',
   },
 } as const;
 
