@@ -13,6 +13,8 @@ import {
 import { db, nowIso } from '../../src/db/db';
 import type { Tag } from '../../src/db/db';
 import { useFinanceData } from '../../src/context/FinanceDataContext';
+import { usePrivacy } from '../../src/context/PrivacyContext';
+import { useAuth } from '../../src/context/AuthContext';
 import {
   Search,
   ChevronLeft,
@@ -20,9 +22,12 @@ import {
   Edit2,
   MoreVertical,
   Plus,
+  Sparkles,
   Trash2,
   Tag as TagIcon,
+  X,
 } from 'lucide-react-native';
+import * as Crypto from 'expo-crypto';
 import { startOfMonth, endOfMonth } from 'date-fns';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -34,7 +39,8 @@ import { HorizonteGridButton } from '../../src/components/Ledger/HorizonteGridBu
 import { TagEditorModal } from '../../src/components/Forms/TagEditorModal';
 import { ResponsiveModal } from '../../src/components/ui/ResponsiveModal';
 import { appAlert } from '../../src/components/ui/AppAlertHost';
-import { formatCurrency, formatMonthShort } from '../../src/utils/format';
+import { showToast } from '../../src/components/ui/ToastHost';
+import { formatMonthShort } from '../../src/utils/format';
 import { expandRecurringTransactions } from '../../src/utils/recurrence';
 import { toDateKey } from '../../src/utils/dateKey';
 import { FadeSlideIn } from '../../src/components/ui/Motion';
@@ -44,13 +50,29 @@ import {
   formatSparklineA11yLabel,
 } from '../../src/utils/spendingCharts';
 import { TagSparkline } from '../../src/components/Charts/TagSparkline';
+import { findMatchingTagId } from '../../src/utils/autoTag';
+import {
+  buildRetroactiveTagUndoSnapshot,
+  computeTagSuggestions,
+  normalizeKeyword,
+  type RetroactiveTagUndoSnapshot,
+  type TagSuggestionCluster,
+} from '../../src/utils/tagSuggestions';
 
 const DESKTOP_BREAKPOINT = 900;
+
+function interpolate(template: string, vars: Record<string, string>): string {
+  return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) =>
+    Object.prototype.hasOwnProperty.call(vars, key) ? vars[key] : match,
+  );
+}
 
 export default function TagsScreen() {
   const router = useRouter();
   const { colors } = useAppTheme();
   const { language, t } = useLanguage();
+  const { hideBalances, formatMoney } = usePrivacy();
+  const { user, syncNow } = useAuth();
   const isPt = language === 'pt';
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -61,6 +83,10 @@ export default function TagsScreen() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedTag, setSelectedTag] = useState<Tag | undefined>();
   const [menuTag, setMenuTag] = useState<Tag | null>(null);
+  const [dismissedKeywords, setDismissedKeywords] = useState<string[]>([]);
+  const [pickerCluster, setPickerCluster] = useState<TagSuggestionCluster | null>(null);
+  const [isApplyingSuggestion, setIsApplyingSuggestion] = useState(false);
+  const applyingSuggestionRef = useRef(false);
   const modalHandoffTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => {
@@ -69,7 +95,7 @@ export default function TagsScreen() {
     };
   }, []);
 
-  const { tags, transactions, futureBalances9: futureBalances } = useFinanceData();
+  const { tags, tagKeywords, transactions, futureBalances9: futureBalances } = useFinanceData();
 
   const start = useMemo(() => startOfMonth(currentDate), [currentDate]);
   const end = useMemo(() => endOfMonth(currentDate), [currentDate]);
@@ -104,12 +130,167 @@ export default function TagsScreen() {
     [tags, searchQuery],
   );
 
+  const rawSuggestions = useMemo(
+    () =>
+      computeTagSuggestions({
+        transactions,
+        tags,
+        tagKeywords,
+      }),
+    [transactions, tags, tagKeywords],
+  );
+
+  const suggestions = useMemo(() => {
+    if (dismissedKeywords.length === 0) return rawSuggestions;
+    const dismissedSet = new Set(dismissedKeywords);
+    return rawSuggestions.filter((cluster) => !dismissedSet.has(cluster.keyword));
+  }, [rawSuggestions, dismissedKeywords]);
+
+  const tagsById = useMemo(() => {
+    const map = new Map<string, Tag>();
+    for (const tg of tags) {
+      map.set(tg.id, tg);
+    }
+    return map;
+  }, [tags]);
+
   const [monthDir, setMonthDir] = useState<-1 | 0 | 1>(0);
   const monthKey = `${currentDate.getFullYear()}-${currentDate.getMonth()}`;
 
   const changeMonth = (offset: number) => {
     setMonthDir(offset > 0 ? 1 : -1);
     setCurrentDate((prev) => new Date(prev.getFullYear(), prev.getMonth() + offset, 1));
+  };
+
+  const handleUndoSuggestion = async (snapshot: RetroactiveTagUndoSnapshot) => {
+    if (!snapshot.createdKeywordId && snapshot.entries.length === 0) return;
+    if (applyingSuggestionRef.current) return;
+    applyingSuggestionRef.current = true;
+    setIsApplyingSuggestion(true);
+    try {
+      const now = nowIso();
+      await db.withTransactionAsync(async () => {
+        if (snapshot.createdKeywordId) {
+          await db.exec(
+            'UPDATE tag_keywords SET deleted_at = ?, updated_at = ? WHERE id = ?',
+            [now, now, snapshot.createdKeywordId],
+          );
+        }
+        for (const entry of snapshot.entries) {
+          await db.exec(
+            'UPDATE transactions SET tag_id = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
+            [entry.tagId ?? null, now, entry.id],
+          );
+        }
+      });
+      if (user) void syncNow();
+      showToast({ message: t('tag_suggest.undone_toast') });
+    } catch (error) {
+      console.error('Failed to undo smart tag suggestion:', error);
+      showToast({ message: t('tx.save_error') });
+    } finally {
+      applyingSuggestionRef.current = false;
+      setIsApplyingSuggestion(false);
+    }
+  };
+
+  const handleApplySuggestion = async (
+    cluster: TagSuggestionCluster,
+    chosenTagId: string,
+  ) => {
+    if (applyingSuggestionRef.current) return;
+    const kwLower = normalizeKeyword(cluster.keyword);
+    if (!kwLower || cluster.transactionIds.length === 0) return;
+
+    const chosenTag = tagsById.get(chosenTagId);
+    if (!chosenTag) return;
+
+    applyingSuggestionRef.current = true;
+    setIsApplyingSuggestion(true);
+    try {
+      const now = nowIso();
+      let createdKeywordId: string | null = null;
+      const undoSnapshot = buildRetroactiveTagUndoSnapshot(
+        transactions,
+        cluster.transactionIds,
+        null,
+      );
+      const rawDescById = new Map<string, string>();
+      for (const tx of transactions) {
+        if (!tx.deletedAt && typeof tx.id === 'string') {
+          rawDescById.set(tx.id, typeof tx.description === 'string' ? tx.description.trim() : '');
+        }
+      }
+      const targetDescriptions = undoSnapshot.entries
+        .map((entry) => rawDescById.get(entry.id) ?? '')
+        .filter((desc) => desc.length > 0);
+
+      await db.withTransactionAsync(async () => {
+        const existingKwRows = await db.query<{ id: string; keyword: string }>(
+          'SELECT id, keyword FROM tag_keywords WHERE tag_id = ? AND deleted_at IS NULL',
+          [chosenTagId],
+        );
+        const hasRule = existingKwRows.some(
+          (row) => normalizeKeyword(row.keyword || '') === kwLower,
+        );
+        const existingKwEntries = existingKwRows.map((row) => ({
+          tagId: chosenTagId,
+          keyword: row.keyword,
+        }));
+        const allCoveredByExistingRules =
+          cluster.matchedExistingTagId === chosenTagId &&
+          targetDescriptions.length > 0 &&
+          targetDescriptions.every((desc) => findMatchingTagId(desc, existingKwEntries) !== null);
+
+        if (!hasRule && !allCoveredByExistingRules) {
+          const newKeywordId = Crypto.randomUUID();
+          await db.exec(
+            'INSERT INTO tag_keywords (id, user_id, tag_id, keyword, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, NULL)',
+            [newKeywordId, user?.id ?? null, chosenTagId, kwLower, now],
+          );
+          createdKeywordId = newKeywordId;
+        }
+
+        for (const entry of undoSnapshot.entries) {
+          await db.exec(
+            'UPDATE transactions SET tag_id = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
+            [chosenTagId, now, entry.id],
+          );
+        }
+      });
+
+      const finalSnapshot: RetroactiveTagUndoSnapshot = {
+        createdKeywordId,
+        entries: undoSnapshot.entries,
+      };
+
+      setPickerCluster(null);
+      if (user) void syncNow();
+
+      const appliedCount = finalSnapshot.entries.length;
+      const toastMessage =
+        appliedCount === 1
+          ? interpolate(t('tag_suggest.applied_toast_one'), { tag: chosenTag.name })
+          : interpolate(t('tag_suggest.applied_toast'), {
+              count: String(appliedCount),
+              tag: chosenTag.name,
+            });
+
+      showToast({
+        message: toastMessage,
+        actionLabel: t('toast.undo'),
+        durationMs: 5000,
+        onAction: () => {
+          void handleUndoSuggestion(finalSnapshot);
+        },
+      });
+    } catch (error) {
+      console.error('Failed to apply smart tag suggestion:', error);
+      appAlert(t('common.error'), t('tx.save_error'));
+    } finally {
+      applyingSuggestionRef.current = false;
+      setIsApplyingSuggestion(false);
+    }
   };
 
   const handleDeleteTag = (tagId: string) => {
@@ -374,10 +555,11 @@ export default function TagsScreen() {
               {filteredTags.map((tag, idx) => {
                 const stats = tagStats.get(tag.id) ?? { total: 0, count: 0 };
                 const sparkline = tagSparklines.byTagId[tag.id];
-                const formattedAmount = formatCurrency(stats.total, language);
-                const sparkSummary = sparkline
-                  ? formatSparklineA11yLabel({ tagName: tag.name, series: sparkline, language })
-                  : '';
+                const formattedAmount = formatMoney(stats.total, language);
+                const sparkSummary =
+                  !hideBalances && sparkline
+                    ? formatSparklineA11yLabel({ tagName: tag.name, series: sparkline, language })
+                    : '';
                 const rowA11yLabel = sparkSummary
                   ? `${tag.name}, ${formattedAmount}. ${sparkSummary}`
                   : `${tag.name}, ${formattedAmount}`;
@@ -467,6 +649,161 @@ export default function TagsScreen() {
               })}
             </View>
           )}
+
+          {/* Smart Tag Rule Suggestions & Bulk Retroactive Auto-Tagging */}
+          {suggestions.length > 0 && (
+            <View
+              style={[
+                styles.listCard,
+                { backgroundColor: colors.cardBg },
+              ]}
+            >
+              <View
+                style={[
+                  styles.suggestHeaderRow,
+                  { borderBottomColor: colors.border },
+                ]}
+              >
+                <View style={[styles.suggestIconBadge, { backgroundColor: colors.brandSoft }]}>
+                  <Sparkles size={15} color={colors.brandText} />
+                </View>
+                <View style={styles.suggestHeaderTextCol}>
+                  <Text style={[styles.suggestHeaderTitle, { color: colors.textPrimary }]}>
+                    {t('tag_suggest.title')}
+                  </Text>
+                  <Text style={[styles.suggestHeaderSub, { color: colors.textMuted }]}>
+                    {t('tag_suggest.subtitle')}
+                  </Text>
+                </View>
+              </View>
+
+              {suggestions.map((cluster, idx) => {
+                const matchedTag = cluster.matchedExistingTagId
+                  ? tagsById.get(cluster.matchedExistingTagId)
+                  : undefined;
+                const formattedTotal = formatMoney(cluster.totalAmount, language);
+                const metaText = interpolate(t('tag_suggest.meta'), {
+                  count: String(cluster.count),
+                  amount: formattedTotal,
+                });
+
+                return (
+                  <View
+                    key={cluster.keyword}
+                    style={[
+                      styles.suggestRow,
+                      {
+                        borderBottomColor: colors.border,
+                        borderBottomWidth:
+                          idx < suggestions.length - 1 ? StyleSheet.hairlineWidth : 0,
+                      },
+                    ]}
+                  >
+                    <View style={styles.suggestTopLine}>
+                      <Text
+                        style={[styles.suggestMerchant, { color: colors.textPrimary }]}
+                        numberOfLines={1}
+                      >
+                        {cluster.displayMerchant}
+                      </Text>
+
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={interpolate(t('tag_suggest.a11y_dismiss'), {
+                          merchant: cluster.displayMerchant,
+                        })}
+                        onPress={() =>
+                          setDismissedKeywords((prev) =>
+                            prev.includes(cluster.keyword) ? prev : [...prev, cluster.keyword],
+                          )
+                        }
+                        hitSlop={4}
+                        style={({ pressed }) => [
+                          styles.suggestDismissBtn,
+                          { opacity: pressed ? 0.6 : 1 },
+                        ]}
+                      >
+                        <X size={16} color={colors.textMuted} />
+                      </Pressable>
+                    </View>
+
+                    <View style={styles.suggestBottomLine}>
+                      <Text
+                        style={[styles.suggestMeta, { color: colors.textMuted }]}
+                        numberOfLines={1}
+                      >
+                        {metaText}
+                      </Text>
+
+                      {matchedTag ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={interpolate(
+                            t('tag_suggest.a11y_apply_existing'),
+                            {
+                              tag: matchedTag.name,
+                              count: String(cluster.count),
+                              merchant: cluster.displayMerchant,
+                              amount: formattedTotal,
+                            },
+                          )}
+                          disabled={isApplyingSuggestion}
+                          onPress={() => {
+                            void handleApplySuggestion(cluster, matchedTag.id);
+                          }}
+                          hitSlop={4}
+                          style={({ pressed }) => [
+                            styles.suggestActionPill,
+                            {
+                              backgroundColor: colors.brandSoft,
+                              opacity: pressed || isApplyingSuggestion ? 0.72 : 1,
+                            },
+                          ]}
+                        >
+                          <TagTrapezoid color={matchedTag.color || '#ADE695'} size={12} />
+                          <Text
+                            style={[styles.suggestApplyText, { color: colors.brandText }]}
+                            numberOfLines={1}
+                          >
+                            {interpolate(t('tag_suggest.apply_existing'), {
+                              tag: matchedTag.name,
+                            })}
+                          </Text>
+                        </Pressable>
+                      ) : (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={interpolate(t('tag_suggest.a11y_choose_tag'), {
+                            count: String(cluster.count),
+                            merchant: cluster.displayMerchant,
+                            amount: formattedTotal,
+                          })}
+                          disabled={isApplyingSuggestion}
+                          onPress={() => setPickerCluster(cluster)}
+                          hitSlop={4}
+                          style={({ pressed }) => [
+                            styles.suggestActionPill,
+                            {
+                              backgroundColor: colors.surface,
+                              opacity: pressed || isApplyingSuggestion ? 0.72 : 1,
+                            },
+                          ]}
+                        >
+                          <TagIcon size={12} color={colors.textPrimary} />
+                          <Text
+                            style={[styles.suggestChooseText, { color: colors.textPrimary }]}
+                            numberOfLines={1}
+                          >
+                            {t('tag_suggest.choose_tag')}
+                          </Text>
+                        </Pressable>
+                      )}
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+          )}
         </FadeSlideIn>
       </ScrollView>
 
@@ -523,6 +860,117 @@ export default function TagsScreen() {
                 {isPt ? 'Apagar' : 'Delete'}
               </Text>
             </Pressable>
+          </View>
+        )}
+      </ResponsiveModal>
+
+      {/* Smart Tag Suggestion Picker Modal */}
+      <ResponsiveModal
+        visible={Boolean(pickerCluster)}
+        onClose={() => setPickerCluster(null)}
+        maxWidth={380}
+        sheetStyle={{ borderRadius: 18 }}
+      >
+        {pickerCluster && (
+          <View style={styles.pickerSheet}>
+            <View style={[styles.pickerHeader, { borderBottomColor: colors.border }]}>
+              <View style={styles.pickerHeaderCol}>
+                <Text style={[styles.pickerTitle, { color: colors.textPrimary }]} numberOfLines={2}>
+                  {interpolate(t('tag_suggest.modal_title'), {
+                    merchant: pickerCluster.displayMerchant,
+                  })}
+                </Text>
+                <Text style={[styles.pickerSubtitle, { color: colors.textMuted }]}>
+                  {interpolate(t('tag_suggest.modal_subtitle'), {
+                    keyword: pickerCluster.keyword,
+                    count: String(pickerCluster.count),
+                    amount: formatMoney(pickerCluster.totalAmount, language),
+                  })}
+                </Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('common.close')}
+                onPress={() => setPickerCluster(null)}
+                hitSlop={4}
+                style={styles.pickerCloseBtn}
+              >
+                <X size={20} color={colors.textSecondary} />
+              </Pressable>
+            </View>
+
+            {tags.length === 0 ? (
+              <View style={styles.pickerEmptyBox}>
+                <Text style={[styles.pickerEmptyText, { color: colors.textSecondary }]}>
+                  {t('tag_suggest.no_tags_hint')}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('tag_suggest.create_tag_cta')}
+                  onPress={() => {
+                    setPickerCluster(null);
+                    setSelectedTag(undefined);
+                    if (Platform.OS === 'ios') {
+                      if (modalHandoffTimerRef.current) clearTimeout(modalHandoffTimerRef.current);
+                      modalHandoffTimerRef.current = setTimeout(() => {
+                        setIsModalOpen(true);
+                      }, MOTION.modalExit + 80);
+                    } else {
+                      setIsModalOpen(true);
+                    }
+                  }}
+                  style={({ pressed }) => [
+                    styles.createPillBtn,
+                    { backgroundColor: colors.brand, opacity: pressed ? 0.85 : 1 },
+                  ]}
+                >
+                  <Plus size={16} color={colors.brandOn} />
+                  <Text style={[styles.createPillText, { color: colors.brandOn }]}>
+                    {t('tag_suggest.create_tag_cta')}
+                  </Text>
+                </Pressable>
+              </View>
+            ) : (
+              <ScrollView style={styles.pickerList} keyboardShouldPersistTaps="handled">
+                {tags.map((tg, idx) => (
+                  <Pressable
+                    key={tg.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={interpolate(t('tag_suggest.a11y_pick_tag_option'), {
+                      tag: tg.name,
+                    })}
+                    disabled={isApplyingSuggestion}
+                    onPress={() => {
+                      void handleApplySuggestion(pickerCluster, tg.id);
+                    }}
+                    style={({
+                      pressed,
+                      hovered,
+                    }: PressableStateCallbackType & { hovered?: boolean }) => [
+                      styles.pickerOptionRow,
+                      {
+                        borderBottomColor: colors.border,
+                        borderBottomWidth:
+                          idx < tags.length - 1 ? StyleSheet.hairlineWidth : 0,
+                        backgroundColor: hovered ? colors.surface : 'transparent',
+                        opacity: pressed || isApplyingSuggestion ? 0.72 : 1,
+                      },
+                    ]}
+                  >
+                    <View style={styles.pickerOptionLeft}>
+                      <TagTrapezoid color={tg.color || '#ADE695'} size={16} />
+                      <Text
+                        style={[styles.pickerOptionName, { color: colors.textPrimary }]}
+                        numberOfLines={1}
+                      >
+                        {tg.name}
+                      </Text>
+                    </View>
+                    <ChevronRight size={16} color={colors.textMuted} />
+                  </Pressable>
+                ))}
+              </ScrollView>
+            )}
           </View>
         )}
       </ResponsiveModal>
@@ -676,6 +1124,164 @@ const styles = StyleSheet.create({
     height: 57,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  suggestHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  suggestIconBadge: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  suggestHeaderTextCol: {
+    flex: 1,
+    minWidth: 0,
+  },
+  suggestHeaderTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  suggestHeaderSub: {
+    fontSize: 12,
+    marginTop: 1,
+  },
+  suggestRow: {
+    paddingLeft: 16,
+    paddingRight: 8,
+    paddingTop: 8,
+    paddingBottom: 12,
+    gap: 6,
+  },
+  suggestTopLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    minWidth: 0,
+  },
+  suggestBottomLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
+    paddingRight: 8,
+  },
+  suggestMerchant: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  suggestMeta: {
+    fontSize: 12.5,
+    flexShrink: 1,
+    fontVariant: ['tabular-nums'],
+  },
+  suggestActionPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 34,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    maxWidth: '100%',
+  },
+  suggestApplyText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    flexShrink: 1,
+    maxWidth: 180,
+  },
+  suggestChooseText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  suggestDismissBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  pickerSheet: {
+    paddingBottom: 12,
+  },
+  pickerHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingHorizontal: 18,
+    paddingTop: 16,
+    paddingBottom: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  pickerHeaderCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 3,
+  },
+  pickerTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  pickerSubtitle: {
+    fontSize: 12.5,
+    lineHeight: 17,
+    fontVariant: ['tabular-nums'],
+  },
+  pickerCloseBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  pickerList: {
+    maxHeight: 320,
+  },
+  pickerOptionRow: {
+    minHeight: 48,
+    paddingHorizontal: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  pickerOptionLeft: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  pickerOptionName: {
+    fontSize: 15,
+    fontWeight: '600',
+    flex: 1,
+  },
+  pickerEmptyBox: {
+    paddingHorizontal: 20,
+    paddingVertical: 24,
+    alignItems: 'center',
+    gap: 14,
+  },
+  pickerEmptyText: {
+    fontSize: 13.5,
+    textAlign: 'center',
+    lineHeight: 19,
   },
   emptyCardState: {
     borderWidth: 1,

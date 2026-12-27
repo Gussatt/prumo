@@ -911,6 +911,24 @@ export const translations = {
     'subs.a11y_open_modal':
       'Abrir auditoria de assinaturas ({count} detectadas, {monthly} por mês)',
     'subs.a11y_convert': 'Converter {name} em recorrente mensal',
+    // Smart Tag Rule Suggestions & Bulk Retroactive Auto-Tagging
+    'tag_suggest.title': 'Sugestões inteligentes',
+    'tag_suggest.subtitle': 'Agrupamos lançamentos sem tag por estabelecimento',
+    'tag_suggest.keyword_rule': 'Regra "{keyword}"',
+    'tag_suggest.meta': '{count} sem tag · {amount}',
+    'tag_suggest.apply_existing': 'Aplicar · {tag}',
+    'tag_suggest.choose_tag': 'Escolher tag',
+    'tag_suggest.modal_title': 'Aplicar tag em "{merchant}"',
+    'tag_suggest.modal_subtitle': 'Salva a regra "{keyword}" e marca {count} lançamentos ({amount}).',
+    'tag_suggest.no_tags_hint': 'Crie uma tag primeiro para vincular este grupo e ativar o auto-tag.',
+    'tag_suggest.create_tag_cta': 'Criar primeira tag',
+    'tag_suggest.applied_toast': '{count} lançamentos marcados com "{tag}"',
+    'tag_suggest.applied_toast_one': '1 lançamento marcado com "{tag}"',
+    'tag_suggest.undone_toast': 'Marcação em lote desfeita',
+    'tag_suggest.a11y_apply_existing': 'Aplicar tag {tag} em {count} lançamentos de {merchant}, total {amount}',
+    'tag_suggest.a11y_choose_tag': 'Escolher tag para {count} lançamentos de {merchant}, total {amount}',
+    'tag_suggest.a11y_dismiss': 'Dispensar sugestão para {merchant}',
+    'tag_suggest.a11y_pick_tag_option': 'Selecionar tag {tag}',
   },
   en: {
     // Tabs
@@ -1820,6 +1838,24 @@ export const translations = {
     'subs.a11y_open_modal':
       'Open subscription audit ({count} detected, {monthly} per month)',
     'subs.a11y_convert': 'Convert {name} to monthly recurring',
+    // Smart Tag Rule Suggestions & Bulk Retroactive Auto-Tagging
+    'tag_suggest.title': 'Smart suggestions',
+    'tag_suggest.subtitle': 'Untagged entries grouped by merchant',
+    'tag_suggest.keyword_rule': 'Rule "{keyword}"',
+    'tag_suggest.meta': '{count} untagged · {amount}',
+    'tag_suggest.apply_existing': 'Apply · {tag}',
+    'tag_suggest.choose_tag': 'Pick tag',
+    'tag_suggest.modal_title': 'Tag "{merchant}" entries',
+    'tag_suggest.modal_subtitle': 'Saves rule "{keyword}" and tags {count} entries ({amount}).',
+    'tag_suggest.no_tags_hint': 'Create a tag first to link this group and enable auto-tagging.',
+    'tag_suggest.create_tag_cta': 'Create first tag',
+    'tag_suggest.applied_toast': 'Tagged {count} entries as "{tag}"',
+    'tag_suggest.applied_toast_one': 'Tagged 1 entry as "{tag}"',
+    'tag_suggest.undone_toast': 'Bulk tagging undone',
+    'tag_suggest.a11y_apply_existing': 'Apply tag {tag} to {count} {merchant} entries totaling {amount}',
+    'tag_suggest.a11y_choose_tag': 'Choose tag for {count} {merchant} entries totaling {amount}',
+    'tag_suggest.a11y_dismiss': 'Dismiss suggestion for {merchant}',
+    'tag_suggest.a11y_pick_tag_option': 'Select tag {tag}',
   },
 } as const;
 
