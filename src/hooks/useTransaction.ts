@@ -12,6 +12,7 @@ import {
   type InstallmentAmountMode,
   type InstallmentEditScope,
 } from '../utils/installments';
+import type { BatchRowUpdate } from '../utils/batchTransactions';
 
 async function getCurrentUserId(): Promise<string | null> {
   if (!supabase) return null;
@@ -46,6 +47,80 @@ export async function softDeleteTransactions(ids: string[]): Promise<void> {
       await db.exec(
         'UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
         [now, now, rowId]
+      );
+    }
+  });
+}
+
+function normalizeBatchRowId(rawId: unknown): string | null {
+  if (typeof rawId !== 'string') return null;
+  const trimmed = rawId.trim();
+  if (!trimmed || trimmed.startsWith('virtual-') || trimmed.includes('__occ_')) {
+    return null;
+  }
+  return trimmed;
+}
+
+/**
+ * Soft-delete currently active (non-deleted) rows matching `ids` atomically and return
+ * only the IDs that were active when deleted so Undo never resurrects rows deleted concurrently.
+ */
+export async function softDeleteActiveTransactions(ids: string[]): Promise<string[]> {
+  const uniqueIds: string[] = [];
+  const seen = new Set<string>();
+  for (const rawId of ids) {
+    const id = normalizeBatchRowId(rawId);
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      uniqueIds.push(id);
+    }
+  }
+  if (uniqueIds.length === 0) return [];
+
+  const initialActiveRows = await db.query<{ id: string }>(
+    'SELECT id FROM transactions WHERE deleted_at IS NULL'
+  );
+  const initialActiveSet = new Set(initialActiveRows.map((row) => row.id));
+  const candidateIds = uniqueIds.filter((rowId) => initialActiveSet.has(rowId));
+  if (candidateIds.length === 0) return [];
+
+  const now = nowIso();
+  const deletedIds: string[] = [];
+  await db.withTransactionAsync(async () => {
+    const activeRows = await db.query<{ id: string }>(
+      'SELECT id FROM transactions WHERE deleted_at IS NULL'
+    );
+    const activeSet = new Set(activeRows.map((row) => row.id));
+    for (const rowId of candidateIds) {
+      if (!activeSet.has(rowId)) continue;
+      await db.exec(
+        'UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
+        [now, now, rowId]
+      );
+      deletedIds.push(rowId);
+    }
+  });
+  return deletedIds;
+}
+
+export async function applyBatchTransactionUpdates(rows: BatchRowUpdate[]): Promise<void> {
+  const deduped = new Map<string, BatchRowUpdate>();
+  for (const row of rows) {
+    const id = normalizeBatchRowId(row?.id);
+    if (!id) {
+      continue;
+    }
+    deduped.set(id, { ...row, id });
+  }
+  const uniqueRows = Array.from(deduped.values());
+  if (uniqueRows.length === 0) return;
+
+  const now = nowIso();
+  await db.withTransactionAsync(async () => {
+    for (const row of uniqueRows) {
+      await db.exec(
+        'UPDATE transactions SET tag_id = ?, type = ?, card_id = ?, date = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
+        [row.tagId || null, row.type, row.cardId ?? null, row.date, now, row.id]
       );
     }
   });
