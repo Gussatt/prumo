@@ -298,7 +298,8 @@ export default function PerformanceScreen() {
 
   const today = new Date();
   const todayKey = toDateKey(today);
-  const elapsedDays = isSameMonth(currentDate, today) ? Math.max(1, today.getDate()) : daysInMonth;
+  const isCurrentMonth = isSameMonth(currentDate, today);
+  const elapsedDays = isCurrentMonth ? Math.max(1, today.getDate()) : daysInMonth;
   const avgDaily = computeDailyAverage(dailyForAvg, currentDate, today);
 
   const insights = useMemo(
@@ -487,6 +488,8 @@ export default function PerformanceScreen() {
               savedIncome={savedIncome}
               savedTotal={savedTotal}
               todayKey={todayKey}
+              isCurrentMonth={isCurrentMonth}
+              monthLabel={monthHeaderLabel}
             />
 
             <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>

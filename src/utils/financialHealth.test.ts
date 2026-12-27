@@ -2,7 +2,14 @@ import { describe, expect, it } from 'vitest';
 import type { CreditCard, Transaction } from '../db/db';
 import { translations } from '../context/translations';
 import { buildCreditCardsOverview } from './creditCardCycle';
-import { computeFinancialHealthScore } from './financialHealth';
+import {
+  computeFinancialHealthScore,
+  resolveHealthBandColors,
+  resolveHealthPillarAccent,
+  type FinancialHealthBand,
+  type HealthColorPalette,
+} from './financialHealth';
+import { getHexRelativeLuminance } from './spendingCharts';
 
 function makeTx(
   overrides: Partial<Transaction> & {
@@ -392,6 +399,532 @@ describe('computeFinancialHealthScore', () => {
       const ptVars = (ptVal.match(placeholderRegex) ?? []).sort();
       const enVars = (enVal.match(placeholderRegex) ?? []).sort();
       expect(ptVars).toEqual(enVars);
+    }
+    expect(ptHealthKeys).not.toContain('health.subtitle_score');
+  });
+
+  it('guards against 1e16 and 1e308 overflows without NaN, Infinity, or false 0/100 scores', () => {
+    // 1e16 preserves exact proportions via safeRatio
+    const huge16 = computeFinancialHealthScore({
+      income: 1e16,
+      costOfLiving: 7.5e15, // 75% -> 60
+      savedIncome: 1e16,
+      savedTotal: 2e15, // 20% -> 100
+      saldosTransactions: [],
+      today: anchorToday,
+    });
+    expect(huge16.pillarsById.expense_ratio.ratioPercent).toBe(75);
+    expect(huge16.pillarsById.expense_ratio.score).toBe(60);
+    expect(huge16.pillarsById.savings_rate.ratioPercent).toBe(20);
+    expect(huge16.pillarsById.savings_rate.score).toBe(100);
+    expect(huge16.score).toBe(80);
+
+    // 1e308 equal numerator/denominator -> ratio 100%, never NaN
+    const hugeEqual = computeFinancialHealthScore({
+      income: 1e308,
+      costOfLiving: 1e308,
+      savedIncome: 1e308,
+      savedTotal: 1e308,
+      creditCardsOverview: {
+        overallUtilizationPercent: 1e308,
+        configuredLimitActiveBalance: 1e308,
+        totalConfiguredLimit: 1e308,
+      },
+      saldosTransactions: [],
+      today: anchorToday,
+    });
+    expect(hugeEqual.pillarsById.savings_rate.score).toBe(100);
+    expect(hugeEqual.pillarsById.savings_rate.ratioPercent).toBe(100);
+    expect(hugeEqual.pillarsById.expense_ratio.score).toBe(20);
+    expect(hugeEqual.pillarsById.expense_ratio.ratioPercent).toBe(100);
+    expect(hugeEqual.pillarsById.credit_utilization.score).toBe(0);
+    expect(Number.isFinite(hugeEqual.pillarsById.credit_utilization.ratioPercent)).toBe(true);
+    for (const pillar of hugeEqual.pillars) {
+      if (pillar.primaryAmount !== null) expect(Number.isFinite(pillar.primaryAmount)).toBe(true);
+      if (pillar.secondaryAmount !== null) expect(Number.isFinite(pillar.secondaryAmount)).toBe(true);
+    }
+
+    // savedTotal = 1e308 vs savedIncome = 1 must score 100 (not 0 via clampScore(Infinity))
+    const hugeSavedVsTinyIncome = computeFinancialHealthScore({
+      income: 1,
+      costOfLiving: 1e308,
+      savedIncome: 1,
+      savedTotal: 1e308,
+      saldosTransactions: [],
+      today: anchorToday,
+    });
+    expect(hugeSavedVsTinyIncome.pillarsById.savings_rate.score).toBe(100);
+    expect(Number.isFinite(hugeSavedVsTinyIncome.pillarsById.savings_rate.ratioPercent)).toBe(true);
+    expect(hugeSavedVsTinyIncome.pillarsById.expense_ratio.score).toBe(0);
+    expect(Number.isFinite(hugeSavedVsTinyIncome.pillarsById.expense_ratio.ratioPercent)).toBe(true);
+
+    // -Infinity balance from huge expense tx or huge dailyAllowance must be detected as negative, never 100
+    const hugeExpenseRunway = computeFinancialHealthScore({
+      income: 0,
+      costOfLiving: 0,
+      savedIncome: 0,
+      savedTotal: 0,
+      saldosTransactions: [
+        makeTx({ id: 'huge-exp', type: 'expense', amount: 1e308, date: anchorToday }),
+      ],
+      today: anchorToday,
+    });
+    expect(hugeExpenseRunway.pillarsById.cash_runway.runwayDays).toBe(0);
+    expect(hugeExpenseRunway.pillarsById.cash_runway.score).toBe(0);
+    expect(Number.isFinite(hugeExpenseRunway.pillarsById.cash_runway.firstNegativeBalance)).toBe(true);
+    expect(Number.isFinite(hugeExpenseRunway.pillarsById.cash_runway.minProjectedBalance)).toBe(true);
+
+    const hugeAllowanceRunway = computeFinancialHealthScore({
+      income: 0,
+      costOfLiving: 0,
+      savedIncome: 0,
+      savedTotal: 0,
+      saldosTransactions: [
+        makeTx({ id: 'small-inc', type: 'income', amount: 100, date: anchorToday }),
+      ],
+      dailyAllowance: 1e308,
+      today: anchorToday,
+    });
+    expect(hugeAllowanceRunway.pillarsById.cash_runway.runwayDays).toBe(1);
+    expect(Number.isFinite(hugeAllowanceRunway.pillarsById.cash_runway.firstNegativeBalance)).toBe(true);
+
+    // Cancelling +1e308 and -1e308 txs produce NaN inside computeDailyLedger; health must sanitize to finite numbers
+    const cancellingHuge = computeFinancialHealthScore({
+      income: 0,
+      costOfLiving: 0,
+      savedIncome: 0,
+      savedTotal: 0,
+      saldosTransactions: [
+        makeTx({ id: 'pos-huge', type: 'income', amount: 1e308, date: anchorToday }),
+        makeTx({ id: 'neg-huge', type: 'expense', amount: 1e308, date: anchorToday }),
+      ],
+      today: anchorToday,
+    });
+    expect(Number.isFinite(cancellingHuge.pillarsById.cash_runway.primaryAmount)).toBe(true);
+    expect(Number.isFinite(cancellingHuge.pillarsById.cash_runway.secondaryAmount)).toBe(true);
+    expect(Number.isFinite(cancellingHuge.pillarsById.cash_runway.minProjectedBalance)).toBe(true);
+  });
+
+  it('handles savings_rate and expense_ratio negative, >100%, and boundary values', () => {
+    // Negative savedTotal with positive income clamps to 0%, score 0
+    const negSaved = computeFinancialHealthScore({
+      income: 0,
+      costOfLiving: 0,
+      savedIncome: 1000,
+      savedTotal: -200,
+      saldosTransactions: [],
+      today: anchorToday,
+    });
+    expect(negSaved.pillarsById.savings_rate.available).toBe(true);
+    expect(negSaved.pillarsById.savings_rate.score).toBe(0);
+    expect(negSaved.pillarsById.savings_rate.ratioPercent).toBe(0);
+    expect(negSaved.pillarsById.savings_rate.primaryAmount).toBe(0);
+
+    // Negative savedTotal with 0 income is unavailable
+    const negSavedNoInc = computeFinancialHealthScore({
+      income: 0,
+      costOfLiving: 0,
+      savedIncome: 0,
+      savedTotal: -200,
+      saldosTransactions: [],
+      today: anchorToday,
+    });
+    expect(negSavedNoInc.pillarsById.savings_rate.available).toBe(false);
+
+    // >100% savings rate caps score at 100 while preserving ratioPercent
+    const overSaved = computeFinancialHealthScore({
+      income: 0,
+      costOfLiving: 0,
+      savedIncome: 1000,
+      savedTotal: 1500,
+      saldosTransactions: [],
+      today: anchorToday,
+    });
+    expect(overSaved.pillarsById.savings_rate.ratioPercent).toBe(150);
+    expect(overSaved.pillarsById.savings_rate.score).toBe(100);
+
+    // Boundary at 20% and 18%/17.8% (90 vs 89 for all_strong)
+    const savedAt = (savedTotal: number) =>
+      computeFinancialHealthScore({
+        income: 0,
+        costOfLiving: 0,
+        savedIncome: 1000,
+        savedTotal,
+        saldosTransactions: [],
+        today: anchorToday,
+      }).pillarsById.savings_rate.score;
+    expect(savedAt(200)).toBe(100);
+    expect(savedAt(190)).toBe(95);
+    expect(savedAt(179.9)).toBe(90);
+    expect(savedAt(178)).toBe(89);
+
+    // Negative costOfLiving clamps to 0
+    const negCostWithInc = computeFinancialHealthScore({
+      income: 1000,
+      costOfLiving: -300,
+      savedIncome: 0,
+      savedTotal: 0,
+      saldosTransactions: [],
+      today: anchorToday,
+    });
+    expect(negCostWithInc.pillarsById.expense_ratio.score).toBe(100);
+    expect(negCostWithInc.pillarsById.expense_ratio.ratioPercent).toBe(0);
+
+    const negCostNoInc = computeFinancialHealthScore({
+      income: 0,
+      costOfLiving: -300,
+      savedIncome: 0,
+      savedTotal: 0,
+      saldosTransactions: [],
+      today: anchorToday,
+    });
+    expect(negCostNoInc.pillarsById.expense_ratio.available).toBe(false);
+  });
+
+  it('handles credit_utilization floating-point boundaries and malformed runtime inputs', () => {
+    const scoreUtil = (util: unknown) =>
+      computeFinancialHealthScore({
+        income: 0,
+        costOfLiving: 0,
+        savedIncome: 0,
+        savedTotal: 0,
+        overallUtilizationPercent: util as number | null,
+        saldosTransactions: [],
+        today: anchorToday,
+      }).pillarsById.credit_utilization;
+
+    expect(scoreUtil(29.999).score).toBe(80);
+    expect(scoreUtil(30).score).toBe(80);
+    expect(scoreUtil(30.001).score).toBe(80);
+    expect(scoreUtil(99.999).score).toBe(0);
+    expect(scoreUtil(100).score).toBe(0);
+    expect(scoreUtil(100.001).score).toBe(0);
+    expect(scoreUtil(-5).score).toBe(100);
+    expect(scoreUtil(-5).ratioPercent).toBe(0);
+    expect(scoreUtil(Number.POSITIVE_INFINITY).available).toBe(false);
+    expect(scoreUtil('').available).toBe(false);
+    expect(scoreUtil(false).available).toBe(false);
+
+    // Explicit overview null takes precedence over fallbackPercent
+    const explicitNullOverview = computeFinancialHealthScore({
+      income: 0,
+      costOfLiving: 0,
+      savedIncome: 0,
+      savedTotal: 0,
+      creditCardsOverview: {
+        overallUtilizationPercent: null,
+        configuredLimitActiveBalance: 0,
+        totalConfiguredLimit: 0,
+      },
+      overallUtilizationPercent: 25,
+      saldosTransactions: [],
+      today: anchorToday,
+    });
+    expect(explicitNullOverview.pillarsById.credit_utilization.available).toBe(false);
+  });
+
+  it('handles cash_runway timezone safety, future-only txs, day-29 vs day-30 boundary, leap year, and card cycle shifting', () => {
+    // UTC midnight ISO string must stay on 2026-05-10 even in BRT (America/Sao_Paulo)
+    const tzSafe = computeFinancialHealthScore({
+      income: 0,
+      costOfLiving: 0,
+      savedIncome: 0,
+      savedTotal: 0,
+      saldosTransactions: [
+        makeTx({ id: 'exp-today', type: 'expense', amount: 25, date: '2026-05-10T00:00:00.000Z' }),
+      ],
+      today: '2026-05-10T00:00:00.000Z',
+    });
+    expect(tzSafe.todayKey).toBe('2026-05-10');
+    expect(tzSafe.pillarsById.cash_runway.runwayDays).toBe(0);
+    expect(tzSafe.pillarsById.cash_runway.firstNegativeDateKey).toBe('2026-05-10');
+
+    // Day 29 negative (within [day 0 .. day 29]) vs Day 30 negative (outside window)
+    const day29Neg = computeFinancialHealthScore({
+      income: 0,
+      costOfLiving: 0,
+      savedIncome: 0,
+      savedTotal: 0,
+      saldosTransactions: [
+        makeTx({ id: 'inc-0', type: 'income', amount: 100, date: '2026-05-10' }),
+        makeTx({ id: 'exp-29', type: 'expense', amount: 101, date: '2026-06-08' }), // day 29
+      ],
+      today: '2026-05-10',
+    });
+    expect(day29Neg.pillarsById.cash_runway.runwayDays).toBe(29);
+    expect(day29Neg.pillarsById.cash_runway.score).toBe(97);
+    expect(day29Neg.pillarsById.cash_runway.firstNegativeDateKey).toBe('2026-06-08');
+
+    const day30Outside = computeFinancialHealthScore({
+      income: 0,
+      costOfLiving: 0,
+      savedIncome: 0,
+      savedTotal: 0,
+      saldosTransactions: [
+        makeTx({ id: 'inc-0', type: 'income', amount: 100, date: '2026-05-10' }),
+        makeTx({ id: 'exp-30', type: 'expense', amount: 101, date: '2026-06-09' }), // day 30
+      ],
+      today: '2026-05-10',
+    });
+    expect(day30Outside.pillarsById.cash_runway.runwayDays).toBe(30);
+    expect(day30Outside.pillarsById.cash_runway.score).toBe(100);
+    expect(day30Outside.pillarsById.cash_runway.firstNegativeDateKey).toBeNull();
+
+    // Leap year Feb 2028: 2028-02-15 + 29 days = 2028-03-15
+    const leapNeg = computeFinancialHealthScore({
+      income: 0,
+      costOfLiving: 0,
+      savedIncome: 0,
+      savedTotal: 0,
+      saldosTransactions: [
+        makeTx({ id: 'leap-exp', type: 'expense', amount: 50, date: '2028-03-15' }),
+      ],
+      today: '2028-02-15',
+    });
+    expect(leapNeg.pillarsById.cash_runway.runwayDays).toBe(29);
+    expect(leapNeg.pillarsById.cash_runway.firstNegativeDateKey).toBe('2028-03-15');
+
+    // Future-only expense inside 30d window
+    const futureExp = computeFinancialHealthScore({
+      income: 0,
+      costOfLiving: 0,
+      savedIncome: 0,
+      savedTotal: 0,
+      saldosTransactions: [
+        makeTx({ id: 'fut-exp', type: 'expense', amount: 100, date: '2026-05-25' }),
+      ],
+      today: '2026-05-10',
+    });
+    expect(futureExp.pillarsById.cash_runway.available).toBe(true);
+    expect(futureExp.pillarsById.cash_runway.runwayDays).toBe(15);
+    expect(futureExp.pillarsById.cash_runway.score).toBe(50);
+
+    // Credit card purchase shifted past 30-day window does not trigger false runway drop
+    const card = makeCard({ id: 'c1', name: 'Visa', closingDay: 5, dueDay: 20 });
+    const shiftedPastWindow = computeFinancialHealthScore({
+      income: 0,
+      costOfLiving: 0,
+      savedIncome: 0,
+      savedTotal: 0,
+      creditCards: [card],
+      saldosTransactions: [
+        makeTx({ id: 'inc-0', type: 'income', amount: 100, date: '2026-05-10' }),
+        // Purchased May 10 (> closingDay 5) -> enters June cycle, due June 20 (> 2026-06-08)
+        makeTx({ id: 'cc-exp', type: 'credit', cardId: 'c1', amount: 500, date: '2026-05-10' }),
+      ],
+      today: '2026-05-10',
+    });
+    expect(shiftedPastWindow.pillarsById.cash_runway.runwayDays).toBe(30);
+    expect(shiftedPastWindow.pillarsById.cash_runway.score).toBe(100);
+
+    // Invalid today string falls back safely to a valid YYYY-MM-DD key
+    const invalidToday = computeFinancialHealthScore({
+      income: 1000,
+      costOfLiving: 400,
+      savedIncome: 0,
+      savedTotal: 0,
+      saldosTransactions: [],
+      today: '2026-02-30',
+    });
+    expect(invalidToday.todayKey).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it('re-normalizes weights cleanly for 1, 2, 3, and 4 pillars and enforces exact 90 vs 89 all_strong threshold', () => {
+    const one = computeFinancialHealthScore({
+      income: 1000,
+      costOfLiving: 500, // 100
+      savedIncome: 0,
+      savedTotal: 0,
+      saldosTransactions: [],
+      today: anchorToday,
+    });
+    expect(one.availableCount).toBe(1);
+    expect(one.pillarsById.expense_ratio.normalizedWeight).toBe(100);
+    expect(one.score).toBe(100);
+    expect(one.tipKey).toBe('all_strong');
+
+    const two = computeFinancialHealthScore({
+      income: 1000,
+      costOfLiving: 500, // 100
+      savedIncome: 1000,
+      savedTotal: 100, // 50
+      saldosTransactions: [],
+      today: anchorToday,
+    });
+    expect(two.availableCount).toBe(2);
+    expect(two.pillarsById.expense_ratio.normalizedWeight).toBe(50);
+    expect(two.pillarsById.savings_rate.normalizedWeight).toBe(50);
+    expect(two.score).toBe(75);
+    expect(two.band).toBe('good');
+    expect(two.tipKey).toBe('savings_rate');
+
+    // All 4 at exactly 90 -> all_strong
+    const allAt90 = computeFinancialHealthScore({
+      income: 1000,
+      costOfLiving: 562.5, // 56.25% -> 100 - (0.0625/0.5)*80 = 90
+      savedIncome: 1000,
+      savedTotal: 180, // 18% -> 90
+      overallUtilizationPercent: 20, // 90
+      saldosTransactions: [
+        makeTx({ id: 'inc-0', type: 'income', amount: 100, date: '2026-05-10' }),
+        makeTx({ id: 'exp-27', type: 'expense', amount: 200, date: '2026-06-06' }), // day 27 -> 27/30 = 90
+      ],
+      today: '2026-05-10',
+    });
+    expect(allAt90.availableCount).toBe(4);
+    expect(allAt90.pillars.every((p) => p.normalizedWeight === 25 && p.score === 90)).toBe(true);
+    expect(allAt90.tipKey).toBe('all_strong');
+
+    // One pillar at 89 breaks all_strong even if overall score is 97
+    const oneAt89 = computeFinancialHealthScore({
+      income: 1000,
+      costOfLiving: 400, // 100
+      savedIncome: 1000,
+      savedTotal: 178, // 89
+      overallUtilizationPercent: 0, // 100
+      saldosTransactions: [
+        makeTx({ id: 'inc-0', type: 'income', amount: 5000, date: '2026-05-10' }),
+      ], // 100
+      today: '2026-05-10',
+    });
+    expect(oneAt89.score).toBe(97);
+    expect(oneAt89.tipKey).toBe('savings_rate');
+  });
+});
+
+describe('FinancialHealth WCAG AA contrast across all 10 themes', () => {
+  const contrastRatio = (fgHex: string, bgHex: string): number => {
+    const fg = getHexRelativeLuminance(fgHex);
+    const bg = getHexRelativeLuminance(bgHex);
+    if (fg === null || bg === null) return 0;
+    return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+  };
+
+  const themePalettes: { name: string; isDark: boolean; palette: HealthColorPalette }[] = [
+    {
+      name: 'mango/light',
+      isDark: false,
+      palette: {
+        surface: '#F5EFE6', cardBg: '#FFFFFF', textSecondary: '#5C524A', textMuted: '#746A61',
+        balanceHealthy: '#FDE68A', balanceGood: '#FEF3C7', balanceWarning: '#FEF08A', balanceCritical: '#FECDD3',
+        balanceText: '#1F1A17', green: '#D97706', greenDark: '#FBBF24', brand: '#F59E0B', amber: '#F59E0B',
+        red: '#F43F5E', redDark: '#FB7185',
+      },
+    },
+    {
+      name: 'mango/dark',
+      isDark: true,
+      palette: {
+        surface: '#26211D', cardBg: '#211C19', textSecondary: '#D1C7BD', textMuted: '#9B8F84',
+        balanceHealthy: '#FDE68A', balanceGood: '#FEF3C7', balanceWarning: '#FEF08A', balanceCritical: '#FECDD3',
+        balanceText: '#1F1A17', green: '#D97706', greenDark: '#FBBF24', brand: '#FBBF24', amber: '#F59E0B',
+        red: '#F43F5E', redDark: '#FB7185',
+      },
+    },
+    {
+      name: 'berry/light',
+      isDark: false,
+      palette: {
+        surface: '#F4EEF6', cardBg: '#FFFFFF', textSecondary: '#5B4E63', textMuted: '#72667A',
+        balanceHealthy: '#DFEFE6', balanceGood: '#EAF2E2', balanceWarning: '#FAF0CE', balanceCritical: '#F8D6DC',
+        balanceText: '#211826', green: '#4D8B6B', greenDark: '#75B594', brand: '#E11D48', amber: '#F59E0B',
+        red: '#D94862', redDark: '#F2798F',
+      },
+    },
+    {
+      name: 'berry/dark',
+      isDark: true,
+      palette: {
+        surface: '#261E2E', cardBg: '#1E1724', textSecondary: '#D1C4D9', textMuted: '#998AA3',
+        balanceHealthy: '#DFEFE6', balanceGood: '#EAF2E2', balanceWarning: '#FAF0CE', balanceCritical: '#F8D6DC',
+        balanceText: '#211826', green: '#4D8B6B', greenDark: '#75B594', brand: '#FB7185', amber: '#F59E0B',
+        red: '#D94862', redDark: '#F2798F',
+      },
+    },
+    {
+      name: 'terracotta/light',
+      isDark: false,
+      palette: {
+        surface: '#F2EAE0', cardBg: '#FFFFFF', textSecondary: '#61534B', textMuted: '#72665F',
+        balanceHealthy: '#DFEDE2', balanceGood: '#ECEFD9', balanceWarning: '#F9EECA', balanceCritical: '#F7D7D5',
+        balanceText: '#241D1A', green: '#528265', greenDark: '#7CB090', brand: '#BC553B', amber: '#D9822B',
+        red: '#C94A4A', redDark: '#E67A7A',
+      },
+    },
+    {
+      name: 'terracotta/dark',
+      isDark: true,
+      palette: {
+        surface: '#2C2521', cardBg: '#221C19', textSecondary: '#D4C7BC', textMuted: '#9E9085',
+        balanceHealthy: '#DFEDE2', balanceGood: '#ECEFD9', balanceWarning: '#F9EECA', balanceCritical: '#F7D7D5',
+        balanceText: '#241D1A', green: '#528265', greenDark: '#7CB090', brand: '#E07A5F', amber: '#D9822B',
+        red: '#C94A4A', redDark: '#E67A7A',
+      },
+    },
+    {
+      name: 'cobalt/light',
+      isDark: false,
+      palette: {
+        surface: '#EEF2FA', cardBg: '#FFFFFF', textSecondary: '#4B556B', textMuted: '#656D81',
+        balanceHealthy: '#DCEFE7', balanceGood: '#E8F2E2', balanceWarning: '#FAF0CC', balanceCritical: '#F8D8DE',
+        balanceText: '#151926', green: '#3F8A68', greenDark: '#6AB593', brand: '#2563EB', amber: '#EAB308',
+        red: '#D6455D', redDark: '#F07184',
+      },
+    },
+    {
+      name: 'cobalt/dark',
+      isDark: true,
+      palette: {
+        surface: '#222633', cardBg: '#1A1D26', textSecondary: '#C5CCE0', textMuted: '#8B94AB',
+        balanceHealthy: '#DCEFE7', balanceGood: '#E8F2E2', balanceWarning: '#FAF0CC', balanceCritical: '#F8D8DE',
+        balanceText: '#151926', green: '#3F8A68', greenDark: '#6AB593', brand: '#60A5FA', amber: '#EAB308',
+        red: '#D6455D', redDark: '#F07184',
+      },
+    },
+    {
+      name: 'matcha/light',
+      isDark: false,
+      palette: {
+        surface: '#EFF2E9', cardBg: '#FFFFFF', textSecondary: '#515B4F', textMuted: '#666E64',
+        balanceHealthy: '#DCECE0', balanceGood: '#E9F1DE', balanceWarning: '#FAF0CC', balanceCritical: '#F7D7DB',
+        balanceText: '#1B211A', green: '#4B825B', greenDark: '#75AD85', brand: '#547F57', amber: '#D99B26',
+        red: '#C94B5A', redDark: '#E67A87',
+      },
+    },
+    {
+      name: 'matcha/dark',
+      isDark: true,
+      palette: {
+        surface: '#232922', cardBg: '#1C201C', textSecondary: '#C6D0C4', textMuted: '#8D988B',
+        balanceHealthy: '#DCECE0', balanceGood: '#E9F1DE', balanceWarning: '#FAF0CC', balanceCritical: '#F7D7DB',
+        balanceText: '#1B211A', green: '#4B825B', greenDark: '#75AD85', brand: '#8FB98D', amber: '#D99B26',
+        red: '#C94B5A', redDark: '#E67A87',
+      },
+    },
+  ];
+
+  const bands: FinancialHealthBand[] = ['excellent', 'good', 'attention', 'critical', 'no_data'];
+
+  it('guarantees >= 4.5:1 text contrast and >= 3:1 graphic contrast for every band and pillar accent', () => {
+    for (const { name, isDark, palette } of themePalettes) {
+      for (const band of bands) {
+        const resolved = resolveHealthBandColors(band, palette, isDark);
+        expect(contrastRatio(resolved.badgeText, resolved.badgeBg), `${name}/${band} text`).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(resolved.barColor, palette.surface), `${name}/${band} bar/surface`).toBeGreaterThanOrEqual(3.0);
+        expect(contrastRatio(resolved.barColor, palette.cardBg), `${name}/${band} bar/cardBg`).toBeGreaterThanOrEqual(3.0);
+      }
+
+      for (const sample of [
+        { available: false, score: null },
+        { available: true, score: 95 },
+        { available: true, score: 70 },
+        { available: true, score: 50 },
+        { available: true, score: 20 },
+      ]) {
+        const accent = resolveHealthPillarAccent(sample, palette, isDark);
+        expect(contrastRatio(accent, palette.surface), `${name}/${sample.score} dot/surface`).toBeGreaterThanOrEqual(3.0);
+        expect(contrastRatio(accent, palette.cardBg), `${name}/${sample.score} dot/cardBg`).toBeGreaterThanOrEqual(3.0);
+      }
     }
   });
 });

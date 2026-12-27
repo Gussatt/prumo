@@ -14,7 +14,7 @@ import { useFinanceData } from '../../context/FinanceDataContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { usePrivacy } from '../../context/PrivacyContext';
 import type { Language } from '../../context/translations';
-import { useAppTheme, type AppColors } from '../../styles/theme';
+import { useAppTheme } from '../../styles/theme';
 import {
   CREDIT_CARD_LIMITS_CONFIG_KEY,
   buildCreditCardsOverview,
@@ -23,7 +23,8 @@ import {
 import { parseDateKey } from '../../utils/dateKey';
 import {
   computeFinancialHealthScore,
-  type FinancialHealthBand,
+  resolveHealthBandColors,
+  resolveHealthPillarAccent,
   type FinancialHealthPillar,
   type FinancialHealthPillarId,
 } from '../../utils/financialHealth';
@@ -35,6 +36,8 @@ export interface FinancialHealthCardProps {
   savedIncome: number;
   savedTotal: number;
   todayKey: string;
+  isCurrentMonth?: boolean;
+  monthLabel?: string;
 }
 
 type WebPressableState = PressableStateCallbackType & { hovered?: boolean };
@@ -42,7 +45,7 @@ type WebPressableState = PressableStateCallbackType & { hovered?: boolean };
 function interpolate(template: string, vars: Record<string, string>): string {
   let out = template;
   for (const [k, v] of Object.entries(vars)) {
-    out = out.replace(`{${k}}`, () => v);
+    out = out.split(`{${k}}`).join(v);
   }
   return out;
 }
@@ -50,65 +53,6 @@ function interpolate(template: string, vars: Record<string, string>): string {
 function formatPercentValue(value: number, language: Language): string {
   const fixed = value.toFixed(1);
   return language === 'pt' ? `${fixed.replace('.', ',')}%` : `${fixed}%`;
-}
-
-function getBandColors(
-  band: FinancialHealthBand,
-  colors: AppColors,
-  isDark: boolean,
-): { badgeBg: string; badgeText: string; barColor: string } {
-  const goodAccent = isDark ? colors.greenDark : colors.green;
-  const okAccent = colors.brand;
-  const warnAccent = colors.amber;
-  const badAccent = isDark ? colors.redDark : colors.red;
-
-  switch (band) {
-    case 'excellent':
-      return {
-        badgeBg: colors.balanceHealthy,
-        badgeText: colors.balanceText,
-        barColor: goodAccent,
-      };
-    case 'good':
-      return {
-        badgeBg: colors.balanceGood,
-        badgeText: colors.balanceText,
-        barColor: okAccent,
-      };
-    case 'attention':
-      return {
-        badgeBg: colors.balanceWarning,
-        badgeText: colors.balanceText,
-        barColor: warnAccent,
-      };
-    case 'critical':
-      return {
-        badgeBg: colors.balanceCritical,
-        badgeText: colors.balanceText,
-        barColor: badAccent,
-      };
-    case 'no_data':
-    default:
-      return {
-        badgeBg: colors.surface,
-        badgeText: colors.textSecondary,
-        barColor: colors.textGhost,
-      };
-  }
-}
-
-function getPillarAccentColor(
-  pillar: FinancialHealthPillar,
-  colors: AppColors,
-  isDark: boolean,
-): string {
-  if (!pillar.available || pillar.score === null) {
-    return colors.textGhost;
-  }
-  if (pillar.score >= 80) return isDark ? colors.greenDark : colors.green;
-  if (pillar.score >= 60) return colors.brand;
-  if (pillar.score >= 40) return colors.amber;
-  return isDark ? colors.redDark : colors.red;
 }
 
 function getPillarLabel(id: FinancialHealthPillarId, t: (key: string) => string): string {
@@ -200,6 +144,8 @@ export const FinancialHealthCard: React.FC<FinancialHealthCardProps> = ({
   savedIncome,
   savedTotal,
   todayKey,
+  isCurrentMonth = true,
+  monthLabel,
 }) => {
   const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
@@ -260,7 +206,7 @@ export const FinancialHealthCard: React.FC<FinancialHealthCardProps> = ({
     setExpanded((prev) => !prev);
   }, []);
 
-  const bandColors = getBandColors(health.band, colors, isDark);
+  const bandColors = resolveHealthBandColors(health.band, colors, isDark);
   const bandLabel = t(`health.band_${health.band}`);
 
   let summaryLine: string;
@@ -278,17 +224,33 @@ export const FinancialHealthCard: React.FC<FinancialHealthCardProps> = ({
     });
   }
 
+  const toggleActionLabel = expanded
+    ? t('health.a11y_toggle_collapse')
+    : t('health.a11y_toggle_expand');
+  const toggleA11yLabel =
+    health.score !== null
+      ? interpolate(t('health.a11y_summary_with_score'), {
+          title: t('health.title'),
+          score: String(health.score),
+          band: bandLabel,
+          action: toggleActionLabel,
+        })
+      : interpolate(t('health.a11y_summary_no_data'), {
+          title: t('health.title'),
+          band: bandLabel,
+          action: toggleActionLabel,
+        });
+
   const tipText = health.tipKey ? t(`health.tip_${health.tipKey}`) : null;
+  const showMonthScopeNote = !isCurrentMonth && Boolean(monthLabel);
 
   return (
-    <View style={[styles.card, { backgroundColor: colors.cardBg }]}>
+    <View style={[styles.card, { backgroundColor: colors.cardBg, borderColor: colors.border }]}>
       <Pressable
         onPress={handleToggle}
         accessibilityRole="button"
         accessibilityState={{ expanded }}
-        accessibilityLabel={
-          expanded ? t('health.a11y_toggle_collapse') : t('health.a11y_toggle_expand')
-        }
+        accessibilityLabel={toggleA11yLabel}
         style={({ pressed, hovered }: WebPressableState) => [
           styles.summaryPressable,
           {
@@ -307,12 +269,6 @@ export const FinancialHealthCard: React.FC<FinancialHealthCardProps> = ({
           </View>
 
           <View style={styles.rightCluster}>
-            <View style={[styles.bandPill, { backgroundColor: bandColors.badgeBg }]}>
-              <Text style={[styles.bandPillText, { color: bandColors.badgeText }]} numberOfLines={1}>
-                {bandLabel}
-              </Text>
-            </View>
-
             <View style={styles.scoreWrap}>
               <Text style={[styles.scoreValue, { color: colors.textPrimary }]}>
                 {health.score !== null ? String(health.score) : '—'}
@@ -335,16 +291,30 @@ export const FinancialHealthCard: React.FC<FinancialHealthCardProps> = ({
           />
         </View>
 
-        <Text style={[styles.summaryLine, { color: colors.textSecondary }]} numberOfLines={1}>
-          {summaryLine}
-        </Text>
+        <View style={styles.summaryRow}>
+          <View style={[styles.bandPill, { backgroundColor: bandColors.badgeBg }]}>
+            <Text style={[styles.bandPillText, { color: bandColors.badgeText }]} numberOfLines={1}>
+              {bandLabel}
+            </Text>
+          </View>
+
+          <Text style={[styles.summaryLine, { color: colors.textSecondary }]} numberOfLines={2}>
+            {summaryLine}
+          </Text>
+        </View>
+
+        {showMonthScopeNote && (
+          <Text style={[styles.scopeNote, { color: colors.textMuted }]} numberOfLines={1}>
+            {interpolate(t('health.month_scope_note'), { month: monthLabel ?? '' })}
+          </Text>
+        )}
       </Pressable>
 
       {expanded && (
         <View style={[styles.expandedBody, { borderTopColor: colors.cellBorder }]}>
           <View style={styles.pillarsList}>
             {health.pillars.map((pillar, idx) => {
-              const accent = getPillarAccentColor(pillar, colors, isDark);
+              const accent = resolveHealthPillarAccent(pillar, colors, isDark);
               const detailText = getPillarDetail(pillar, language, t, formatMoney);
               const scoreText =
                 pillar.available && pillar.score !== null
@@ -367,7 +337,7 @@ export const FinancialHealthCard: React.FC<FinancialHealthCardProps> = ({
                       <View style={[styles.pillarDot, { backgroundColor: accent }]} />
                       <Text
                         style={[styles.pillarName, { color: colors.textPrimary }]}
-                        numberOfLines={1}
+                        numberOfLines={2}
                       >
                         {getPillarLabel(pillar.id, t)}
                       </Text>
@@ -433,6 +403,7 @@ export const FinancialHealthCard: React.FC<FinancialHealthCardProps> = ({
 const styles = StyleSheet.create({
   card: {
     borderRadius: 16,
+    borderWidth: 1,
     overflow: 'hidden',
     marginBottom: 18,
   },
@@ -477,6 +448,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 3,
     borderRadius: 999,
+    flexShrink: 0,
   },
   bandPillText: {
     fontSize: 11.5,
@@ -507,10 +479,24 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     overflow: 'hidden',
   },
+  summaryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
   summaryLine: {
+    flex: 1,
+    minWidth: 160,
     fontSize: 12.5,
     fontWeight: '500',
+    lineHeight: 17,
     fontVariant: ['tabular-nums'],
+  },
+  scopeNote: {
+    fontSize: 11,
+    fontWeight: '500',
+    lineHeight: 15,
   },
   expandedBody: {
     borderTopWidth: StyleSheet.hairlineWidth,

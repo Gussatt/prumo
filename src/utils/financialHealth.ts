@@ -3,6 +3,7 @@ import type { CreditCard, Transaction } from '../db/db';
 import type { CreditCardsPortfolioOverview } from './creditCardCycle';
 import { toDateKey, toLocalNoonDate } from './dateKey';
 import { computeDailyLedger } from './ledgerEngine';
+import { getHexRelativeLuminance } from './spendingCharts';
 
 export type FinancialHealthPillarId =
   | 'savings_rate'
@@ -63,6 +64,9 @@ export interface ComputeFinancialHealthInput {
 
 const BASE_PILLAR_WEIGHT = 25;
 const RUNWAY_HORIZON_DAYS = 30;
+const MAX_SAFE_CENTS = Number.MAX_SAFE_INTEGER;
+const MAX_SAFE_AMOUNT = Math.floor(MAX_SAFE_CENTS / 100);
+const MAX_RATIO_PERCENT = 999999.9;
 
 export const PILLAR_TIE_BREAK_ORDER: readonly FinancialHealthPillarId[] = [
   'cash_runway',
@@ -71,17 +75,55 @@ export const PILLAR_TIE_BREAK_ORDER: readonly FinancialHealthPillarId[] = [
   'savings_rate',
 ];
 
-function toCents(value: number): number {
+function toFiniteAmount(value: number): number {
   const num = Number(value);
-  return Math.round((Number.isFinite(num) ? num : 0) * 100);
+  return Number.isFinite(num) ? num : 0;
+}
+
+function toCents(value: number): number {
+  const num = toFiniteAmount(value);
+  const scaled = num * 100;
+  if (!Number.isFinite(scaled) || Math.abs(scaled) > MAX_SAFE_CENTS) {
+    return num < 0 ? -MAX_SAFE_CENTS : MAX_SAFE_CENTS;
+  }
+  const rounded = Math.round(scaled);
+  return rounded === 0 ? 0 : rounded;
+}
+
+function toRunwayCents(value: number): number {
+  if (value === Number.NEGATIVE_INFINITY) return -MAX_SAFE_CENTS;
+  if (value === Number.POSITIVE_INFINITY) return MAX_SAFE_CENTS;
+  return toCents(value);
 }
 
 function centsToAmount(cents: number): number {
   return cents === 0 ? 0 : cents / 100;
 }
 
+function safeRatio(numerator: number, denominator: number): number {
+  if (!Number.isFinite(denominator) || denominator <= 0) return 0;
+  if (!Number.isFinite(numerator) || numerator <= 0) return 0;
+  if (Math.abs(numerator) <= MAX_SAFE_AMOUNT && Math.abs(denominator) <= MAX_SAFE_AMOUNT) {
+    const numCents = Math.round(numerator * 100);
+    const denCents = Math.round(denominator * 100);
+    if (denCents <= 0) return 0;
+    return numCents / denCents;
+  }
+  const raw = numerator / denominator;
+  return Number.isFinite(raw) ? raw : Number.MAX_VALUE;
+}
+
+function toRatioPercent(ratio: number): number {
+  if (!Number.isFinite(ratio) || ratio <= 0) return 0;
+  const pct = ratio * 100;
+  if (!Number.isFinite(pct) || pct > MAX_RATIO_PERCENT) return MAX_RATIO_PERCENT;
+  return Number(pct.toFixed(1));
+}
+
 function clampScore(value: number): number {
-  if (!Number.isFinite(value)) return 0;
+  if (Number.isNaN(value)) return 0;
+  if (value === Number.POSITIVE_INFINITY) return 100;
+  if (value === Number.NEGATIVE_INFINITY) return 0;
   return Math.max(0, Math.min(100, Math.round(value)));
 }
 
@@ -94,8 +136,10 @@ function resolveBand(score: number | null): FinancialHealthBand {
 }
 
 function computeSavingsRatePillar(savedIncome: number, savedTotal: number): FinancialHealthPillar {
-  const savedIncomeCents = toCents(savedIncome);
-  const savedTotalCents = toCents(savedTotal);
+  const finiteIncome = toFiniteAmount(savedIncome);
+  const finiteSaved = toFiniteAmount(savedTotal);
+  const savedIncomeCents = toCents(finiteIncome);
+  const savedTotalCents = toCents(finiteSaved);
 
   if (savedIncomeCents <= 0) {
     if (savedTotalCents > 0) {
@@ -131,9 +175,10 @@ function computeSavingsRatePillar(savedIncome: number, savedTotal: number): Fina
     };
   }
 
+  const effectiveSaved = Math.max(0, finiteSaved);
   const effectiveSavedCents = Math.max(0, savedTotalCents);
-  const ratio = effectiveSavedCents / savedIncomeCents;
-  const ratioPercent = Number((ratio * 100).toFixed(1));
+  const ratio = safeRatio(effectiveSaved, finiteIncome);
+  const ratioPercent = toRatioPercent(ratio);
   const score = clampScore((ratio / 0.2) * 100);
 
   return {
@@ -153,8 +198,10 @@ function computeSavingsRatePillar(savedIncome: number, savedTotal: number): Fina
 }
 
 function computeExpenseRatioPillar(income: number, costOfLiving: number): FinancialHealthPillar {
-  const incomeCents = toCents(income);
-  const costCents = Math.max(0, toCents(costOfLiving));
+  const finiteIncome = toFiniteAmount(income);
+  const finiteCost = Math.max(0, toFiniteAmount(costOfLiving));
+  const incomeCents = toCents(finiteIncome);
+  const costCents = Math.max(0, toCents(finiteCost));
 
   if (incomeCents <= 0 && costCents <= 0) {
     return {
@@ -190,8 +237,8 @@ function computeExpenseRatioPillar(income: number, costOfLiving: number): Financ
     };
   }
 
-  const ratio = costCents / incomeCents;
-  const ratioPercent = Number((ratio * 100).toFixed(1));
+  const ratio = safeRatio(finiteCost, finiteIncome);
+  const ratioPercent = toRatioPercent(ratio);
   let rawScore: number;
   if (ratio <= 0.5) {
     rawScore = 100;
@@ -226,7 +273,7 @@ function computeCreditUtilizationPillar(
       ? overview.overallUtilizationPercent
       : (fallbackPercent ?? null);
 
-  if (rawPercent === null || rawPercent === undefined || !Number.isFinite(Number(rawPercent))) {
+  if (typeof rawPercent !== 'number' || !Number.isFinite(rawPercent)) {
     return {
       id: 'credit_utilization',
       available: false,
@@ -243,8 +290,8 @@ function computeCreditUtilizationPillar(
     };
   }
 
-  const util = Math.max(0, Number(rawPercent));
-  const ratioPercent = Number(util.toFixed(1));
+  const util = Math.max(0, rawPercent);
+  const ratioPercent = util > MAX_RATIO_PERCENT ? MAX_RATIO_PERCENT : Number(util.toFixed(1));
 
   let rawScore: number;
   if (util <= 10) {
@@ -288,7 +335,8 @@ function computeCashRunwayPillar(
     (tx) => tx != null && tx.deletedAt == null,
   );
   const endDate = addDays(anchorToday, RUNWAY_HORIZON_DAYS - 1);
-  const safeDaily = Number.isFinite(Number(dailyAllowance)) ? Math.max(0, Number(dailyAllowance)) : 0;
+  const finiteDaily = toFiniteAmount(dailyAllowance);
+  const safeDaily = finiteDaily > 0 ? Math.min(MAX_SAFE_AMOUNT, finiteDaily) : 0;
 
   const ledger = computeDailyLedger({
     transactions: activeSaldosTxs,
@@ -299,7 +347,7 @@ function computeCashRunwayPillar(
     today: anchorToday,
   });
 
-  const openingCents = toCents(ledger.openingBalance);
+  const openingCents = toRunwayCents(ledger.openingBalance);
   const hasAnyBalanceOrTx = activeSaldosTxs.length > 0 || openingCents !== 0;
 
   if (!hasAnyBalanceOrTx) {
@@ -323,7 +371,7 @@ function computeCashRunwayPillar(
   let minBalanceCents = Number.POSITIVE_INFINITY;
 
   for (let i = 0; i < ledger.days.length; i++) {
-    const dayCents = toCents(ledger.days[i].balance);
+    const dayCents = toRunwayCents(ledger.days[i].balance);
     if (dayCents < minBalanceCents) {
       minBalanceCents = dayCents;
     }
@@ -336,13 +384,19 @@ function computeCashRunwayPillar(
   const firstNegativeDateKey =
     firstNegativeIdx >= 0 ? ledger.days[firstNegativeIdx].dateKey : null;
   const firstNegativeBalance =
-    firstNegativeIdx >= 0 ? ledger.days[firstNegativeIdx].balance : null;
+    firstNegativeIdx >= 0
+      ? centsToAmount(toRunwayCents(ledger.days[firstNegativeIdx].balance))
+      : null;
   const minProjectedBalance = Number.isFinite(minBalanceCents)
     ? centsToAmount(minBalanceCents)
-    : ledger.openingBalance;
+    : centsToAmount(openingCents);
 
   const score = clampScore((runwayDays / RUNWAY_HORIZON_DAYS) * 100);
-  const todayBalance = ledger.days.length > 0 ? ledger.days[0].balance : ledger.openingBalance;
+  const todayBalance =
+    ledger.days.length > 0
+      ? centsToAmount(toRunwayCents(ledger.days[0].balance))
+      : centsToAmount(openingCents);
+  const closingBalance = centsToAmount(toRunwayCents(ledger.closingBalance));
 
   return {
     id: 'cash_runway',
@@ -356,7 +410,7 @@ function computeCashRunwayPillar(
     firstNegativeBalance,
     minProjectedBalance,
     primaryAmount: todayBalance,
-    secondaryAmount: ledger.closingBalance,
+    secondaryAmount: closingBalance,
   };
 }
 
@@ -454,4 +508,134 @@ export function computeFinancialHealthScore(
     pillars,
     pillarsById,
   };
+}
+
+export interface HealthColorPalette {
+  surface: string;
+  cardBg: string;
+  textSecondary: string;
+  textMuted: string;
+  balanceHealthy: string;
+  balanceGood: string;
+  balanceWarning: string;
+  balanceCritical: string;
+  balanceText: string;
+  green: string;
+  greenDark: string;
+  brand: string;
+  amber: string;
+  red: string;
+  redDark: string;
+}
+
+const MIN_GRAPHIC_CONTRAST = 3.2;
+
+function hexContrastRatio(fgHex: string, bgHex: string): number | null {
+  const fgLum = getHexRelativeLuminance(fgHex);
+  const bgLum = getHexRelativeLuminance(bgHex);
+  if (fgLum === null || bgLum === null) return null;
+  const lighter = Math.max(fgLum, bgLum);
+  const darker = Math.min(fgLum, bgLum);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+function darkenHex(hex: string, factor: number): string {
+  const clean = hex.replace('#', '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return hex;
+  const r = Math.max(0, Math.min(255, Math.round(parseInt(clean.slice(0, 2), 16) * factor)));
+  const g = Math.max(0, Math.min(255, Math.round(parseInt(clean.slice(2, 4), 16) * factor)));
+  const b = Math.max(0, Math.min(255, Math.round(parseInt(clean.slice(4, 6), 16) * factor)));
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`.toUpperCase();
+}
+
+/**
+ * Guarantee >= 3.2:1 non-text graphic contrast against `surface` (and lighter `cardBg`)
+ * in Light mode by subtly darkening light-theme accents when needed.
+ */
+function ensureGraphicAccentContrast(hex: string, surfaceHex: string, isDark: boolean): string {
+  if (isDark) return hex;
+  let candidate = hex;
+  for (let i = 0; i < 20; i++) {
+    const ratio = hexContrastRatio(candidate, surfaceHex);
+    if (ratio === null || ratio >= MIN_GRAPHIC_CONTRAST) {
+      return candidate;
+    }
+    const next = darkenHex(candidate, 0.9);
+    if (next === candidate) break;
+    candidate = next;
+  }
+  return candidate;
+}
+
+export function resolveHealthBandColors(
+  band: FinancialHealthBand,
+  colors: HealthColorPalette,
+  isDark: boolean,
+): { badgeBg: string; badgeText: string; barColor: string } {
+  const goodAccent = ensureGraphicAccentContrast(
+    isDark ? colors.greenDark : colors.green,
+    colors.surface,
+    isDark,
+  );
+  const okAccent = ensureGraphicAccentContrast(colors.brand, colors.surface, isDark);
+  const warnAccent = ensureGraphicAccentContrast(colors.amber, colors.surface, isDark);
+  const badAccent = ensureGraphicAccentContrast(
+    isDark ? colors.redDark : colors.red,
+    colors.surface,
+    isDark,
+  );
+
+  switch (band) {
+    case 'excellent':
+      return {
+        badgeBg: colors.balanceHealthy,
+        badgeText: colors.balanceText,
+        barColor: goodAccent,
+      };
+    case 'good':
+      return {
+        badgeBg: colors.balanceGood,
+        badgeText: colors.balanceText,
+        barColor: okAccent,
+      };
+    case 'attention':
+      return {
+        badgeBg: colors.balanceWarning,
+        badgeText: colors.balanceText,
+        barColor: warnAccent,
+      };
+    case 'critical':
+      return {
+        badgeBg: colors.balanceCritical,
+        badgeText: colors.balanceText,
+        barColor: badAccent,
+      };
+    case 'no_data':
+    default:
+      return {
+        badgeBg: colors.surface,
+        badgeText: colors.textSecondary,
+        barColor: colors.textMuted,
+      };
+  }
+}
+
+export function resolveHealthPillarAccent(
+  pillar: Pick<FinancialHealthPillar, 'available' | 'score'>,
+  colors: HealthColorPalette,
+  isDark: boolean,
+): string {
+  if (!pillar.available || pillar.score === null) {
+    return colors.textMuted;
+  }
+  if (pillar.score >= 80) {
+    return ensureGraphicAccentContrast(isDark ? colors.greenDark : colors.green, colors.surface, isDark);
+  }
+  if (pillar.score >= 60) {
+    return ensureGraphicAccentContrast(colors.brand, colors.surface, isDark);
+  }
+  if (pillar.score >= 40) {
+    return ensureGraphicAccentContrast(colors.amber, colors.surface, isDark);
+  }
+  return ensureGraphicAccentContrast(isDark ? colors.redDark : colors.red, colors.surface, isDark);
 }

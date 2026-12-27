@@ -729,7 +729,6 @@ export const translations = {
 
     // Financial Health Score
     'health.title': 'Índice Prumo',
-    'health.subtitle_score': 'de 100',
     'health.band_excellent': 'Excelente',
     'health.band_good': 'Bom',
     'health.band_attention': 'Atenção',
@@ -762,7 +761,10 @@ export const translations = {
     'health.tip_credit_utilization': 'Dica: manter faturas abaixo de 30% do limite protege seu fôlego mensal.',
     'health.tip_cash_runway': 'Dica: ajuste gastos diários ou antecipe entradas para evitar saldo negativo em 30d.',
     'health.live_metrics_note': 'Economia e custo de vida refletem o mês selecionado; cartão e fôlego de 30d são ao vivo (hoje).',
+    'health.month_scope_note': 'Economia e custo de {month} · Cartão e 30d ao vivo',
     'health.weight_label': 'Peso {weight}%',
+    'health.a11y_summary_with_score': '{title}: {score} de 100 ({band}). {action}',
+    'health.a11y_summary_no_data': '{title}: {band}. {action}',
     'health.a11y_toggle_expand': 'Expandir detalhes do Índice Prumo',
     'health.a11y_toggle_collapse': 'Recolher detalhes do Índice Prumo',
   },
@@ -1492,7 +1494,6 @@ export const translations = {
 
     // Financial Health Score
     'health.title': 'Prumo Score',
-    'health.subtitle_score': 'of 100',
     'health.band_excellent': 'Excellent',
     'health.band_good': 'Good',
     'health.band_attention': 'Needs care',
@@ -1525,7 +1526,10 @@ export const translations = {
     'health.tip_credit_utilization': 'Tip: keeping card balances under 30% of limits protects monthly cashflow.',
     'health.tip_cash_runway': 'Tip: trim daily spending or pull income forward to avoid a 30-day dip.',
     'health.live_metrics_note': 'Savings and living cost reflect the selected month; cards and 30d runway are live (today).',
+    'health.month_scope_note': 'Savings & cost from {month} · Cards & 30d live',
     'health.weight_label': 'Weight {weight}%',
+    'health.a11y_summary_with_score': '{title}: {score} of 100 ({band}). {action}',
+    'health.a11y_summary_no_data': '{title}: {band}. {action}',
     'health.a11y_toggle_expand': 'Expand Prumo Score details',
     'health.a11y_toggle_collapse': 'Collapse Prumo Score details',
   },
