@@ -35,6 +35,7 @@ import { ResponsiveModal } from '../ui/ResponsiveModal';
 import { CalendarPicker } from './CalendarPicker';
 import { formatAmountDigits, formatCurrency } from '../../utils/format';
 import { toLocalNoonDate } from '../../utils/dateKey';
+import { interpolate } from '../../utils/interpolate';
 import { computeRecentPresets } from '../../utils/recentPresets';
 import type { InstallmentEditScope } from '../../utils/installments';
 import type { InstallmentSubmission } from '../../hooks/useTransaction';
@@ -543,9 +544,10 @@ export const TransactionForm: React.FC<Props> = ({
             <View style={[styles.row, { borderBottomColor: colors.border }]}>
               <Layers size={24} color={colors.purple} />
               <Text style={[styles.rowLabel, { color: colors.textPrimary }]}>
-                {t('installment.badge_of')
-                  .replace('{index}', String(initialData.installmentIndex ?? 1))
-                  .replace('{total}', String(initialData.installmentTotal ?? 1))}
+                {interpolate(t('installment.badge_of'), {
+                  index: initialData.installmentIndex ?? 1,
+                  total: initialData.installmentTotal ?? 1,
+                })}
               </Text>
             </View>
           ) : (

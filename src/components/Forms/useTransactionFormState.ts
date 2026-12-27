@@ -10,6 +10,7 @@ import {
   type InstallmentEditScope,
   type InstallmentPreview,
 } from '../../utils/installments';
+import { interpolate } from '../../utils/interpolate';
 import type { TransactionPreset } from '../../utils/recentPresets';
 import { appAlert } from '../ui/AppAlertHost';
 
@@ -77,9 +78,10 @@ export function promptInstallmentEditScope(params: {
   onSelectScope: (scope: InstallmentEditScope) => void;
 }): void {
   const { initialData, t, onSelectScope } = params;
-  const promptMsg = t('installment.edit_prompt')
-    .replace('{index}', String(initialData.installmentIndex ?? 1))
-    .replace('{total}', String(initialData.installmentTotal ?? 1));
+  const promptMsg = interpolate(t('installment.edit_prompt'), {
+    index: initialData.installmentIndex ?? 1,
+    total: initialData.installmentTotal ?? 1,
+  });
 
   appAlert(t('installment.edit_title'), promptMsg, [
     {

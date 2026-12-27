@@ -1,6 +1,7 @@
 import type { CreditCard, Tag, Transaction } from '../db/db';
 import type { KeywordEntry } from './autoTag';
 import { calculateInstallmentPreview } from './installments';
+import { interpolate } from './interpolate';
 import { parseQuickTextPurchase, resolveTagAndCard } from './telegramReceipt';
 
 export interface QuickAddPreview {
@@ -88,13 +89,15 @@ export interface FormatQuickAddToastParams {
 export function formatQuickAddToastMessage(params: FormatQuickAddToastParams): string {
   const hasInstallments = params.installments !== null && params.installments >= 2;
   const base = hasInstallments
-    ? params.templateInstallments
-        .replace('{count}', String(params.installments))
-        .replace('{description}', params.description)
-        .replace('{amount}', params.formattedAmount)
-    : params.templateSingle
-        .replace('{description}', params.description)
-        .replace('{amount}', params.formattedAmount);
+    ? interpolate(params.templateInstallments, {
+        count: params.installments!,
+        description: params.description,
+        amount: params.formattedAmount,
+      })
+    : interpolate(params.templateSingle, {
+        description: params.description,
+        amount: params.formattedAmount,
+      });
 
   const cleanTag = params.tagName?.trim();
   return cleanTag ? `${base} · ${cleanTag}` : base;

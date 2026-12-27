@@ -24,6 +24,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import type { Language } from '../../context/translations';
 import { formatCurrency, getDateLocale } from '../../utils/format';
 import { parseDateKey } from '../../utils/dateKey';
+import { interpolate } from '../../utils/interpolate';
 import type {
   UpcomingBillItem,
   UpcomingBillsSummary,
@@ -48,14 +49,6 @@ function hexToRgba(hex: string, alpha: number): string {
   const g = parseInt(clean.slice(2, 4), 16);
   const b = parseInt(clean.slice(4, 6), 16);
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
-function interpolate(template: string, vars: Record<string, string>): string {
-  let out = template;
-  for (const [key, value] of Object.entries(vars)) {
-    out = out.replace(`{${key}}`, value);
-  }
-  return out;
 }
 
 function formatShortDueDate(dueDateKey: string, language: Language): string {

@@ -26,6 +26,7 @@ import { commitOnboardingSetup } from '../../hooks/useOnboardingState';
 import { useAppTheme } from '../../styles/theme';
 import { getBalanceSemaphore } from '../../utils/balanceStatus';
 import { formatAmountDigits, formatCurrency } from '../../utils/format';
+import { interpolate } from '../../utils/interpolate';
 import {
   buildOnboardingDraftPreview,
   finalizeDayDraftText,
@@ -268,9 +269,10 @@ export function OnboardingModal({
     }
   };
 
-  const stepIndicator = t('onboarding.step_of')
-    .replace('{current}', String(step))
-    .replace('{total}', '3');
+  const stepIndicator = interpolate(t('onboarding.step_of'), {
+    current: step,
+    total: 3,
+  });
 
   return (
     <ResponsiveModal visible={visible} onClose={onClose} maxWidth={540}>
@@ -285,9 +287,10 @@ export function OnboardingModal({
                   onPress={() => setStep(idx)}
                   accessibilityRole="button"
                   accessibilityState={{ selected: idx === step }}
-                  accessibilityLabel={t('onboarding.a11y_step_dot')
-                    .replace('{current}', String(idx))
-                    .replace('{total}', '3')}
+                  accessibilityLabel={interpolate(t('onboarding.a11y_step_dot'), {
+                    current: idx,
+                    total: 3,
+                  })}
                   style={[
                     styles.dot,
                     {
@@ -581,10 +584,9 @@ export function OnboardingModal({
                           accessibilityRole="button"
                           accessibilityLabel={
                             row.description.trim()
-                              ? t('onboarding.a11y_remove_item').replace(
-                                  '{name}',
-                                  row.description.trim()
-                                )
+                              ? interpolate(t('onboarding.a11y_remove_item'), {
+                                  name: row.description.trim(),
+                                })
                               : t('onboarding.a11y_remove_fixed')
                           }
                           style={styles.removeBtn}
@@ -778,7 +780,9 @@ export function OnboardingModal({
                         accessibilityRole="button"
                         accessibilityLabel={
                           cat.name.trim()
-                            ? t('onboarding.a11y_remove_item').replace('{name}', cat.name.trim())
+                            ? interpolate(t('onboarding.a11y_remove_item'), {
+                                name: cat.name.trim(),
+                              })
                             : t('onboarding.a11y_remove_category')
                         }
                         style={styles.removeBtn}

@@ -43,6 +43,7 @@ import { MovementModal } from '../src/components/Forms/MovementModal';
 import { StatementTransactionsDrawer } from '../src/components/CreditCards/StatementTransactionsDrawer';
 import { formatCurrency, getDateLocale } from '../src/utils/format';
 import { parseDateKey, toDateKey } from '../src/utils/dateKey';
+import { interpolate } from '../src/utils/interpolate';
 import {
   CREDIT_CARD_LIMITS_CONFIG_KEY,
   buildCreditCardsOverview,
@@ -67,14 +68,6 @@ function hexToRgba(hex: string, alpha: number): string {
   const g = parseInt(clean.slice(2, 4), 16);
   const b = parseInt(clean.slice(4, 6), 16);
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
-function interpolate(template: string, vars: Record<string, string>): string {
-  let out = template;
-  for (const [key, value] of Object.entries(vars)) {
-    out = out.replace(`{${key}}`, value);
-  }
-  return out;
 }
 
 function formatShortDate(dateKey: string, language: Language): string {

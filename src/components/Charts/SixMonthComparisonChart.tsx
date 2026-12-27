@@ -15,6 +15,7 @@ import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
 import { parseDateKey } from '../../utils/dateKey';
 import { formatCurrency, formatMonthShort } from '../../utils/format';
+import { interpolate } from '../../utils/interpolate';
 import {
   buildStackedBarLayout,
   formatCompactAxisValue,
@@ -33,14 +34,6 @@ export interface SixMonthComparisonChartProps {
 const PLOT_HEIGHT = 164;
 const PLOT_TOP_HEADROOM = 4;
 const BAR_CORNER_RADIUS = 4;
-
-function interpolate(template: string, vars: Record<string, string>): string {
-  let out = template;
-  for (const [key, value] of Object.entries(vars)) {
-    out = out.replace(`{${key}}`, value);
-  }
-  return out;
-}
 
 function topRoundedRectPath(x: number, y: number, w: number, h: number, radius: number): string {
   if (w <= 0 || h <= 0) return '';

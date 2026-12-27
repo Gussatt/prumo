@@ -38,6 +38,7 @@ import { TagTrapezoid } from '../Ledger/TagTrapezoid';
 import { CalendarPicker } from './CalendarPicker';
 import { formatAmountDigits, formatCurrency } from '../../utils/format';
 import { toDateKey, toLocalNoonDate } from '../../utils/dateKey';
+import { interpolate } from '../../utils/interpolate';
 import { computeRecentPresets } from '../../utils/recentPresets';
 import { parsePastedReceiptText } from '../../utils/receiptTextParser';
 import { useTransaction } from '../../hooks/useTransaction';
@@ -752,9 +753,10 @@ export const MovementModal: React.FC<MovementModalProps> = ({
             <View style={styles.fieldLeft}>
               <Layers size={16} color={colors.brand} />
               <Text style={[styles.fieldText, { color: colors.textPrimary }]}>
-                {t('installment.badge_of')
-                  .replace('{index}', String(initialData.installmentIndex ?? 1))
-                  .replace('{total}', String(initialData.installmentTotal ?? 1))}
+                {interpolate(t('installment.badge_of'), {
+                  index: initialData.installmentIndex ?? 1,
+                  total: initialData.installmentTotal ?? 1,
+                })}
               </Text>
             </View>
           </View>

@@ -40,6 +40,7 @@ import {
 } from '../../utils/commandPaletteQuickAdd';
 import { toDateKey, toLocalNoonDate } from '../../utils/dateKey';
 import { formatCurrency } from '../../utils/format';
+import { interpolate } from '../../utils/interpolate';
 import { emitJumpToToday } from '../../utils/jumpTodayBus';
 import {
   normalizeSearchText,
@@ -543,10 +544,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 const isSelected = activeIndex === 0;
                 const formattedTotal = formatCurrency(quickAddPreview.amount, language);
                 const typeLabel = getTypeFallbackLabel(quickAddPreview.type);
-                const a11yLabel = t('search.quick_add_a11y')
-                  .replace('{description}', quickAddPreview.description)
-                  .replace('{amount}', formattedTotal)
-                  .replace('{type}', typeLabel);
+                const a11yLabel = interpolate(t('search.quick_add_a11y'), {
+                  description: quickAddPreview.description,
+                  amount: formattedTotal,
+                  type: typeLabel,
+                });
 
                 return (
                   <Pressable
