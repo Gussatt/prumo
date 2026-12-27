@@ -1,5 +1,12 @@
 import type { Transaction } from '../db/db';
-import { normalizeSearchText } from './transactionSearch';
+
+export function normalizeSearchText(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
 
 export type AmountComparisonOp = '>' | '>=' | '<' | '<=' | '=';
 
@@ -26,6 +33,7 @@ export interface SearchFilterChip {
 export interface ParsedSearchQuery {
   hasFilters: boolean;
   hasInvalidFilter: boolean;
+  hasIncompleteOperator: boolean;
   chips: SearchFilterChip[];
   freeTextTokens: string[];
   quotedPhrases: string[];
@@ -36,6 +44,10 @@ export interface ParsedSearchQuery {
   monthFilters: string[];
 }
 
+export function shouldSuppressQuickAdd(parsed: ParsedSearchQuery): boolean {
+  return parsed.hasFilters || parsed.hasIncompleteOperator || parsed.quotedPhrases.length > 0;
+}
+
 interface RawToken {
   raw: string;
   start: number;
@@ -44,51 +56,54 @@ interface RawToken {
   quoteContent?: string;
 }
 
-const TYPE_ALIAS_MAP: Record<string, Transaction['type']> = {
-  income: 'income',
-  entrada: 'income',
-  entradas: 'income',
-  receita: 'income',
-  receitas: 'income',
-  salario: 'income',
-  salarios: 'income',
+const TYPE_ALIAS_MAP = new Map<string, Transaction['type']>([
+  ['income', 'income'],
+  ['entrada', 'income'],
+  ['entradas', 'income'],
+  ['receita', 'income'],
+  ['receitas', 'income'],
+  ['salario', 'income'],
+  ['salarios', 'income'],
 
-  expense: 'expense',
-  expenses: 'expense',
-  saida: 'expense',
-  saidas: 'expense',
-  despesa: 'expense',
-  despesas: 'expense',
-  fixa: 'expense',
-  fixas: 'expense',
+  ['expense', 'expense'],
+  ['expenses', 'expense'],
+  ['saida', 'expense'],
+  ['saidas', 'expense'],
+  ['despesa', 'expense'],
+  ['despesas', 'expense'],
+  ['fixa', 'expense'],
+  ['fixas', 'expense'],
 
-  daily: 'daily',
-  diario: 'daily',
-  diaria: 'daily',
-  diarios: 'daily',
-  diarias: 'daily',
+  ['daily', 'daily'],
+  ['diario', 'daily'],
+  ['diaria', 'daily'],
+  ['diarios', 'daily'],
+  ['diarias', 'daily'],
 
-  savings: 'savings',
-  saving: 'savings',
-  economia: 'savings',
-  economias: 'savings',
-  investimento: 'savings',
-  investimentos: 'savings',
-  poupanca: 'savings',
+  ['savings', 'savings'],
+  ['saving', 'savings'],
+  ['economia', 'savings'],
+  ['economias', 'savings'],
+  ['investimento', 'savings'],
+  ['investimentos', 'savings'],
+  ['poupanca', 'savings'],
 
-  credit: 'credit',
-  cartao: 'credit',
-  cartoes: 'credit',
-  credito: 'credit',
-  card: 'credit',
-  cards: 'credit',
-};
+  ['credit', 'credit'],
+  ['cartao', 'credit'],
+  ['cartoes', 'credit'],
+  ['credito', 'credit'],
+  ['card', 'credit'],
+  ['cards', 'credit'],
+]);
 
 const UNTAGGED_ALIASES = new Set(['untagged', 'sem-tag', 'semtag']);
 const VALID_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const INCOMPLETE_MONTH_RE = /^(?:\d{1,4}|\d{4}-|\d{4}-[01])$/;
 const AMOUNT_PREFIX_ONLY_RE = /^(>=|<=|>|<|=)(?:r\$?)?$/i;
 const AMOUNT_TOKEN_RE = /^(>=|<=|>|<|=)(?:r\$)?(\d[\d.,]*)$/i;
+const INVALID_AMOUNT_TOKEN_RE =
+  /^(>=|<=|>|<|=)(?:r\$)?(?:-\d[\d.,]*(?:e[+-]?\d+)?|\d[\d.,]*e[+-]?\d+)$/i;
+const INVALID_AMOUNT_VALUE_RE = /^(?:-\d[\d.,]*(?:e[+-]?\d+)?|\d[\d.,]*e[+-]?\d+)$/i;
 const MAX_SEARCH_AMOUNT = 9_999_999_999.99;
 
 function scanRawTokens(query: string): RawToken[] {
@@ -239,6 +254,7 @@ export function parseSearchFilters(query: string): ParsedSearchQuery {
   const monthFilters: string[] = [];
   let untagged = false;
   let hasInvalidFilter = false;
+  let hasIncompleteOperator = false;
 
   const rawTokens = scanRawTokens(query);
 
@@ -258,84 +274,123 @@ export function parseSearchFilters(query: string): ParsedSearchQuery {
     const prefixOnlyMatch = AMOUNT_PREFIX_ONLY_RE.exec(token.raw);
     if (prefixOnlyMatch) {
       const op = prefixOnlyMatch[1] as AmountComparisonOp;
-      const hasRPrefix = token.raw.slice(op.length).toLowerCase().includes('r');
+      const suffix = token.raw.slice(op.length).toLowerCase();
+      const hasRPrefix = suffix.includes('r');
+      const hasIncompleteRPrefix = hasRPrefix && !suffix.endsWith('$');
       const next = rawTokens[idx + 1];
 
-      if (!hasRPrefix && next && !next.isStandaloneQuoted && /^r\$$/i.test(next.raw)) {
-        const numTok = rawTokens[idx + 2];
-        if (numTok && !numTok.isStandaloneQuoted && /^\d[\d.,]*$/.test(numTok.raw)) {
-          const combinedRaw = query.slice(token.start, numTok.end);
-          const cents = parseAmountToCents(numTok.raw);
-          if (cents !== null) {
-            amountFilters.push({ op, cents });
-            chips.push({
-              kind: 'amount',
-              raw: combinedRaw,
-              start: token.start,
-              end: numTok.end,
-              isValid: true,
-              op,
-              cents,
-            });
-          } else {
+      if (hasIncompleteRPrefix) {
+        if (isTrailing) {
+          // Incomplete trailing operator like ">R"
+          hasIncompleteOperator = true;
+          continue;
+        }
+      } else {
+        if (!hasRPrefix && next && !next.isStandaloneQuoted && /^r\$$/i.test(next.raw)) {
+          const numTok = rawTokens[idx + 2];
+          if (
+            numTok &&
+            !numTok.isStandaloneQuoted &&
+            (/^\d[\d.,]*$/.test(numTok.raw) || INVALID_AMOUNT_VALUE_RE.test(numTok.raw))
+          ) {
+            const combinedRaw = query.slice(token.start, numTok.end);
+            const cents = INVALID_AMOUNT_VALUE_RE.test(numTok.raw)
+              ? null
+              : parseAmountToCents(numTok.raw);
+            if (cents !== null) {
+              amountFilters.push({ op, cents });
+              chips.push({
+                kind: 'amount',
+                raw: combinedRaw,
+                start: token.start,
+                end: numTok.end,
+                isValid: true,
+                op,
+                cents,
+              });
+            } else {
+              hasInvalidFilter = true;
+              chips.push({
+                kind: 'amount',
+                raw: combinedRaw,
+                start: token.start,
+                end: numTok.end,
+                isValid: false,
+                op,
+              });
+            }
+            idx += 2;
+            continue;
+          }
+          if (idx + 1 === rawTokens.length - 1) {
+            // Trailing "> R$" while typing
+            hasIncompleteOperator = true;
+            idx += 1;
+            continue;
+          }
+        }
+
+        if (next && !next.isStandaloneQuoted) {
+          const nextMatch = /^(?:(r\$))?(\d[\d.,]*)$/i.exec(next.raw);
+          if (nextMatch && !(hasRPrefix && nextMatch[1])) {
+            const combinedRaw = query.slice(token.start, next.end);
+            const cents = parseAmountToCents(nextMatch[2]);
+            if (cents !== null) {
+              amountFilters.push({ op, cents });
+              chips.push({
+                kind: 'amount',
+                raw: combinedRaw,
+                start: token.start,
+                end: next.end,
+                isValid: true,
+                op,
+                cents,
+              });
+            } else {
+              hasInvalidFilter = true;
+              chips.push({
+                kind: 'amount',
+                raw: combinedRaw,
+                start: token.start,
+                end: next.end,
+                isValid: false,
+                op,
+              });
+            }
+            idx += 1;
+            continue;
+          }
+
+          const invalidNextMatch =
+            /^(?:(r\$))?(-\d[\d.,]*(?:e[+-]?\d+)?|\d[\d.,]*e[+-]?\d+)$/i.exec(next.raw);
+          if (invalidNextMatch && !(hasRPrefix && invalidNextMatch[1])) {
             hasInvalidFilter = true;
             chips.push({
               kind: 'amount',
-              raw: combinedRaw,
-              start: token.start,
-              end: numTok.end,
-              isValid: false,
-              op,
-            });
-          }
-          idx += 2;
-          continue;
-        }
-        if (idx + 1 === rawTokens.length - 1) {
-          // Trailing "> R$" while typing
-          idx += 1;
-          continue;
-        }
-      }
-
-      if (next && !next.isStandaloneQuoted) {
-        const nextMatch = /^(?:(r\$))?(\d[\d.,]*)$/i.exec(next.raw);
-        if (nextMatch && !(hasRPrefix && nextMatch[1])) {
-          const combinedRaw = query.slice(token.start, next.end);
-          const cents = parseAmountToCents(nextMatch[2]);
-          if (cents !== null) {
-            amountFilters.push({ op, cents });
-            chips.push({
-              kind: 'amount',
-              raw: combinedRaw,
-              start: token.start,
-              end: next.end,
-              isValid: true,
-              op,
-              cents,
-            });
-          } else {
-            hasInvalidFilter = true;
-            chips.push({
-              kind: 'amount',
-              raw: combinedRaw,
+              raw: query.slice(token.start, next.end),
               start: token.start,
               end: next.end,
               isValid: false,
               op,
             });
+            idx += 1;
+            continue;
           }
-          idx += 1;
+        }
+
+        if (isTrailing || (idx === rawTokens.length - 2 && next && /^r\$?$/i.test(next.raw))) {
+          // Incomplete trailing operator like ">", ">=", ">R$", "> R"
+          hasIncompleteOperator = true;
+          if (next && /^r\$?$/i.test(next.raw)) {
+            idx += 1;
+          }
           continue;
         }
-      }
 
-      if (isTrailing || (idx === rawTokens.length - 2 && next && /^r\$?$/i.test(next.raw))) {
-        // Incomplete trailing operator like ">", ">=", ">R", ">R$"
-        if (next && /^r\$?$/i.test(next.raw)) {
-          idx += 1;
+        if (hasRPrefix) {
+          // Explicit ">R$ ..." without a valid numeric operand should never trigger Quick Add
+          hasIncompleteOperator = true;
         }
-        continue;
       }
     }
 
@@ -369,6 +424,22 @@ export function parseSearchFilters(query: string): ParsedSearchQuery {
       continue;
     }
 
+    // Handle invalid negative or scientific-notation amount tokens like >-50, >1e16
+    const invalidAmountMatch = INVALID_AMOUNT_TOKEN_RE.exec(token.raw);
+    if (invalidAmountMatch) {
+      const op = invalidAmountMatch[1] as AmountComparisonOp;
+      hasInvalidFilter = true;
+      chips.push({
+        kind: 'amount',
+        raw: token.raw,
+        start: token.start,
+        end: token.end,
+        isValid: false,
+        op,
+      });
+      continue;
+    }
+
     // Handle key:value operators (type:, tag:, month:)
     const lowerRaw = token.raw.toLowerCase();
 
@@ -377,9 +448,10 @@ export function parseSearchFilters(query: string): ParsedSearchQuery {
       const normalizedTypeVal = normalizeSearchText(valueRaw);
       if (!normalizedTypeVal) {
         // Incomplete "type:" or 'type:""' while typing
+        hasIncompleteOperator = true;
         continue;
       }
-      const mappedType = TYPE_ALIAS_MAP[normalizedTypeVal] ?? null;
+      const mappedType = TYPE_ALIAS_MAP.get(normalizedTypeVal) ?? null;
       if (mappedType) {
         typeFilters.push(mappedType);
         chips.push({
@@ -409,6 +481,7 @@ export function parseSearchFilters(query: string): ParsedSearchQuery {
       const normalizedTagVal = normalizeSearchText(valueRaw);
       if (!normalizedTagVal) {
         // Incomplete "tag:" while typing
+        hasIncompleteOperator = true;
         continue;
       }
       tagFilters.push(normalizedTagVal);
@@ -427,6 +500,7 @@ export function parseSearchFilters(query: string): ParsedSearchQuery {
       const valueRaw = stripOptionalQuotes(token.raw.slice(6)).trim();
       if (!valueRaw || (isTrailing && INCOMPLETE_MONTH_RE.test(valueRaw))) {
         // Incomplete "month:", "month:2026", "month:2026-", "month:2026-0", "month:2026-1"
+        hasIncompleteOperator = true;
         continue;
       }
       if (VALID_MONTH_RE.test(valueRaw)) {
@@ -474,6 +548,7 @@ export function parseSearchFilters(query: string): ParsedSearchQuery {
   return {
     hasFilters: chips.length > 0,
     hasInvalidFilter,
+    hasIncompleteOperator,
     chips,
     freeTextTokens,
     quotedPhrases,
@@ -486,7 +561,7 @@ export function parseSearchFilters(query: string): ParsedSearchQuery {
 }
 
 export function removeFilterToken(query: string, chip: Pick<SearchFilterChip, 'raw' | 'start' | 'end'>): string {
-  if (!query) return '';
+  if (!query || !chip.raw) return query || '';
 
   let start = chip.start;
   let end = chip.end;

@@ -368,4 +368,152 @@ describe('searchTransactions', () => {
       expect(hits.map((h) => h.transaction.id)).toEqual(['tx-too-small', 'tx-match']);
     }
   });
+
+  it('handles contradictory bounds, float-cent precision, zero/negative/non-finite, and overflow amounts', () => {
+    const txs = [
+      makeTx({ id: 'tx-zero', description: 'Zero', amount: 0, date: '2026-05-01' }),
+      makeTx({ id: 'tx-float', description: 'Float sum', amount: 0.1 + 0.2, date: '2026-05-02' }),
+      makeTx({ id: 'tx-ten', description: 'Ten ten', amount: 10.1, date: '2026-05-03' }),
+      makeTx({ id: 'tx-neg', description: 'Negative', amount: -50, date: '2026-05-04' }),
+      makeTx({ id: 'tx-inf', description: 'Infinity', amount: Number.POSITIVE_INFINITY, date: '2026-05-05' }),
+      makeTx({ id: 'tx-big', description: 'Big', amount: 250, date: '2026-05-06' }),
+    ];
+
+    expect(
+      searchTransactions({ query: '>200 <50', transactions: txs, tags: sampleTags, creditCards: sampleCards }),
+    ).toEqual([]);
+
+    expect(
+      searchTransactions({ query: '=0.30', transactions: txs, tags: sampleTags, creditCards: sampleCards })
+        .map((h) => h.transaction.id),
+    ).toEqual(['tx-float']);
+
+    expect(
+      searchTransactions({ query: '=10.10', transactions: txs, tags: sampleTags, creditCards: sampleCards })
+        .map((h) => h.transaction.id),
+    ).toEqual(['tx-ten']);
+
+    expect(
+      searchTransactions({ query: '<=0', transactions: txs, tags: sampleTags, creditCards: sampleCards })
+        .map((h) => h.transaction.id),
+    ).toEqual(['tx-inf', 'tx-zero']);
+
+    expect(
+      searchTransactions({ query: '<0', transactions: txs, tags: sampleTags, creditCards: sampleCards }),
+    ).toEqual([]);
+
+    expect(
+      searchTransactions({ query: '=50', transactions: txs, tags: sampleTags, creditCards: sampleCards })
+        .map((h) => h.transaction.id),
+    ).toEqual(['tx-neg']);
+
+    expect(
+      searchTransactions({ query: '>100', transactions: txs, tags: sampleTags, creditCards: sampleCards })
+        .map((h) => h.transaction.id),
+    ).toEqual(['tx-big']);
+
+    for (const invalidAmount of ['>1e16', '>99999999999999', '>-50']) {
+      expect(
+        searchTransactions({ query: invalidAmount, transactions: txs, tags: sampleTags, creditCards: sampleCards }),
+        invalidAmount,
+      ).toEqual([]);
+    }
+  });
+
+  it('treats soft-deleted tags as untagged, hides soft-deleted cards, and returns empty for prototype type keys', () => {
+    const tagsWithDeleted: Tag[] = [
+      ...sampleTags,
+      {
+        id: 'tag-soft-del',
+        name: 'Antiga',
+        color: '#9CA3AF',
+        calcSaldos: true,
+        calcPerformance: true,
+        calcEconomizado: false,
+        calcCustoVida: true,
+        calcDiarioMedio: true,
+        deletedAt: '2026-05-01T00:00:00.000Z',
+      },
+    ];
+    const cardsWithDeleted: CreditCard[] = [
+      ...sampleCards,
+      {
+        id: 'card-soft-del',
+        name: 'Cartão Antigo',
+        closingDay: 1,
+        dueDay: 10,
+        color: '#6B7280',
+        deletedAt: '2026-05-01T00:00:00.000Z',
+      },
+    ];
+    const txs = [
+      makeTx({ id: 'tx-soft-tag', tagId: 'tag-soft-del', cardId: 'card-soft-del', description: 'Compra antiga', date: '2026-05-02' }),
+      makeTx({ id: 'tx-active-tag', tagId: 'tag-food', description: 'Padaria', date: '2026-05-03' }),
+    ];
+
+    const untaggedHits = searchTransactions({
+      query: 'semtag',
+      transactions: txs,
+      tags: tagsWithDeleted,
+      creditCards: cardsWithDeleted,
+    });
+    expect(untaggedHits.map((h) => h.transaction.id)).toEqual(['tx-soft-tag']);
+    expect(untaggedHits[0].tagName).toBe('');
+    expect(untaggedHits[0].cardName).toBe('');
+
+    expect(
+      searchTransactions({
+        query: 'tag:antiga',
+        transactions: txs,
+        tags: tagsWithDeleted,
+        creditCards: cardsWithDeleted,
+      }),
+    ).toEqual([]);
+
+    expect(
+      searchTransactions({
+        query: 'cartao antigo',
+        transactions: txs,
+        tags: tagsWithDeleted,
+        creditCards: cardsWithDeleted,
+      }),
+    ).toEqual([]);
+
+    for (const protoQuery of ['type:toString', 'type:constructor', 'type:__proto__', 'type:credit type:income', 'sem-tag tag:alimentacao']) {
+      expect(
+        searchTransactions({
+          query: protoQuery,
+          transactions: txs,
+          tags: tagsWithDeleted,
+          creditCards: cardsWithDeleted,
+        }),
+        protoQuery,
+      ).toEqual([]);
+    }
+  });
+
+  it('handles UTC midnight, end-of-month, -03:00 offsets, invalid dates, and limit:0 under TZ=America/Sao_Paulo', () => {
+    const txs = [
+      makeTx({ id: 'tx-apr-br', description: 'Abril BR', date: '2026-04-30T23:59:59-03:00' }),
+      makeTx({ id: 'tx-apr-z', description: 'Abril Z', date: '2026-04-30T23:59:59.999Z' }),
+      makeTx({ id: 'tx-may-z0', description: 'Maio Z0', date: '2026-05-01T00:00:00.000Z' }),
+      makeTx({ id: 'tx-may-br', description: 'Maio BR', date: '2026-05-01T00:30:00-03:00' }),
+      makeTx({ id: 'tx-may-end-br', description: 'Maio fim BR', date: '2026-05-31T23:59:59-03:00' }),
+      makeTx({ id: 'tx-jun-z0', description: 'Junho Z0', date: '2026-06-01T00:00:00.000Z' }),
+      makeTx({ id: 'tx-bad-date', description: 'Bad date', date: 'not-a-date' }),
+    ];
+
+    expect(
+      searchTransactions({ query: 'month:2026-05', transactions: txs, tags: sampleTags, creditCards: sampleCards })
+        .map((h) => h.transaction.id),
+    ).toEqual(['tx-may-end-br', 'tx-may-z0', 'tx-may-br']);
+
+    expect(
+      searchTransactions({ query: 'month:2026-00', transactions: txs, tags: sampleTags, creditCards: sampleCards }),
+    ).toEqual([]);
+
+    expect(
+      searchTransactions({ query: 'month:2026-05', transactions: txs, tags: sampleTags, creditCards: sampleCards, limit: 0 }),
+    ).toEqual([]);
+  });
 });

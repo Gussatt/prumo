@@ -1,6 +1,12 @@
 import type { CreditCard, Tag, Transaction } from '../db/db';
 import { getDateKey } from './dateKey';
-import { parseSearchFilters, type AmountFilter } from './searchFilterParser';
+import {
+  normalizeSearchText,
+  parseSearchFilters,
+  type AmountFilter,
+} from './searchFilterParser';
+
+export { normalizeSearchText };
 
 export interface TransactionSearchHit {
   transaction: Transaction;
@@ -16,14 +22,6 @@ const TYPE_KEYWORDS: Record<Transaction['type'], string> = {
   savings: 'economia economias savings investment investimento',
   credit: 'cartao cartoes credit card credito',
 };
-
-export function normalizeSearchText(raw: string): string {
-  return raw
-    .trim()
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-}
 
 function buildAmountSearchTokens(amount: number): string {
   const numeric = Number(amount);
@@ -77,11 +75,13 @@ export function searchTransactions(params: {
 
   const tagMap = new Map<string, Tag>();
   for (const tag of tags) {
+    if (tag.deletedAt) continue;
     tagMap.set(tag.id, tag);
   }
 
   const cardMap = new Map<string, CreditCard>();
   for (const card of creditCards) {
+    if (card.deletedAt) continue;
     cardMap.set(card.id, card);
   }
 
@@ -111,7 +111,10 @@ export function searchTransactions(params: {
     }
 
     if (parsed.amountFilters.length > 0) {
-      const amountCents = Math.round(Math.abs(Number(tx.amount) || 0) * 100);
+      const numericAmount = Number(tx.amount);
+      const amountCents = Number.isFinite(numericAmount)
+        ? Math.round(Math.abs(numericAmount) * 100)
+        : 0;
       if (!parsed.amountFilters.every((filter) => matchesAmountFilter(amountCents, filter))) {
         continue;
       }
