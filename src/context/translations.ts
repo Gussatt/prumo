@@ -968,6 +968,25 @@ export const translations = {
     'dupes.restored_toast': 'Lançamento(s) restaurado(s).',
     'dupes.empty_title': 'Tudo limpo!',
     'dupes.empty_subtitle': 'Não encontramos lançamentos acidentalmente duplicados na sua base.',
+    // Cumulative Spending Pace & Alerts
+    'pace.section_title': 'Ritmo de gastos',
+    'pace.subtitle_day': 'Acumulado até o dia {day}',
+    'pace.subtitle_full': 'Acumulado do mês completo',
+    'pace.legend_current': 'Atual',
+    'pace.legend_prior': 'Mês anterior',
+    'pace.avg_3m_label': 'Média 3 meses',
+    'pace.status_under': 'Abaixo do ritmo',
+    'pace.status_near': 'No ritmo',
+    'pace.status_over': 'Acima do ritmo',
+    'pace.no_baseline': 'Sem base anterior',
+    'pace.delta_vs_prior': '{delta} ({percent}) vs. {month}',
+    'pace.empty_title': 'Sem gastos para comparar',
+    'pace.empty_body':
+      'Registre gastos neste mês ou nos meses anteriores para acompanhar seu ritmo acumulado.',
+    'pace.future_body':
+      'O acompanhamento de ritmo acumulado começa quando este mês iniciar.',
+    'pace.a11y_chart':
+      'Ritmo de gastos até o dia {day}: {current} acumulado contra {prior} no mês anterior ({status}).',
   },
   en: {
     // Tabs
@@ -1934,6 +1953,25 @@ export const translations = {
     'dupes.restored_toast': 'Transaction(s) restored.',
     'dupes.empty_title': 'All clean!',
     'dupes.empty_subtitle': 'No accidental duplicate transactions were found in your ledger.',
+    // Cumulative Spending Pace & Alerts
+    'pace.section_title': 'Spending pace',
+    'pace.subtitle_day': 'Cumulative through day {day}',
+    'pace.subtitle_full': 'Full month cumulative',
+    'pace.legend_current': 'Current',
+    'pace.legend_prior': 'Prior month',
+    'pace.avg_3m_label': '3-month avg',
+    'pace.status_under': 'Under pace',
+    'pace.status_near': 'On pace',
+    'pace.status_over': 'Over pace',
+    'pace.no_baseline': 'No prior baseline',
+    'pace.delta_vs_prior': '{delta} ({percent}) vs. {month}',
+    'pace.empty_title': 'No spending to compare',
+    'pace.empty_body':
+      'Log expenses this month or in prior months to track your cumulative spending pace.',
+    'pace.future_body':
+      'Cumulative pace tracking begins once this month starts.',
+    'pace.a11y_chart':
+      'Spending pace through day {day}: {current} cumulative vs {prior} prior month ({status}).',
   },
 } as const;
 

@@ -44,6 +44,7 @@ import { SixMonthComparisonChart } from '../../src/components/Charts/SixMonthCom
 import { SavingsGoalsSection } from '../../src/components/Performance/SavingsGoalsSection';
 import { FinancialHealthCard } from '../../src/components/Performance/FinancialHealthCard';
 import { SubscriptionAuditSection } from '../../src/components/Performance/SubscriptionAuditSection';
+import { SpendingPaceSection } from '../../src/components/Performance/SpendingPaceSection';
 
 const DESKTOP_BREAKPOINT = 900;
 
@@ -606,6 +607,9 @@ export default function PerformanceScreen() {
               activeMonthKey={activeMonthKey}
               onSelectMonth={handleSelectChartMonth}
             />
+
+            {/* Cumulative Spending Pace & Alerts */}
+            <SpendingPaceSection monthDate={currentDate} todayKey={todayKey} />
 
             {/* Savings Goals & Reserve Buckets */}
             <SavingsGoalsSection />
