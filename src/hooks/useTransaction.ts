@@ -12,6 +12,7 @@ import {
   type InstallmentAmountMode,
   type InstallmentEditScope,
 } from '../utils/installments';
+import type { BatchRowUpdate } from '../utils/batchTransactions';
 
 async function getCurrentUserId(): Promise<string | null> {
   if (!supabase) return null;
@@ -46,6 +47,28 @@ export async function softDeleteTransactions(ids: string[]): Promise<void> {
       await db.exec(
         'UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
         [now, now, rowId]
+      );
+    }
+  });
+}
+
+export async function applyBatchTransactionUpdates(rows: BatchRowUpdate[]): Promise<void> {
+  const deduped = new Map<string, BatchRowUpdate>();
+  for (const row of rows) {
+    if (!row?.id || row.id.startsWith('virtual-') || row.id.includes('__occ_')) {
+      continue;
+    }
+    deduped.set(row.id, row);
+  }
+  const uniqueRows = Array.from(deduped.values());
+  if (uniqueRows.length === 0) return;
+
+  const now = nowIso();
+  await db.withTransactionAsync(async () => {
+    for (const row of uniqueRows) {
+      await db.exec(
+        'UPDATE transactions SET tag_id = ?, type = ?, card_id = ?, date = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
+        [row.tagId || null, row.type, row.cardId ?? null, row.date, now, row.id]
       );
     }
   });
