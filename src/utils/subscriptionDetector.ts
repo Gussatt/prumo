@@ -145,12 +145,14 @@ export function detectUnflaggedSubscriptions(
     if (!normalizedKey) continue;
 
     if (tx.isRecurring === true) {
-      if (tx.recurringIndefinite !== false) {
-        activeRecurringKeys.add(normalizedKey);
-      } else if (
-        expandRecurringTransactions([tx], windowStartDate, futureCheckEnd).length > 0
-      ) {
-        activeRecurringKeys.add(normalizedKey);
+      if (tx.recurringFrequency) {
+        if (tx.recurringIndefinite !== false) {
+          activeRecurringKeys.add(normalizedKey);
+        } else if (
+          expandRecurringTransactions([tx], windowStartDate, futureCheckEnd).length > 0
+        ) {
+          activeRecurringKeys.add(normalizedKey);
+        }
       }
       continue;
     }
@@ -191,8 +193,8 @@ export function detectUnflaggedSubscriptions(
     const distinctMonths = monthCounts.size;
     if (distinctMonths < minDistinctMonths) continue;
 
-    // Reject high-frequency daily spends
-    if (entries.length / distinctMonths > 1.5) continue;
+    // Reject high-frequency daily spends (> 1.5 occurrences/month exact integer check)
+    if (entries.length * 2 > distinctMonths * 3) continue;
 
     let exceedsMonthlyMax = false;
     for (const count of monthCounts.values()) {
@@ -204,7 +206,10 @@ export function detectUnflaggedSubscriptions(
     if (exceedsMonthlyMax) continue;
 
     const avgCents = Math.round(totalCents / entries.length);
-    const toleranceCents = Math.max(100, Math.round(avgCents * amountToleranceRatio));
+    const toleranceCents =
+      amountToleranceRatio === 0
+        ? 0
+        : Math.max(100, Math.round(avgCents * amountToleranceRatio));
 
     let withinTolerance = true;
     for (const item of entries) {

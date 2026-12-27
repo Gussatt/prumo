@@ -353,4 +353,311 @@ describe('subscriptionDetector', () => {
     );
     expect(detectUnflaggedSubscriptions(afterUndoTxs, { todayYmd: '2026-12-27' }).candidates).toHaveLength(1);
   });
+
+  it('merges diacritic/accent variants but does not fuzzy-merge typos', () => {
+    const txs: Transaction[] = [
+      makeTx({ id: 'ac-1', description: 'Café São Paulo', amount: 49.9, date: '2026-10-05T12:00:00.000Z' }),
+      makeTx({ id: 'ac-2', description: 'Cafe Sao Paulo', amount: 49.9, date: '2026-11-05T12:00:00.000Z' }),
+      makeTx({ id: 'ac-3', description: 'CAFÉ  SÃO PAULO!', amount: 49.9, date: '2026-12-05T12:00:00.000Z' }),
+      // Single-char typo must NOT merge with Netflix
+      makeTx({ id: 'ty-1', description: 'Netflix', amount: 55.9, date: '2026-10-15T12:00:00.000Z' }),
+      makeTx({ id: 'ty-2', description: 'Netflx', amount: 55.9, date: '2026-11-15T12:00:00.000Z' }),
+      makeTx({ id: 'ty-3', description: 'Netflix', amount: 55.9, date: '2026-12-15T12:00:00.000Z' }),
+    ];
+
+    const result = detectUnflaggedSubscriptions(txs, { todayYmd: '2026-12-27' });
+    expect(result.candidates).toHaveLength(1);
+    expect(result.candidates[0].key).toBe('cafe sao paulo');
+    expect(result.candidates[0].latestTxId).toBe('ac-3');
+  });
+
+  it('handles leap-year lookback clamping and Dec→Jan year boundaries without timezone shift', async () => {
+    const { expandRecurringTransactions } = await import('./recurrence');
+
+    // Leap-day lookback: 2024-05-31 minus 3 months clamps to 2024-02-29
+    const leapBoundaryTxs: Transaction[] = [
+      makeTx({ id: 'lp-in-1', description: 'LeapPass', amount: 30, date: '2024-02-29T00:00:00.000Z' }),
+      makeTx({ id: 'lp-in-2', description: 'LeapPass', amount: 30, date: '2024-03-29T12:00:00.000Z' }),
+      makeTx({ id: 'lp-in-3', description: 'LeapPass', amount: 30, date: '2024-04-29T12:00:00.000Z' }),
+      // 2024-02-28 falls 1 day before 2024-02-29 -> only 2 months inside window
+      makeTx({ id: 'lp-out-1', description: 'MissedPass', amount: 30, date: '2024-02-28T23:59:59.000Z' }),
+      makeTx({ id: 'lp-out-2', description: 'MissedPass', amount: 30, date: '2024-03-28T12:00:00.000Z' }),
+      makeTx({ id: 'lp-out-3', description: 'MissedPass', amount: 30, date: '2024-04-28T12:00:00.000Z' }),
+    ];
+
+    const leapResult = detectUnflaggedSubscriptions(leapBoundaryTxs, {
+      todayYmd: '2024-05-31',
+      lookbackMonths: 3,
+    });
+    expect(leapResult.candidates.map((c) => c.key)).toEqual(['leappass']);
+    expect(leapResult.candidates[0].monthKeys).toEqual(['2024-02', '2024-03', '2024-04']);
+
+    // Dec -> Jan year rollover (2025-12 -> 2026-01 -> 2026-02)
+    const yearRolloverTxs: Transaction[] = [
+      makeTx({ id: 'yr-1', description: 'CloudBox', amount: 25, date: '2025-12-31T00:00:00.000Z' }),
+      makeTx({ id: 'yr-2', description: 'CloudBox', amount: 25, date: '2026-01-31T12:00:00.000Z' }),
+      makeTx({ id: 'yr-3', description: 'CloudBox', amount: 25, date: '2026-02-28T12:00:00.000Z' }),
+    ];
+
+    const rollover = detectUnflaggedSubscriptions(yearRolloverTxs, { todayYmd: '2026-02-28' });
+    expect(rollover.candidates).toHaveLength(1);
+    expect(rollover.candidates[0]).toMatchObject({
+      latestTxId: 'yr-3',
+      latestDateKey: '2026-02-28',
+      monthKeys: ['2025-12', '2026-01', '2026-02'],
+    });
+
+    // Expanding promoted Feb 28 row forward produces exactly 1 charge in March 2026
+    const promoted = yearRolloverTxs.map((tx) =>
+      tx.id === 'yr-3'
+        ? { ...tx, isRecurring: true, recurringFrequency: 'monthly' as const, recurringIndefinite: true }
+        : tx,
+    );
+    const marchExpanded = expandRecurringTransactions(
+      promoted,
+      new Date(2026, 2, 1, 0, 0, 0),
+      new Date(2026, 2, 31, 23, 59, 59),
+    );
+    expect(marchExpanded).toHaveLength(1);
+  });
+
+  it('enforces exact 1.5 occurrences/month cadence boundary', () => {
+    // 3 occurrences across 2 distinct months => 3/2 = 1.5 (exact boundary -> accepted when minDistinctMonths = 2)
+    const twoMonthExact = [
+      makeTx({ id: 'e2-1', description: 'BiWeeklyLite', amount: 40, date: '2026-11-01T12:00:00.000Z' }),
+      makeTx({ id: 'e2-2', description: 'BiWeeklyLite', amount: 40, date: '2026-11-25T12:00:00.000Z' }),
+      makeTx({ id: 'e2-3', description: 'BiWeeklyLite', amount: 40, date: '2026-12-01T12:00:00.000Z' }),
+    ];
+    expect(
+      detectUnflaggedSubscriptions(twoMonthExact, {
+        todayYmd: '2026-12-27',
+        minDistinctMonths: 2,
+      }).candidates.map((c) => c.key),
+    ).toEqual(['biweeklylite']);
+
+    // 6 occurrences across 4 months => 6/4 = 1.5 (exact boundary -> accepted) vs 7/4 = 1.75 (rejected)
+    const fourMonthBoundary: Transaction[] = [
+      makeTx({ id: 'f6-1', description: 'ExactSix', amount: 40, date: '2026-09-01T12:00:00.000Z' }),
+      makeTx({ id: 'f6-2', description: 'ExactSix', amount: 40, date: '2026-09-25T12:00:00.000Z' }),
+      makeTx({ id: 'f6-3', description: 'ExactSix', amount: 40, date: '2026-10-01T12:00:00.000Z' }),
+      makeTx({ id: 'f6-4', description: 'ExactSix', amount: 40, date: '2026-10-25T12:00:00.000Z' }),
+      makeTx({ id: 'f6-5', description: 'ExactSix', amount: 40, date: '2026-11-01T12:00:00.000Z' }),
+      makeTx({ id: 'f6-6', description: 'ExactSix', amount: 40, date: '2026-12-01T12:00:00.000Z' }),
+      // Extra 7th occurrence in Nov pushes ratio to 7/4 = 1.75 -> rejected
+      makeTx({ id: 'f7-1', description: 'OverSeven', amount: 40, date: '2026-09-01T12:00:00.000Z' }),
+      makeTx({ id: 'f7-2', description: 'OverSeven', amount: 40, date: '2026-09-25T12:00:00.000Z' }),
+      makeTx({ id: 'f7-3', description: 'OverSeven', amount: 40, date: '2026-10-01T12:00:00.000Z' }),
+      makeTx({ id: 'f7-4', description: 'OverSeven', amount: 40, date: '2026-10-25T12:00:00.000Z' }),
+      makeTx({ id: 'f7-5', description: 'OverSeven', amount: 40, date: '2026-11-01T12:00:00.000Z' }),
+      makeTx({ id: 'f7-6', description: 'OverSeven', amount: 40, date: '2026-11-25T12:00:00.000Z' }),
+      makeTx({ id: 'f7-7', description: 'OverSeven', amount: 40, date: '2026-12-01T12:00:00.000Z' }),
+    ];
+    expect(
+      detectUnflaggedSubscriptions(fourMonthBoundary, { todayYmd: '2026-12-27' }).candidates.map((c) => c.key),
+    ).toEqual(['exactsix']);
+  });
+
+  it('distinguishes 3 months inside window vs 2 inside + 1 outside (past or future)', () => {
+    const txs: Transaction[] = [
+      // Exact windowStart (2026-06-27) and exact todayKey (2026-12-27) -> all 3 inside
+      makeTx({ id: 'in-1', description: 'InWindow', amount: 50, date: '2026-06-27T00:00:00.000Z' }),
+      makeTx({ id: 'in-2', description: 'InWindow', amount: 50, date: '2026-09-27T12:00:00.000Z' }),
+      makeTx({ id: 'in-3', description: 'InWindow', amount: 50, date: '2026-12-27T23:59:59.000Z' }),
+      // 1 day before windowStart (2026-06-26) -> only 2 inside
+      makeTx({ id: 'past-1', description: 'TooOld', amount: 50, date: '2026-06-26T12:00:00.000Z' }),
+      makeTx({ id: 'past-2', description: 'TooOld', amount: 50, date: '2026-09-26T12:00:00.000Z' }),
+      makeTx({ id: 'past-3', description: 'TooOld', amount: 50, date: '2026-12-26T12:00:00.000Z' }),
+      // 1 day after todayKey (2026-12-28) -> only 2 inside
+      makeTx({ id: 'fut-1', description: 'HasFuture', amount: 50, date: '2026-10-28T12:00:00.000Z' }),
+      makeTx({ id: 'fut-2', description: 'HasFuture', amount: 50, date: '2026-11-28T12:00:00.000Z' }),
+      makeTx({ id: 'fut-3', description: 'HasFuture', amount: 50, date: '2026-12-28T00:00:00.000Z' }),
+    ];
+
+    const result = detectUnflaggedSubscriptions(txs, {
+      todayYmd: '2026-12-27',
+      lookbackMonths: 6,
+    });
+    expect(result.candidates.map((c) => c.key)).toEqual(['inwindow']);
+  });
+
+  it('honors amountToleranceRatio: 0 strictly without applying the 100-cent floor', () => {
+    const txs: Transaction[] = [
+      makeTx({ id: 'ex-1', description: 'ExactSub', amount: 29.9, date: '2026-10-05T12:00:00.000Z' }),
+      makeTx({ id: 'ex-2', description: 'ExactSub', amount: 29.9, date: '2026-11-05T12:00:00.000Z' }),
+      makeTx({ id: 'ex-3', description: 'ExactSub', amount: 29.9, date: '2026-12-05T12:00:00.000Z' }),
+
+      makeTx({ id: 'dr-1', description: 'PennyDrift', amount: 29.9, date: '2026-10-05T12:00:00.000Z' }),
+      makeTx({ id: 'dr-2', description: 'PennyDrift', amount: 29.9, date: '2026-11-05T12:00:00.000Z' }),
+      makeTx({ id: 'dr-3', description: 'PennyDrift', amount: 29.91, date: '2026-12-05T12:00:00.000Z' }),
+    ];
+
+    expect(
+      detectUnflaggedSubscriptions(txs, {
+        todayYmd: '2026-12-27',
+        amountToleranceRatio: 0,
+      }).candidates.map((c) => c.key),
+    ).toEqual(['exactsub']);
+
+    // Default tolerance still accepts the 1-cent drift (29.91 sorts before 29.90)
+    expect(
+      detectUnflaggedSubscriptions(txs, { todayYmd: '2026-12-27' }).candidates.map((c) => c.key),
+    ).toEqual(['pennydrift', 'exactsub']);
+  });
+
+  it('groups multiple outflow types for the same merchant and ignores recurring income/savings', () => {
+    const txs: Transaction[] = [
+      // Switching payment method across credit -> expense -> daily promotes latest row's type/cardId
+      makeTx({ id: 'ad-1', description: 'Adobe', type: 'credit', cardId: 'card-1', amount: 90, date: '2026-10-10T12:00:00.000Z' }),
+      makeTx({ id: 'ad-2', description: 'Adobe', type: 'expense', cardId: null, amount: 90, date: '2026-11-10T12:00:00.000Z' }),
+      makeTx({ id: 'ad-3', description: 'Adobe', type: 'daily', cardId: null, amount: 90, date: '2026-12-10T12:00:00.000Z' }),
+      // Recurring income/savings with matching label must NOT suppress outflow detection
+      makeTx({ id: 'bn-inc', description: 'Reserva', type: 'income', amount: 100, date: '2026-09-01T12:00:00.000Z', isRecurring: true, recurringFrequency: 'monthly' }),
+      makeTx({ id: 'bn-sav', description: 'Reserva', type: 'savings', amount: 100, date: '2026-09-02T12:00:00.000Z', isRecurring: true, recurringFrequency: 'monthly' }),
+      makeTx({ id: 'bn-1', description: 'Reserva', type: 'expense', amount: 100, date: '2026-10-02T12:00:00.000Z' }),
+      makeTx({ id: 'bn-2', description: 'Reserva', type: 'expense', amount: 100, date: '2026-11-02T12:00:00.000Z' }),
+      makeTx({ id: 'bn-3', description: 'Reserva', type: 'expense', amount: 100, date: '2026-12-02T12:00:00.000Z' }),
+    ];
+
+    const result = detectUnflaggedSubscriptions(txs, { todayYmd: '2026-12-27' });
+    expect(result.candidates.map((c) => c.key)).toEqual(['reserva', 'adobe']);
+    const adobe = result.candidates.find((c) => c.key === 'adobe');
+    expect(adobe).toMatchObject({ latestTxId: 'ad-3', type: 'daily', cardId: null });
+  });
+
+  it('ignores malformed recurring rows without frequency and expired finite recurring rules', () => {
+    const txs: Transaction[] = [
+      // Malformed recurring (missing recurringFrequency) must NOT suppress real unflagged rows
+      makeTx({ id: 'mf-r', description: 'Disney+', amount: 43.9, date: '2026-09-05T12:00:00.000Z', isRecurring: true }),
+      makeTx({ id: 'mf-1', description: 'Disney+', amount: 43.9, date: '2026-10-05T12:00:00.000Z' }),
+      makeTx({ id: 'mf-2', description: 'Disney+', amount: 43.9, date: '2026-11-05T12:00:00.000Z' }),
+      makeTx({ id: 'mf-3', description: 'Disney+', amount: 43.9, date: '2026-12-05T12:00:00.000Z' }),
+
+      // Finite recurring that ended before windowStart (2026-03..2026-05 < 2026-06-27) -> does NOT suppress
+      makeTx({
+        id: 'exp-r',
+        description: 'GymPromo',
+        amount: 79,
+        date: '2026-03-10T12:00:00.000Z',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        recurringIndefinite: false,
+        recurringCount: 3,
+      }),
+      makeTx({ id: 'exp-1', description: 'GymPromo', amount: 79, date: '2026-10-10T12:00:00.000Z' }),
+      makeTx({ id: 'exp-2', description: 'GymPromo', amount: 79, date: '2026-11-10T12:00:00.000Z' }),
+      makeTx({ id: 'exp-3', description: 'GymPromo', amount: 79, date: '2026-12-10T12:00:00.000Z' }),
+
+      // Active finite recurring still occurring within window/future -> DOES suppress
+      makeTx({
+        id: 'act-r',
+        description: 'CourseSub',
+        amount: 89,
+        date: '2026-10-10T12:00:00.000Z',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        recurringIndefinite: false,
+        recurringCount: 6,
+      }),
+      makeTx({ id: 'act-1', description: 'CourseSub', amount: 89, date: '2026-10-11T12:00:00.000Z' }),
+      makeTx({ id: 'act-2', description: 'CourseSub', amount: 89, date: '2026-11-11T12:00:00.000Z' }),
+      makeTx({ id: 'act-3', description: 'CourseSub', amount: 89, date: '2026-12-11T12:00:00.000Z' }),
+    ];
+
+    const result = detectUnflaggedSubscriptions(txs, {
+      todayYmd: '2026-12-27',
+      lookbackMonths: 6,
+    });
+    expect(result.candidates.map((c) => c.key)).toEqual(['gympromo', 'disney']);
+  });
+
+  it('breaks same-date ties deterministically and preserves exact non-null previousState without resurrecting soft-deleted rows', async () => {
+    const { WebStorageSQLFallback } = await import('../db/webStorageFallback');
+
+    const txs: Transaction[] = [
+      makeTx({ id: 'tb-1', description: 'Figma', amount: 75, date: '2026-10-12T12:00:00.000Z' }),
+      makeTx({ id: 'tb-2', description: 'Figma', amount: 75, date: '2026-11-12T12:00:00.000Z' }),
+      makeTx({
+        id: 'tb-a',
+        description: 'Figma',
+        amount: 75,
+        date: '2026-12-12T12:00:00.000Z',
+        updatedAt: '2026-12-12T10:00:00.000Z',
+      }),
+      makeTx({
+        id: 'tb-b',
+        description: 'Figma',
+        amount: 75,
+        date: '2026-12-12T12:00:00.000Z',
+        updatedAt: '2026-12-12T15:00:00.000Z',
+        recurringFrequency: 'yearly',
+        recurringIndefinite: false,
+        recurringCount: 3,
+      }),
+    ];
+
+    // Falls back safely when todayYmd is invalid (returns array without throwing)
+    expect(() => detectUnflaggedSubscriptions(txs, { todayYmd: '2026-02-30' })).not.toThrow();
+
+    const detected = detectUnflaggedSubscriptions(txs, { todayYmd: '2026-12-27' });
+    expect(detected.candidates).toHaveLength(1);
+    const candidate = detected.candidates[0];
+    expect(candidate.latestTxId).toBe('tb-b');
+    expect(candidate.previousState).toEqual({
+      isRecurring: false,
+      recurringFrequency: 'yearly',
+      recurringIndefinite: false,
+      recurringCount: 3,
+    });
+
+    const store = new WebStorageSQLFallback();
+    const updateSql =
+      'UPDATE transactions SET is_recurring = ?, recurring_frequency = ?, recurring_indefinite = ?, recurring_count = ?, updated_at = ?, deleted_at = NULL WHERE id = ? AND deleted_at IS NULL';
+
+    store.exec(
+      `INSERT INTO transactions (
+        id, amount, type, date, description, tag_id,
+        is_recurring, recurring_frequency, recurring_indefinite, recurring_count,
+        updated_at, deleted_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 0, 'yearly', 0, 3, ?, NULL)`,
+      ['tb-b', 75, 'credit', '2026-12-12T12:00:00.000Z', 'Figma', '', '2026-12-12T15:00:00.000Z'],
+    );
+    store.exec(
+      `INSERT INTO transactions (
+        id, amount, type, date, description, tag_id,
+        is_recurring, recurring_frequency, recurring_indefinite, recurring_count,
+        updated_at, deleted_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, 1, NULL, ?, ?)`,
+      ['tb-del', 75, 'credit', '2026-12-12T12:00:00.000Z', 'Figma', '', '2026-12-12T15:00:00.000Z', '2026-12-20T00:00:00.000Z'],
+    );
+
+    // Convert -> Undo restores exact previousState columns
+    store.exec(updateSql, [1, 'monthly', 1, null, '2026-12-27T05:00:00.000Z', 'tb-b']);
+    store.exec(updateSql, [
+      candidate.previousState.isRecurring ? 1 : 0,
+      candidate.previousState.recurringFrequency,
+      candidate.previousState.recurringIndefinite == null
+        ? null
+        : candidate.previousState.recurringIndefinite
+          ? 1
+          : 0,
+      candidate.previousState.recurringCount,
+      '2026-12-27T05:00:03.000Z',
+      'tb-b',
+    ]);
+
+    const restored = store.query('SELECT * FROM transactions WHERE id = ?', ['tb-b'])[0];
+    expect(restored).toMatchObject({
+      is_recurring: 0,
+      recurring_frequency: 'yearly',
+      recurring_indefinite: 0,
+      recurring_count: 3,
+      deleted_at: null,
+    });
+
+    // Attempting to update a soft-deleted row must NOT resurrect it
+    store.exec(updateSql, [1, 'monthly', 1, null, '2026-12-27T05:00:04.000Z', 'tb-del']);
+    const deletedRow = store.query('SELECT * FROM transactions WHERE id = ?', ['tb-del'])[0];
+    expect(deletedRow.deleted_at).toBe('2026-12-20T00:00:00.000Z');
+    expect(deletedRow.is_recurring).toBe(0);
+  });
 });
