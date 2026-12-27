@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -20,6 +20,7 @@ import {
   Upload,
   FileUp,
   FileSpreadsheet,
+  Copy,
   Check,
   ChevronRight,
   AlertTriangle,
@@ -55,6 +56,7 @@ import { useAppTheme } from '../../src/styles/theme';
 import { useTheme } from '../../src/context/ThemeContext';
 import { useLanguage } from '../../src/context/LanguageContext';
 import { useAuth } from '../../src/context/AuthContext';
+import { useFinanceData } from '../../src/context/FinanceDataContext';
 import { AppIcon } from '../../src/components/AppIcon';
 import { ResponsiveModal } from '../../src/components/ui/ResponsiveModal';
 import { FadeSlideIn, SpinningView } from '../../src/components/ui/Motion';
@@ -67,8 +69,10 @@ import {
   transactionsToCsv,
   type SheetingBackup,
 } from '../../src/utils/dataExport';
+import { detectDuplicateTransactions } from '../../src/utils/duplicateDetector';
 import { restoreBackup, type BackupRestoreMode } from '../../src/services/backupRestore';
 import { BankImportModal } from '../../src/components/Import/BankImportModal';
+import { DuplicateCleanupModal } from '../../src/components/Menu/DuplicateCleanupModal';
 
 type SettingIconProps = { size?: number; color?: string };
 
@@ -78,10 +82,19 @@ interface SettingItemProps {
   value?: string;
   onClick?: () => void;
   color?: string;
+  badgeCount?: number;
   isLast?: boolean;
 }
 
-const SettingItem = ({ icon: Icon, label, value, onClick, color, isLast }: SettingItemProps) => {
+const SettingItem = ({
+  icon: Icon,
+  label,
+  value,
+  onClick,
+  color,
+  badgeCount,
+  isLast,
+}: SettingItemProps) => {
   const { colors } = useAppTheme();
   return (
     <Pressable
@@ -107,7 +120,14 @@ const SettingItem = ({ icon: Icon, label, value, onClick, color, isLast }: Setti
           ) : null}
         </View>
       </View>
-      <ChevronRight size={18} color={colors.textSecondary} />
+      <View style={styles.settingRight}>
+        {badgeCount != null && badgeCount > 0 ? (
+          <View style={[styles.badgePill, { backgroundColor: colors.brandSoft }]}>
+            <Text style={[styles.badgeText, { color: colors.brandText }]}>{badgeCount}</Text>
+          </View>
+        ) : null}
+        <ChevronRight size={18} color={colors.textSecondary} />
+      </View>
     </Pressable>
   );
 };
@@ -125,6 +145,11 @@ export default function MenuScreen() {
     signOut,
     deleteAccountAndData,
   } = useAuth();
+  const { transactions } = useFinanceData();
+  const duplicateCount = useMemo(
+    () => detectDuplicateTransactions(transactions).duplicateCount,
+    [transactions]
+  );
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const isDesktop = width >= 900;
@@ -145,6 +170,7 @@ export default function MenuScreen() {
 
   const [isImportOpen, setIsImportOpen] = useState(false);
   const [isStatementImportOpen, setIsStatementImportOpen] = useState(false);
+  const [isDuplicateCleanupOpen, setIsDuplicateCleanupOpen] = useState(false);
   const [importJsonInput, setImportJsonInput] = useState('');
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
   const [parsedBackup, setParsedBackup] = useState<SheetingBackup | null>(null);
@@ -603,6 +629,17 @@ export default function MenuScreen() {
               onClick={handleExportCsv}
             />
             <SettingItem
+              icon={Copy}
+              label={t('dupes.menu_title')}
+              value={
+                duplicateCount > 0
+                  ? t('dupes.menu_sub_found').replace('{count}', String(duplicateCount))
+                  : t('dupes.menu_sub_clean')
+              }
+              badgeCount={duplicateCount}
+              onClick={() => setIsDuplicateCleanupOpen(true)}
+            />
+            <SettingItem
               icon={AlertTriangle}
               label={t('menu.reset_account')}
               value={t('menu.reset_account_sub')}
@@ -971,6 +1008,11 @@ export default function MenuScreen() {
         visible={isStatementImportOpen}
         onClose={() => setIsStatementImportOpen(false)}
       />
+
+      <DuplicateCleanupModal
+        visible={isDuplicateCleanupOpen}
+        onClose={() => setIsDuplicateCleanupOpen(false)}
+      />
     </View>
   );
 }
@@ -1034,6 +1076,24 @@ const styles = StyleSheet.create({
     gap: 14,
     flex: 1,
     marginRight: 12,
+  },
+  settingRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  badgePill: {
+    minWidth: 24,
+    height: 22,
+    paddingHorizontal: 7,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgeText: {
+    fontSize: 12,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   privacyFooter: {
     marginTop: 20,

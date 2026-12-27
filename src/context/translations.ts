@@ -726,6 +726,26 @@ export const translations = {
     'whatif.impact': 'Impacto',
     'whatif.no_negative': 'Sem saldo negativo no horizonte',
     'whatif.first_negative': 'Fica negativo em',
+
+    // Duplicate Transaction Detector
+    'dupes.menu_title': 'Detectar duplicadas',
+    'dupes.menu_sub_clean': 'Nenhum lançamento duplicado encontrado',
+    'dupes.menu_sub_found': '{count} possível(is) duplicada(s)',
+    'dupes.modal_title': 'Lançamentos duplicados',
+    'dupes.modal_subtitle': 'Compara lançamentos de mesmo tipo, valor (±R$0,01), data (±1 dia) e descrição parecida. Recorrentes e parcelamentos são ignorados.',
+    'dupes.summary_count_one': '1 duplicada encontrada',
+    'dupes.summary_count_many': '{count} duplicadas encontradas',
+    'dupes.potential_savings': 'Total em excesso',
+    'dupes.clean_all': 'Limpar tudo',
+    'dupes.clean_cluster': 'Limpar grupo',
+    'dupes.keep_label': 'Manter',
+    'dupes.dupe_label': 'Duplicada',
+    'dupes.remove_one': 'Remover',
+    'dupes.removed_one_toast': 'Duplicada removida.',
+    'dupes.removed_many_toast': '{count} duplicadas removidas.',
+    'dupes.restored_toast': 'Lançamento(s) restaurado(s).',
+    'dupes.empty_title': 'Tudo limpo!',
+    'dupes.empty_subtitle': 'Não encontramos lançamentos acidentalmente duplicados na sua base.',
   },
   en: {
     // Tabs
@@ -1450,6 +1470,26 @@ export const translations = {
     'whatif.impact': 'Impact',
     'whatif.no_negative': 'Stays positive across horizon',
     'whatif.first_negative': 'Goes negative on',
+
+    // Duplicate Transaction Detector
+    'dupes.menu_title': 'Duplicate detector',
+    'dupes.menu_sub_clean': 'No duplicate transactions found',
+    'dupes.menu_sub_found': '{count} possible duplicate(s)',
+    'dupes.modal_title': 'Duplicate transactions',
+    'dupes.modal_subtitle': 'Matches entries with the same type, amount (±R$0.01), date (±1 day), and similar description. Recurring and installments are ignored.',
+    'dupes.summary_count_one': '1 duplicate found',
+    'dupes.summary_count_many': '{count} duplicates found',
+    'dupes.potential_savings': 'Total excess',
+    'dupes.clean_all': 'Clean all',
+    'dupes.clean_cluster': 'Clean group',
+    'dupes.keep_label': 'Keep',
+    'dupes.dupe_label': 'Duplicate',
+    'dupes.remove_one': 'Remove',
+    'dupes.removed_one_toast': 'Duplicate removed.',
+    'dupes.removed_many_toast': '{count} duplicates removed.',
+    'dupes.restored_toast': 'Transaction(s) restored.',
+    'dupes.empty_title': 'All clean!',
+    'dupes.empty_subtitle': 'No accidental duplicate transactions were found in your ledger.',
   },
 } as const;
 
