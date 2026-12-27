@@ -127,9 +127,13 @@ export const TagEditorModal: React.FC<Props> = ({
   const [keywordInput, setKeywordInput] = useState('');
 
   const tagId = tag?.id;
-  const [monthlyCapInput, setMonthlyCapInput] = useState(() =>
-    formatBudgetCapForInput(tagId ? budgetsByTagId[tagId] : undefined, language)
-  );
+  const savedCap =
+    tagId && Object.prototype.hasOwnProperty.call(budgetsByTagId, tagId)
+      ? budgetsByTagId[tagId]
+      : undefined;
+  const [monthlyCapDraft, setMonthlyCapDraft] = useState<string | null>(null);
+  const monthlyCapInput =
+    monthlyCapDraft !== null ? monthlyCapDraft : formatBudgetCapForInput(savedCap, language);
   const [prevSession, setPrevSession] = useState<{
     isOpen: boolean;
     tagId: string | undefined;
@@ -151,9 +155,7 @@ export const TagEditorModal: React.FC<Props> = ({
       setCalcDiarioMedio(tag?.calcDiarioMedio ?? true);
       setKeywords([]);
       setKeywordInput('');
-      setMonthlyCapInput(
-        formatBudgetCapForInput(tagId ? budgetsByTagId[tagId] : undefined, language)
-      );
+      setMonthlyCapDraft(null);
     }
   }
 
@@ -187,25 +189,22 @@ export const TagEditorModal: React.FC<Props> = ({
     const cleanName = name.trim();
     if (!cleanName) return;
 
-    const trimmedCap = monthlyCapInput.trim();
+    const shouldUpdateCap = monthlyCapDraft !== null;
     let parsedCap: number | null = null;
-    if (trimmedCap.length > 0) {
-      parsedCap = parseCreditLimitInput(trimmedCap);
-      if (parsedCap == null) {
-        appAlert(t('common.error'), t('tag_budgets.invalid_cap'));
-        return;
+    if (shouldUpdateCap) {
+      const trimmedCap = monthlyCapDraft.trim();
+      if (trimmedCap.length > 0) {
+        parsedCap = parseCreditLimitInput(trimmedCap);
+        if (parsedCap == null || !Number.isSafeInteger(Math.round(parsedCap * 100))) {
+          appAlert(t('common.error'), t('tag_budgets.invalid_cap'));
+          return;
+        }
       }
     }
 
     try {
       const targetTagId = tag?.id ?? Crypto.randomUUID();
       const now = nowIso();
-      const nextBudgets = { ...budgetsByTagId };
-      if (parsedCap != null) {
-        nextBudgets[targetTagId] = parsedCap;
-      } else {
-        delete nextBudgets[targetTagId];
-      }
 
       await db.withTransactionAsync(async () => {
         if (tag) {
@@ -266,12 +265,28 @@ export const TagEditorModal: React.FC<Props> = ({
           );
         }
 
-        if (parsedCap != null || targetTagId in budgetsByTagId) {
-          await setConfigValue(
-            TAG_BUDGETS_CONFIG_KEY,
-            serializeTagBudgetsConfig(nextBudgets),
-            user?.id ?? null
+        if (shouldUpdateCap) {
+          const cfgRows = await db.query<{ value: string }>(
+            'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
+            [TAG_BUDGETS_CONFIG_KEY]
           );
+          const currentBudgets = parseTagBudgetsConfig(cfgRows[0]?.value);
+          const hadCap = Object.prototype.hasOwnProperty.call(currentBudgets, targetTagId);
+          if (parsedCap != null) {
+            currentBudgets[targetTagId] = parsedCap;
+            await setConfigValue(
+              TAG_BUDGETS_CONFIG_KEY,
+              serializeTagBudgetsConfig(currentBudgets),
+              user?.id ?? null
+            );
+          } else if (hadCap) {
+            delete currentBudgets[targetTagId];
+            await setConfigValue(
+              TAG_BUDGETS_CONFIG_KEY,
+              serializeTagBudgetsConfig(currentBudgets),
+              user?.id ?? null
+            );
+          }
         }
       });
 
@@ -306,12 +321,16 @@ export const TagEditorModal: React.FC<Props> = ({
                 'UPDATE tags SET deleted_at = ?, updated_at = ? WHERE id = ?',
                 [now, now, tag.id]
               );
-              if (tag.id in budgetsByTagId) {
-                const nextBudgets = { ...budgetsByTagId };
-                delete nextBudgets[tag.id];
+              const cfgRows = await db.query<{ value: string }>(
+                'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
+                [TAG_BUDGETS_CONFIG_KEY]
+              );
+              const currentBudgets = parseTagBudgetsConfig(cfgRows[0]?.value);
+              if (Object.prototype.hasOwnProperty.call(currentBudgets, tag.id)) {
+                delete currentBudgets[tag.id];
                 await setConfigValue(
                   TAG_BUDGETS_CONFIG_KEY,
-                  serializeTagBudgetsConfig(nextBudgets),
+                  serializeTagBudgetsConfig(currentBudgets),
                   user?.id ?? null
                 );
               }
@@ -361,11 +380,12 @@ export const TagEditorModal: React.FC<Props> = ({
                 </Text>
                 <TextInput
                   value={monthlyCapInput}
-                  onChangeText={setMonthlyCapInput}
+                  onChangeText={setMonthlyCapDraft}
                   keyboardType="decimal-pad"
                   placeholder={t('tag_budgets.cap_placeholder')}
                   placeholderTextColor={colors.textSecondary}
                   accessibilityLabel={t('tag_budgets.cap_label')}
+                  accessibilityHint={t('tag_budgets.cap_hint')}
                   style={[
                     styles.input,
                     { color: colors.textPrimary, borderBottomColor: colors.border },

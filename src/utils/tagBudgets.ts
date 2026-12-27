@@ -25,6 +25,12 @@ export interface ComputeTagBudgetsProgressInput {
   anchorMonth: Date;
 }
 
+const FORBIDDEN_TAG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isValidTagId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && !FORBIDDEN_TAG_KEYS.has(value);
+}
+
 function toPositiveCents(value: unknown): number {
   const num =
     typeof value === 'number'
@@ -33,7 +39,9 @@ function toPositiveCents(value: unknown): number {
         ? Number(value)
         : NaN;
   if (!Number.isFinite(num) || num <= 0) return 0;
-  return Math.round(num * 100);
+  const cents = Math.round(num * 100);
+  if (!Number.isSafeInteger(cents) || cents <= 0) return 0;
+  return cents;
 }
 
 function centsToAmount(cents: number): number {
@@ -46,13 +54,18 @@ function isOutflowType(type: Transaction['type']): boolean {
 
 function classifyTagBudgetStatus(spentCents: number, capCents: number): TagBudgetStatus {
   if (spentCents > capCents) return 'over';
-  if (spentCents * 100 >= capCents * 80) return 'warning';
-  return 'under';
+  if (
+    spentCents <= Number.MAX_SAFE_INTEGER / 5 &&
+    capCents <= Number.MAX_SAFE_INTEGER / 4
+  ) {
+    return spentCents * 5 >= capCents * 4 ? 'warning' : 'under';
+  }
+  return spentCents / capCents >= 0.8 ? 'warning' : 'under';
 }
 
 /**
  * Safely parse a persisted `tag_budgets_v1` JSON string into a `{ [tagId]: monthlyCap }` map.
- * Ignores invalid JSON, non-finite values, non-positive caps, and invalid keys, rounding to cents.
+ * Ignores invalid JSON, non-finite/overflowing values, non-positive caps, and invalid/prototype keys, rounding to cents.
  */
 export function parseTagBudgetsConfig(
   raw: string | null | undefined,
@@ -65,7 +78,7 @@ export function parseTagBudgetsConfig(
     }
     const result: Record<string, number> = {};
     for (const [tagId, value] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof tagId !== 'string' || !tagId.trim()) continue;
+      if (!isValidTagId(tagId)) continue;
       const cents = toPositiveCents(value);
       if (cents > 0) {
         result[tagId] = centsToAmount(cents);
@@ -79,13 +92,16 @@ export function parseTagBudgetsConfig(
 
 /**
  * Serialize a `{ [tagId]: monthlyCap }` map into canonical JSON for the `config` table.
- * Drops non-finite or `<= 0` values, rounds to integer cents, and sorts keys deterministically.
+ * Drops non-finite/overflowing or `<= 0` values and prototype keys, rounds to integer cents, and sorts keys deterministically.
  */
 export function serializeTagBudgetsConfig(budgets: Record<string, number>): string {
+  if (!budgets || typeof budgets !== 'object' || Array.isArray(budgets)) {
+    return '{}';
+  }
   const sanitized: Record<string, number> = {};
   const keys = Object.keys(budgets).sort();
   for (const key of keys) {
-    if (typeof key !== 'string' || !key.trim()) continue;
+    if (!isValidTagId(key)) continue;
     const cents = toPositiveCents(budgets[key]);
     if (cents > 0) {
       sanitized[key] = centsToAmount(cents);
@@ -104,19 +120,17 @@ export function computeTagBudgetsProgress({
   transactions,
   anchorMonth,
 }: ComputeTagBudgetsProgressInput): Record<string, TagBudgetProgress> {
-  const capCentsByTagId: Record<string, number> = {};
-  const tagIds: string[] = [];
+  const capCentsByTagId = new Map<string, number>();
 
   for (const [tagId, rawCap] of Object.entries(budgetsByTagId ?? {})) {
-    if (typeof tagId !== 'string' || !tagId.trim()) continue;
+    if (!isValidTagId(tagId)) continue;
     const capCents = toPositiveCents(rawCap);
     if (capCents > 0) {
-      capCentsByTagId[tagId] = capCents;
-      tagIds.push(tagId);
+      capCentsByTagId.set(tagId, capCents);
     }
   }
 
-  if (tagIds.length === 0) {
+  if (capCentsByTagId.size === 0) {
     return {};
   }
 
@@ -129,25 +143,24 @@ export function computeTagBudgetsProgress({
     if (!tx) return false;
     if (tx.deletedAt) return false;
     if (typeof tx.id === 'string' && tx.id.startsWith('virtual-')) return false;
-    if (!tx.tagId || !(tx.tagId in capCentsByTagId)) return false;
+    if (!isValidTagId(tx.tagId) || !capCentsByTagId.has(tx.tagId)) return false;
     if (!isOutflowType(tx.type)) return false;
     return toPositiveCents(tx.amount) > 0;
   });
 
   const expanded = expandRecurringTransactions(eligible, monthStart, monthEnd);
-  const spentCentsByTagId: Record<string, number> = {};
+  const spentCentsByTagId = new Map<string, number>();
 
   for (const occ of expanded) {
-    if (!occ.tagId || !(occ.tagId in capCentsByTagId)) continue;
+    if (!isValidTagId(occ.tagId) || !capCentsByTagId.has(occ.tagId)) continue;
     const amountCents = toPositiveCents(occ.amount);
     if (amountCents <= 0) continue;
-    spentCentsByTagId[occ.tagId] = (spentCentsByTagId[occ.tagId] ?? 0) + amountCents;
+    spentCentsByTagId.set(occ.tagId, (spentCentsByTagId.get(occ.tagId) ?? 0) + amountCents);
   }
 
   const result: Record<string, TagBudgetProgress> = {};
-  for (const tagId of tagIds) {
-    const capCents = capCentsByTagId[tagId];
-    const spentCents = spentCentsByTagId[tagId] ?? 0;
+  for (const [tagId, capCents] of capCentsByTagId.entries()) {
+    const spentCents = spentCentsByTagId.get(tagId) ?? 0;
     const remainingCents = Math.max(0, capCents - spentCents);
     const overCents = Math.max(0, spentCents - capCents);
     const ratio = spentCents / capCents;

@@ -43,6 +43,7 @@ import { getDirectionOffset, MOTION } from '../../src/utils/motionConfig';
 import {
   computeTagSpendingSparklines,
   formatSparklineA11yLabel,
+  resolveSparklineStrokeColor,
 } from '../../src/utils/spendingCharts';
 import {
   TAG_BUDGETS_CONFIG_KEY,
@@ -55,11 +56,9 @@ import { TagSparkline } from '../../src/components/Charts/TagSparkline';
 const DESKTOP_BREAKPOINT = 900;
 
 function interpolate(template: string, vars: Record<string, string>): string {
-  let out = template;
-  for (const [key, value] of Object.entries(vars)) {
-    out = out.replace(`{${key}}`, value);
-  }
-  return out;
+  return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) =>
+    Object.prototype.hasOwnProperty.call(vars, key) ? vars[key] : match,
+  );
 }
 
 export default function TagsScreen() {
@@ -130,6 +129,8 @@ export default function TagsScreen() {
 
   const sparklineWidth = isDesktop ? 76 : 60;
   const overColor = isDark ? colors.redDark : colors.red;
+  const overTextColor = isDark ? colors.redDark : '#BE123C';
+  const warningColor = isDark ? colors.amber : '#B45309';
 
   const filteredTags = useMemo(
     () => tags.filter((tg) => tg.name.toLowerCase().includes(searchQuery.toLowerCase())),
@@ -165,12 +166,16 @@ export default function TagsScreen() {
               'UPDATE tags SET deleted_at = ?, updated_at = ? WHERE id = ?',
               [now, now, tagId],
             );
-            if (tagId in budgetsByTagId) {
-              const nextBudgets = { ...budgetsByTagId };
-              delete nextBudgets[tagId];
+            const cfgRows = await db.query<{ value: string }>(
+              'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
+              [TAG_BUDGETS_CONFIG_KEY],
+            );
+            const currentBudgets = parseTagBudgetsConfig(cfgRows[0]?.value);
+            if (Object.prototype.hasOwnProperty.call(currentBudgets, tagId)) {
+              delete currentBudgets[tagId];
               await setConfigValue(
                 TAG_BUDGETS_CONFIG_KEY,
-                serializeTagBudgetsConfig(nextBudgets),
+                serializeTagBudgetsConfig(currentBudgets),
                 user?.id ?? null,
               );
             }
@@ -446,8 +451,12 @@ export default function TagsScreen() {
                   ? budgetProgress.status === 'over'
                     ? overColor
                     : budgetProgress.status === 'warning'
-                      ? colors.amber
-                      : tag.color || colors.brand
+                      ? warningColor
+                      : resolveSparklineStrokeColor(
+                          tag.color,
+                          isDark,
+                          isDark ? colors.brand : colors.brandText,
+                        )
                   : colors.brand;
 
                 const rowMainContent = (
@@ -548,9 +557,9 @@ export default function TagsScreen() {
                                   {
                                     color:
                                       budgetProgress.status === 'over'
-                                        ? overColor
+                                        ? overTextColor
                                         : budgetProgress.status === 'warning'
-                                          ? colors.brandText
+                                          ? warningColor
                                           : colors.textMuted,
                                   },
                                 ]}
@@ -802,11 +811,13 @@ const styles = StyleSheet.create({
   },
   budgetCaptionText: {
     flexShrink: 1,
+    minWidth: 0,
     fontSize: 11.5,
     fontVariant: ['tabular-nums'],
   },
   budgetStatusText: {
-    flexShrink: 0,
+    flexShrink: 1,
+    maxWidth: '58%',
     fontSize: 11.5,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
