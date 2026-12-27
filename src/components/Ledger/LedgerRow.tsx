@@ -1,6 +1,6 @@
 import React, { useRef } from 'react';
 import { View, Text, Pressable, StyleSheet } from 'react-native';
-import { Check, Plus } from 'lucide-react-native';
+import { Check } from 'lucide-react-native';
 import type { Transaction } from '../../db/db';
 import { isWeekend, isToday } from 'date-fns';
 import { useAppTheme } from '../../styles/theme';
@@ -23,7 +23,7 @@ interface CellProps {
 }
 
 const LedgerCell = React.memo<CellProps>(({ type, total, isVirtual, date, onClick, onLongPress }) => {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const { language } = useLanguage();
   const { formatMoney } = usePrivacy();
 
@@ -33,23 +33,29 @@ const LedgerCell = React.memo<CellProps>(({ type, total, isVirtual, date, onClic
       onLongPress={() => onLongPress(type, date)}
       style={({ pressed }) => [
         styles.cellContainer,
-        { opacity: pressed ? 0.5 : total === 0 ? 0.44 : isVirtual ? 0.78 : 1 },
+        { opacity: pressed ? 0.55 : total === 0 ? 0.42 : isVirtual ? 0.78 : 1 },
       ]}
     >
       <View style={styles.cellLeft}>
-        <TypeIcon type={type} size={24} />
+        <TypeIcon type={type} size={23} />
       </View>
       <Text
-        style={{
-          color:
-            type === 'income' && total > 0
-              ? colors.green
-              : isVirtual
-                ? colors.pink
-                : colors.textPrimary,
-          fontSize: 16,
-          fontStyle: isVirtual ? 'italic' : 'normal',
-        }}
+        style={[
+          styles.amountText,
+          {
+            color:
+              type === 'income' && total > 0
+                ? isDark
+                  ? colors.greenDark
+                  : colors.green
+                : isVirtual
+                  ? isDark
+                    ? colors.pinkDark
+                    : colors.pink
+                  : colors.textPrimary,
+            fontStyle: isVirtual ? 'italic' : 'normal',
+          },
+        ]}
       >
         {formatMoney(total, language)}
       </Text>
@@ -124,8 +130,6 @@ export const LedgerRow = React.memo<LedgerRowProps>(
     const isTodayRow = isToday(date);
     const isSingleFilter = filter !== 'all';
     const isSingleHeightRow = isSingleFilter || visibleTypes.length <= 1;
-    const showDateQuickAdd =
-      compactMode && filter === 'all' && visibleTypes.length > 0 && Boolean(onQuickAddDay);
 
     return (
       <View
@@ -133,76 +137,56 @@ export const LedgerRow = React.memo<LedgerRowProps>(
           styles.rowContainer,
           isSingleFilter && styles.singleFilterRow,
           {
-            backgroundColor: isWeekendRow ? colors.surface : 'transparent',
-            borderBottomColor: colors.border,
+            backgroundColor: isWeekendRow ? colors.weekendBg : 'transparent',
+            borderBottomColor: colors.cellBorder,
           },
         ]}
       >
-        {/* Date Column (tap day number to toggle check-in; sibling + button for quick add) */}
+        {/* Date Column (tap day number to toggle check-in) */}
         <View
           style={[
             styles.dateCol,
             {
               backgroundColor: isTodayRow ? colors.brand : 'transparent',
-              borderRightColor: colors.border,
             },
           ]}
         >
           <Pressable
             onPress={() => onToggleCheckIn?.(dateKey)}
+            onLongPress={() => onQuickAddDay?.(date)}
             style={[
               styles.dateCheckPressable,
               {
-                justifyContent: isSingleHeightRow && !showDateQuickAdd ? 'center' : 'flex-start',
-                paddingTop: isSingleHeightRow && !showDateQuickAdd ? 0 : showDateQuickAdd ? 5 : 10,
+                justifyContent: isSingleHeightRow ? 'center' : 'flex-start',
+                paddingTop: isSingleHeightRow ? 0 : 12,
               },
             ]}
           >
-            <Text
-              style={[
-                styles.dateText,
-                {
-                  color: isTodayRow ? colors.brandOn : colors.textPrimary,
-                },
-              ]}
-            >
-              {date.getDate()}
-            </Text>
-            {isCheckedIn && (
-              <AnimatedPop
-                style={styles.checkRibbon}
-                triggerKey={isCheckedIn}
-                animateOnMount={shouldPopCheckIn}
+            <View style={styles.dateNumRow}>
+              <Text
+                style={[
+                  styles.dateText,
+                  {
+                    color: isTodayRow ? colors.brandOn : colors.textPrimary,
+                  },
+                ]}
               >
-                <View style={[styles.checkDot, { backgroundColor: colors.green }]}>
-                  <Check size={9} color="#FFFFFF" strokeWidth={3} />
-                </View>
-              </AnimatedPop>
-            )}
+                {date.getDate()}
+              </Text>
+              {isCheckedIn && (
+                <AnimatedPop
+                  triggerKey={isCheckedIn}
+                  animateOnMount={shouldPopCheckIn}
+                >
+                  <Check
+                    size={11}
+                    color={isTodayRow ? colors.brandOn : colors.brandText}
+                    strokeWidth={2.8}
+                  />
+                </AnimatedPop>
+              )}
+            </View>
           </Pressable>
-
-          {showDateQuickAdd && (
-            <Pressable
-              onPress={() => onQuickAddDay?.(date)}
-              hitSlop={6}
-              accessibilityRole="button"
-              accessibilityLabel={t('ledger.quick_add_day')}
-              style={({ pressed }) => [
-                styles.dateQuickAddBtn,
-                {
-                  borderColor: isTodayRow ? 'rgba(255,255,255,0.35)' : colors.border,
-                  backgroundColor: isTodayRow ? 'rgba(255,255,255,0.16)' : colors.surface,
-                  opacity: pressed ? 0.55 : 0.88,
-                },
-              ]}
-            >
-              <Plus
-                size={11}
-                color={isTodayRow ? colors.brandOn : colors.textSecondary}
-                strokeWidth={2.5}
-              />
-            </Pressable>
-          )}
         </View>
 
         {/* Data Column */}
@@ -214,17 +198,10 @@ export const LedgerRow = React.memo<LedgerRowProps>(
               accessibilityLabel={t('ledger.quick_add_day')}
               style={({ pressed }) => [
                 styles.emptyQuickAddCell,
-                { opacity: pressed ? 0.55 : 1 },
+                { opacity: pressed ? 0.5 : 1 },
               ]}
             >
-              <View
-                style={[
-                  styles.emptyQuickAddBadge,
-                  { backgroundColor: colors.surface, borderColor: colors.border },
-                ]}
-              >
-                <Plus size={14} color={colors.textMuted} strokeWidth={2.25} />
-              </View>
+              <Text style={[styles.emptyDash, { color: colors.textGhost }]}>—</Text>
             </Pressable>
           ) : (
             visibleTypes.map((type, idx) => (
@@ -233,8 +210,8 @@ export const LedgerRow = React.memo<LedgerRowProps>(
                 style={[
                   styles.dataCellWrapper,
                   {
-                    borderBottomWidth: idx < visibleTypes.length - 1 ? 1 : 0,
-                    borderBottomColor: colors.border,
+                    borderBottomWidth: idx < visibleTypes.length - 1 ? StyleSheet.hairlineWidth : 0,
+                    borderBottomColor: colors.cellBorder,
                   },
                 ]}
               >
@@ -252,15 +229,14 @@ export const LedgerRow = React.memo<LedgerRowProps>(
         </View>
 
         {/* Balance Column */}
-        <View
+        <Pressable
+          onPress={() => onQuickAddDay?.(date)}
           style={[
             styles.balanceCol,
             {
               backgroundColor: semaphore.bg,
-              borderLeftWidth: 3,
-              borderLeftColor: semaphore.accent,
               justifyContent: isSingleHeightRow ? 'center' : 'flex-start',
-              paddingTop: isSingleHeightRow ? 0 : 10,
+              paddingTop: isSingleHeightRow ? 0 : 12,
             },
           ]}
         >
@@ -271,7 +247,7 @@ export const LedgerRow = React.memo<LedgerRowProps>(
           >
             {formatMoney(balance, language)}
           </Text>
-        </View>
+        </Pressable>
       </View>
     );
   }
@@ -282,7 +258,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 10,
+    paddingVertical: 11,
     paddingHorizontal: 14,
     flex: 1,
   },
@@ -291,52 +267,38 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
+  amountText: {
+    fontSize: 15.5,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
   rowContainer: {
     flexDirection: 'row',
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     minHeight: 48,
   },
   singleFilterRow: {
     height: 49,
   },
   dateCol: {
-    width: '12%',
-    position: 'relative',
-    borderRightWidth: 1,
+    width: '13%',
     alignItems: 'center',
   },
   dateCheckPressable: {
     flex: 1,
     width: '100%',
     alignItems: 'center',
-    position: 'relative',
+  },
+  dateNumRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
   },
   dateText: {
-    fontSize: 19,
-    fontWeight: '600',
-    textAlign: 'center',
-    width: '100%',
-  },
-  dateQuickAddBtn: {
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 5,
-  },
-  checkRibbon: {
-    position: 'absolute',
-    top: 3,
-    right: 3,
-  },
-  checkDot: {
-    width: 14,
-    height: 14,
-    borderRadius: 7,
-    alignItems: 'center',
-    justifyContent: 'center',
+    fontSize: 16,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   dataCol: {
     flex: 1,
@@ -351,15 +313,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'flex-start',
+    justifyContent: 'flex-end',
   },
-  emptyQuickAddBadge: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
+  emptyDash: {
+    fontSize: 15,
+    fontWeight: '500',
   },
   balanceCol: {
     width: '40%',
@@ -367,10 +325,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
   },
   balanceText: {
-    color: '#1A1A1A',
-    fontWeight: '600',
-    fontSize: 16,
+    fontWeight: '700',
+    fontSize: 15.5,
     textAlign: 'right',
     width: '100%',
+    fontVariant: ['tabular-nums'],
   },
 });

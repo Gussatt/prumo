@@ -33,30 +33,30 @@ describe('balanceStatus', () => {
     expect(getBalanceColor(5214.19, palette)).toBe('#DFF0E3');
   });
 
-  it('returns soft non-neon light and dark semaphore bg + text + accent sets', () => {
+  it('returns warm lively light and dark semaphore bg + text + accent sets', () => {
     expect(getBalanceSemaphore(-800, false, 'mango')).toEqual({
       tier: 'critical',
-      bg: '#F8D7DA',
-      text: '#8B2635',
-      accent: '#D6455D',
+      bg: '#FECDD3',
+      text: '#9F1239',
+      accent: '#F43F5E',
     });
     expect(getBalanceSemaphore(-800, true, 'mango')).toEqual({
       tier: 'critical',
-      bg: '#331D20',
-      text: '#F2A9B2',
-      accent: '#E06C7D',
+      bg: '#3B1A22',
+      text: '#FDA4AF',
+      accent: '#F43F5E',
     });
     expect(getBalanceSemaphore(500, true, 'mango')).toEqual({
       tier: 'warning',
-      bg: '#332B19',
-      text: '#F2D994',
-      accent: '#E0B248',
+      bg: '#382916',
+      text: '#FDE68A',
+      accent: '#F59E0B',
     });
     expect(getBalanceSemaphore(3500, true, 'mango')).toEqual({
       tier: 'healthy',
-      bg: '#1D3025',
-      text: '#A3D9B5',
-      accent: '#68A67D',
+      bg: '#3D2E15',
+      text: '#FEF3C7',
+      accent: '#FBBF24',
     });
   });
 

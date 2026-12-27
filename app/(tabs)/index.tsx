@@ -584,13 +584,13 @@ export default function LedgerScreen() {
         style={[
           styles.columnsHeader,
           {
-            backgroundColor: colors.surface,
-            borderBottomColor: colors.border,
-            borderTopColor: colors.border,
+            backgroundColor: colors.bg,
+            borderBottomColor: colors.cellBorder,
+            borderTopWidth: 0,
           },
         ]}
       >
-        <Text style={[styles.colText, { width: '12%', textAlign: 'center' }]}>
+        <Text style={[styles.colText, { width: '13%', textAlign: 'center', color: colors.textMuted }]}>
           {t('ledger.day')}
         </Text>
 
@@ -599,12 +599,12 @@ export default function LedgerScreen() {
             onPress={() => setIsFilterOpen(true)}
             style={[
               styles.filterBtn,
-              { backgroundColor: colors.bg, borderColor: colors.border },
+              { backgroundColor: colors.surface, borderWidth: 0 },
             ]}
           >
             <View style={styles.filterIconWrapper}>
               {filter === 'all' ? (
-                <View style={{ flexDirection: 'row', gap: 2 }}>
+                <View style={{ flexDirection: 'row', gap: 3 }}>
                   <View style={[styles.dot, { backgroundColor: colors.green }]} />
                   <View style={[styles.dot, { backgroundColor: colors.red }]} />
                   <View style={[styles.dot, { backgroundColor: colors.pink }]} />
@@ -616,7 +616,7 @@ export default function LedgerScreen() {
             <Text style={[styles.filterText, { color: colors.textPrimary }]} numberOfLines={1}>
               {filterLabel}
             </Text>
-            <ChevronDown size={14} color={colors.textSecondary} />
+            <ChevronDown size={14} color={colors.textMuted} />
           </Pressable>
 
           <Pressable
@@ -628,8 +628,8 @@ export default function LedgerScreen() {
             style={({ pressed }) => [
               styles.compactToggleBtn,
               {
-                backgroundColor: compactDays ? colors.brandSoft : colors.bg,
-                borderColor: compactDays ? colors.brand : colors.border,
+                backgroundColor: compactDays ? colors.brandSoft : colors.surface,
+                borderWidth: 0,
                 opacity: pressed ? 0.65 : 1,
               },
             ]}
@@ -637,12 +637,12 @@ export default function LedgerScreen() {
             {compactDays ? (
               <Rows2 size={15} color={colors.brandText} />
             ) : (
-              <Rows3 size={15} color={colors.textSecondary} />
+              <Rows3 size={15} color={colors.textMuted} />
             )}
           </Pressable>
         </View>
 
-        <Text style={[styles.colText, { width: '40%', textAlign: 'right', paddingRight: 14 }]}>
+        <Text style={[styles.colText, { width: '40%', textAlign: 'right', paddingRight: 14, color: colors.textMuted }]}>
           {t('ledger.balances')}
         </Text>
       </View>

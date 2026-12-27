@@ -40,31 +40,30 @@ export const HorizonteCell = React.memo<HorizonteCellProps>(
           style={[
             styles.dayCol,
             {
-              width: 40,
+              width: 38,
               backgroundColor: isTodayCell ? colors.brand : colors.bg,
-              borderRightColor: colors.cellBorder,
             },
           ]}
         >
-          <Text
-            style={[
-              styles.dayText,
-              { color: isTodayCell ? colors.brandOn : colors.textPrimary },
-            ]}
-          >
-            {day}
-          </Text>
-          {isChecked && (
-            <AnimatedPop
-              style={styles.badgeContainer}
-              triggerKey={isChecked}
-              animateOnMount={shouldPop}
+          <View style={styles.dayRow}>
+            <Text
+              style={[
+                styles.dayText,
+                { color: isTodayCell ? colors.brandOn : colors.textPrimary },
+              ]}
             >
-              <View style={[styles.checkDot, { backgroundColor: colors.green }]}>
-                <Check size={8} color="#FFFFFF" strokeWidth={3} />
-              </View>
-            </AnimatedPop>
-          )}
+              {day}
+            </Text>
+            {isChecked && (
+              <AnimatedPop triggerKey={isChecked} animateOnMount={shouldPop}>
+                <Check
+                  size={9}
+                  color={isTodayCell ? colors.brandOn : colors.brandText}
+                  strokeWidth={2.8}
+                />
+              </AnimatedPop>
+            )}
+          </View>
         </Pressable>
 
         <Pressable
@@ -74,8 +73,6 @@ export const HorizonteCell = React.memo<HorizonteCellProps>(
             styles.balanceCol,
             {
               backgroundColor: semaphore.bg,
-              borderLeftWidth: 3,
-              borderLeftColor: semaphore.accent,
             },
           ]}
         >
@@ -95,30 +92,23 @@ export const HorizonteCell = React.memo<HorizonteCellProps>(
 const styles = StyleSheet.create({
   container: {
     flexDirection: 'row',
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     width: '100%',
   },
   dayCol: {
     alignItems: 'center',
     justifyContent: 'center',
-    borderRightWidth: 1,
-    position: 'relative',
+  },
+  dayRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 1.5,
   },
   dayText: {
     fontSize: 12,
     fontWeight: '700',
-  },
-  badgeContainer: {
-    position: 'absolute',
-    top: 2,
-    right: 2,
-  },
-  checkDot: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-    alignItems: 'center',
-    justifyContent: 'center',
+    fontVariant: ['tabular-nums'],
   },
   balanceCol: {
     flex: 1,
@@ -129,5 +119,6 @@ const styles = StyleSheet.create({
   balanceText: {
     fontSize: 12,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
 });

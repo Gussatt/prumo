@@ -750,11 +750,11 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   body: {
-    borderTopWidth: 1,
-    paddingHorizontal: 12,
-    paddingTop: 10,
-    paddingBottom: 12,
-    gap: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    paddingTop: 12,
+    paddingBottom: 14,
+    gap: 12,
   },
   subtitleRow: {
     flexDirection: 'row',
@@ -764,7 +764,7 @@ const styles = StyleSheet.create({
   },
   subtitle: {
     fontSize: 12,
-    lineHeight: 16,
+    lineHeight: 17,
     flex: 1,
     minWidth: 0,
   },
@@ -772,10 +772,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 9,
+    paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 999,
-    borderWidth: 1,
     flexShrink: 0,
   },
   resetText: {
@@ -788,10 +787,9 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   presetChip: {
-    paddingHorizontal: 10,
+    paddingHorizontal: 11,
     paddingVertical: 6,
     borderRadius: 999,
-    borderWidth: 1,
   },
   presetText: {
     fontSize: 12,
@@ -805,10 +803,9 @@ const styles = StyleSheet.create({
     alignItems: 'stretch',
   },
   inputBlock: {
-    borderRadius: 10,
-    borderWidth: 1,
-    padding: 9,
-    gap: 6,
+    borderRadius: 12,
+    padding: 10,
+    gap: 7,
   },
   purchaseBlock: {
     flex: 1.25,
@@ -836,10 +833,9 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   installmentPill: {
-    paddingHorizontal: 8,
+    paddingHorizontal: 9,
     paddingVertical: 5,
     borderRadius: 8,
-    borderWidth: 1,
   },
   installmentPillText: {
     fontSize: 12,
@@ -856,7 +852,8 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   inputLabel: {
-    fontSize: 11,
+    fontSize: 11.5,
+    lineHeight: 15,
     fontWeight: '600',
   },
   signedInputRow: {
@@ -891,34 +888,33 @@ const styles = StyleSheet.create({
   },
   metricsRow: {
     flexDirection: 'row',
-    gap: 6,
+    gap: 8,
   },
   metricCell: {
     flex: 1,
     minWidth: 0,
-    borderRadius: 10,
-    borderWidth: 1,
-    paddingHorizontal: 8,
-    paddingVertical: 8,
-    gap: 2,
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    gap: 3,
   },
   metricLabel: {
-    fontSize: 10,
+    fontSize: 10.5,
+    lineHeight: 14,
     fontWeight: '600',
   },
   metricValue: {
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 13.5,
+    fontWeight: '800',
     fontVariant: ['tabular-nums'],
   },
   statusBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 10,
-    borderWidth: 1,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 12,
   },
   statusText: {
     fontSize: 12,

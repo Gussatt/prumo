@@ -1018,8 +1018,7 @@ const styles = StyleSheet.create({
     flexDirection: 'column',
   },
   heroCard: {
-    borderWidth: 1,
-    borderRadius: 16,
+    borderRadius: 18,
     padding: 18,
     gap: 10,
   },
@@ -1043,15 +1042,16 @@ const styles = StyleSheet.create({
   iconChip: {
     width: 30,
     height: 30,
-    borderRadius: 9,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
   },
   heroValue: {
-    fontSize: 28,
+    fontSize: 30,
     fontWeight: '800',
-    letterSpacing: -0.5,
+    letterSpacing: -0.6,
+    fontVariant: ['tabular-nums'],
   },
   progressTrack: {
     height: 6,
@@ -1061,7 +1061,7 @@ const styles = StyleSheet.create({
   },
   trioRow: {
     flexDirection: 'row',
-    gap: 12,
+    gap: 10,
   },
   trioRowCompact: {
     flexWrap: 'wrap',
@@ -1069,10 +1069,9 @@ const styles = StyleSheet.create({
   trioCard: {
     flex: 1,
     minWidth: 140,
-    borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: 16,
     padding: 14,
-    gap: 8,
+    gap: 6,
   },
   trioCardFullSpan: {
     flexBasis: '100%',
@@ -1096,10 +1095,10 @@ const styles = StyleSheet.create({
   trioValue: {
     fontSize: 17,
     fontWeight: '800',
+    fontVariant: ['tabular-nums'],
   },
   sectionCard: {
-    borderWidth: 1,
-    borderRadius: 16,
+    borderRadius: 18,
     padding: 18,
     gap: 14,
   },
@@ -1185,8 +1184,7 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   inspectorStrip: {
-    borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: 14,
     padding: 12,
     gap: 10,
   },
@@ -1201,7 +1199,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   inspectorNetPill: {
-    borderWidth: 1,
     borderRadius: 999,
     paddingHorizontal: 10,
     paddingVertical: 3,
@@ -1209,6 +1206,7 @@ const styles = StyleSheet.create({
   inspectorNetText: {
     fontSize: 12,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   inspectorMetricsRow: {
     flexDirection: 'row',

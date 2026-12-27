@@ -560,9 +560,8 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   chartCard: {
-    borderWidth: 1,
-    borderRadius: 14,
-    padding: 18,
+    borderRadius: 18,
+    padding: 16,
     gap: 14,
   },
   cardHeaderRow: {
@@ -662,8 +661,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   inspectorBox: {
-    borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: 14,
     padding: 12,
     gap: 10,
   },
@@ -685,14 +683,14 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   netPill: {
-    borderWidth: 1,
     borderRadius: 999,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
   },
   netPillText: {
     fontSize: 12,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   jumpMonthBtn: {
     flexDirection: 'row',

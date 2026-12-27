@@ -14,7 +14,6 @@ import { format } from 'date-fns';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
   ArrowLeft,
-  CalendarClock,
   ChevronRight,
   CreditCard as CardIcon,
   Edit2,
@@ -467,15 +466,10 @@ export default function CreditCardsScreen() {
           </View>
         ) : (
           <View style={styles.cardsStack}>
-            {/* Portfolio Summary Card */}
-            <View
-              style={[
-                styles.summaryCard,
-                { backgroundColor: colors.cardBg, borderColor: colors.border },
-              ]}
-            >
+            {/* Unboxed Portfolio Summary */}
+            <View style={[styles.summaryCard, { backgroundColor: 'transparent', borderWidth: 0, paddingHorizontal: 4, paddingVertical: 6 }]}>
               <View style={styles.summaryHeaderRow}>
-                <Text style={[styles.summaryTitle, { color: colors.textPrimary }]}>
+                <Text style={[styles.summaryTitle, { color: colors.textMuted, fontSize: 13 }]}>
                   {t('cards.summary_title')}
                 </Text>
                 {overview.totalClosedUnpaid > 0 && (
@@ -483,8 +477,8 @@ export default function CreditCardsScreen() {
                     style={[
                       styles.closedSummaryPill,
                       {
-                        backgroundColor: hexToRgba(colors.amber, pillAlpha),
-                        borderColor: hexToRgba(colors.amber, isDark ? 0.42 : 0.32),
+                        backgroundColor: colors.brandSoft,
+                        borderWidth: 0,
                       },
                     ]}
                   >
@@ -506,34 +500,24 @@ export default function CreditCardsScreen() {
                   isUltraNarrow && styles.summaryKpiRowWrap,
                 ]}
               >
-                <View
-                  style={[
-                    styles.summaryKpiBox,
-                    { backgroundColor: colors.surface, borderColor: colors.border },
-                  ]}
-                >
-                  <Text style={[styles.summaryKpiLabel, { color: colors.textSecondary }]}>
+                <View style={[styles.summaryKpiBox, { backgroundColor: 'transparent', borderWidth: 0, paddingHorizontal: 0 }]}>
+                  <Text style={[styles.summaryKpiLabel, { color: colors.textMuted }]}>
                     {t('cards.summary_open')}
                   </Text>
                   <Text
-                    style={[styles.summaryKpiAmount, { color: colors.textPrimary }]}
+                    style={[styles.summaryKpiAmount, { color: colors.textPrimary, fontSize: 24 }]}
                     numberOfLines={1}
                   >
                     {formatCurrency(overview.totalOpen, language)}
                   </Text>
                 </View>
 
-                <View
-                  style={[
-                    styles.summaryKpiBox,
-                    { backgroundColor: colors.surface, borderColor: colors.border },
-                  ]}
-                >
-                  <Text style={[styles.summaryKpiLabel, { color: colors.textSecondary }]}>
+                <View style={[styles.summaryKpiBox, { backgroundColor: 'transparent', borderWidth: 0, paddingHorizontal: 0 }]}>
+                  <Text style={[styles.summaryKpiLabel, { color: colors.textMuted }]}>
                     {t('cards.summary_next')}
                   </Text>
                   <Text
-                    style={[styles.summaryKpiAmount, { color: colors.textPrimary }]}
+                    style={[styles.summaryKpiAmount, { color: colors.textPrimary, fontSize: 24 }]}
                     numberOfLines={1}
                   >
                     {formatCurrency(overview.totalNext, language)}
@@ -563,7 +547,7 @@ export default function CreditCardsScreen() {
                     >
                       <AnimatedProgressBar
                         percent={overview.overallUtilizationPercent}
-                        color={overallPalette.bar}
+                        color={overview.overallUtilizationPercent >= 70 ? overallPalette.bar : colors.brand}
                       />
                     </View>
                   </View>
@@ -615,8 +599,8 @@ export default function CreditCardsScreen() {
                     styles.cardBlock,
                     {
                       backgroundColor: colors.cardBg,
-                      borderColor: isFocused ? colors.brand : colors.border,
-                      borderWidth: isFocused ? 1.5 : 1,
+                      borderColor: isFocused ? colors.brand : 'transparent',
+                      borderWidth: isFocused ? 1.5 : 0,
                     },
                   ]}
                 >
@@ -715,69 +699,49 @@ export default function CreditCardsScreen() {
                     </View>
                   </View>
 
-                  {/* Countdown Pills */}
+                  {/* Quiet Cycle Dates (only highlight urgent due countdowns) */}
                   {(closingCountdown || dueCountdown) && (
                     <View style={styles.countdownRow}>
                       {closingCountdown && (
-                        <View
-                          style={[
-                            styles.countdownPill,
-                            {
-                              backgroundColor: getUrgencyPalette(closingCountdown.urgency).bg,
-                              borderColor: getUrgencyPalette(closingCountdown.urgency).border,
-                            },
-                          ]}
+                        <Text
+                          style={[styles.countdownPillText, { color: colors.textMuted, fontWeight: '500' }]}
+                          numberOfLines={1}
                         >
-                          <CalendarClock
-                            size={12}
-                            color={getUrgencyPalette(closingCountdown.urgency).text}
-                          />
-                          <Text
-                            style={[
-                              styles.countdownPillText,
-                              {
-                                color: getUrgencyPalette(closingCountdown.urgency).text,
-                              },
-                            ]}
-                            numberOfLines={1}
-                          >
-                            {formatClosingCountdown(
-                              closingCountdown.daysUntil,
-                              closingCountdown.dateKey,
-                              language,
-                              t,
-                            )}
-                          </Text>
-                        </View>
+                          {formatClosingCountdown(
+                            closingCountdown.daysUntil,
+                            closingCountdown.dateKey,
+                            language,
+                            t,
+                          )}
+                          {dueCountdown ? '  ·  ' : ''}
+                        </Text>
                       )}
-
                       {dueCountdown && (
-                        <View
+                        <Text
                           style={[
-                            styles.countdownPill,
+                            styles.countdownPillText,
                             {
-                              backgroundColor: getUrgencyPalette(dueCountdown.urgency).bg,
-                              borderColor: getUrgencyPalette(dueCountdown.urgency).border,
+                              color:
+                                dueCountdown.urgency === 'today' ||
+                                dueCountdown.urgency === 'soon'
+                                  ? getUrgencyPalette(dueCountdown.urgency).text
+                                  : colors.textMuted,
+                              fontWeight:
+                                dueCountdown.urgency === 'today' ||
+                                dueCountdown.urgency === 'soon'
+                                  ? '700'
+                                  : '500',
                             },
                           ]}
+                          numberOfLines={1}
                         >
-                          <Text
-                            style={[
-                              styles.countdownPillText,
-                              {
-                                color: getUrgencyPalette(dueCountdown.urgency).text,
-                              },
-                            ]}
-                            numberOfLines={1}
-                          >
-                            {formatDueCountdown(
-                              dueCountdown.daysUntil,
-                              dueCountdown.dateKey,
-                              language,
-                              t,
-                            )}
-                          </Text>
-                        </View>
+                          {formatDueCountdown(
+                            dueCountdown.daysUntil,
+                            dueCountdown.dateKey,
+                            language,
+                            t,
+                          )}
+                        </Text>
                       )}
                     </View>
                   )}
@@ -794,7 +758,7 @@ export default function CreditCardsScreen() {
                               percent: String(utilization.utilizationPercent),
                             })}
                           </Text>
-                          {utilPalette.label && (
+                          {utilPalette.label && utilization.status !== 'healthy' && (
                             <View
                               style={[
                                 styles.statusBadge,
@@ -827,7 +791,7 @@ export default function CreditCardsScreen() {
                       >
                         <AnimatedProgressBar
                           percent={utilization.utilizationPercent}
-                          color={utilPalette.bar}
+                          color={utilization.status === 'healthy' ? cardSwatchColor : utilPalette.bar}
                         />
                       </View>
 
@@ -1040,12 +1004,8 @@ export default function CreditCardsScreen() {
                           styles.statementTile,
                           {
                             backgroundColor:
-                              hovered || pressed ? colors.bg : colors.surface,
-                            borderColor:
-                              kind === 'open' && summary.total > 0
-                                ? hexToRgba(cardSwatchColor, isDark ? 0.42 : 0.32)
-                                : colors.border,
-                            opacity: pressed ? 0.85 : 1,
+                              hovered || pressed ? colors.surface : 'transparent',
+                            opacity: pressed ? 0.78 : 1,
                           },
                         ]}
                       >
@@ -1495,7 +1455,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   closedBanner: {
-    borderWidth: 1,
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -1530,7 +1489,10 @@ const styles = StyleSheet.create({
   },
   statementTilesRow: {
     flexDirection: 'row',
-    gap: 10,
+    gap: 14,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(128,128,128,0.16)',
   },
   statementTilesRowWrap: {
     flexWrap: 'wrap',
@@ -1538,10 +1500,9 @@ const styles = StyleSheet.create({
   statementTile: {
     flex: 1,
     minWidth: 132,
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 11,
+    borderRadius: 10,
+    paddingHorizontal: 4,
+    paddingVertical: 6,
     gap: 4,
   },
   tileTopRow: {

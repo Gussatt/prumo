@@ -653,8 +653,7 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   emptyCard: {
-    borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: 16,
     padding: 16,
     gap: 12,
   },
@@ -699,18 +698,17 @@ const styles = StyleSheet.create({
   bentoGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 16,
+    gap: 12,
   },
   bentoCard: {
     flexBasis: '47%',
     flexGrow: 1,
     minWidth: 260,
-    minHeight: 156,
-    borderWidth: 1,
-    borderRadius: 14,
-    padding: 18,
+    minHeight: 148,
+    borderRadius: 16,
+    padding: 16,
     justifyContent: 'space-between',
-    gap: 14,
+    gap: 12,
   },
   cardHeaderRow: {
     flexDirection: 'row',
@@ -744,7 +742,8 @@ const styles = StyleSheet.create({
   },
   heroValue: {
     fontSize: 22,
-    fontWeight: '700',
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
   },
   burnProgressTrack: {
     width: '100%',

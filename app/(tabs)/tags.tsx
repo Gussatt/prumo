@@ -586,8 +586,7 @@ const styles = StyleSheet.create({
   searchContainer: {
     flex: 1,
     height: 42,
-    borderRadius: 10,
-    borderWidth: 1,
+    borderRadius: 12,
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 12,
@@ -597,22 +596,20 @@ const styles = StyleSheet.create({
   addIconBtn: {
     width: 42,
     height: 42,
-    borderRadius: 10,
-    borderWidth: 1,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
   listCard: {
-    borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: 18,
     overflow: 'hidden',
   },
   listHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingLeft: 16,
-    paddingVertical: 8,
-    borderBottomWidth: 1,
+    paddingVertical: 9,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     gap: 10,
   },
   listHeaderTag: {
@@ -670,8 +667,9 @@ const styles = StyleSheet.create({
     minWidth: 78,
     textAlign: 'right',
     flexShrink: 0,
-    fontSize: 14,
+    fontSize: 14.5,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   dotsBtn: {
     width: 38,

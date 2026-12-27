@@ -62,30 +62,49 @@ const BentoMetricCard = ({
   isNegative,
   onPress,
 }: BentoMetricCardProps) => {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const { language } = useLanguage();
   const { formatMoney } = usePrivacy();
 
   const inner = (
     <>
-      <View style={styles.metricCardTop}>
+      <View style={styles.metricRowLeft}>
         <Text style={[styles.metricCardLabel, { color: colors.textPrimary }]}>{label}</Text>
         <View style={styles.metricMath}>{math}</View>
       </View>
 
-      <View style={styles.metricCardBottom}>
+      <View style={styles.metricRowRight}>
         <Text
           style={[
             styles.metricCardValue,
-            { color: isNegative ? colors.red : colors.textPrimary },
+            {
+              color: isNegative
+                ? isDark
+                  ? colors.redDark
+                  : colors.red
+                : colors.textPrimary,
+            },
           ]}
         >
           {typeof value === 'number' ? formatMoney(value, language) : value}
         </Text>
         {typeof subvalue === 'string' ? (
-          <Text style={[styles.metricCardSub, { color: colors.textSecondary }]}>{subvalue}</Text>
+          <Text
+            style={[
+              styles.metricCardSub,
+              {
+                color: isNegative
+                  ? isDark
+                    ? colors.redDark
+                    : colors.red
+                  : colors.brandText,
+              },
+            ]}
+          >
+            {subvalue}
+          </Text>
         ) : (
-          <View style={{ marginTop: 4 }}>{subvalue}</View>
+          <View style={{ marginTop: 3, alignItems: 'flex-end' }}>{subvalue}</View>
         )}
       </View>
     </>
@@ -98,8 +117,8 @@ const BentoMetricCard = ({
         style={({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
           styles.metricCard,
           {
-            backgroundColor: hovered || pressed ? colors.surface : colors.cardBg,
-            borderColor: colors.border,
+            backgroundColor: hovered || pressed ? colors.surface : 'transparent',
+            borderBottomColor: colors.cellBorder,
           },
         ]}
       >
@@ -113,8 +132,8 @@ const BentoMetricCard = ({
       style={[
         styles.metricCard,
         {
-          backgroundColor: colors.cardBg,
-          borderColor: colors.border,
+          backgroundColor: 'transparent',
+          borderBottomColor: colors.cellBorder,
         },
       ]}
     >
@@ -753,25 +772,27 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   calcGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 16,
+    flexDirection: 'column',
   },
   metricCard: {
-    flexBasis: '47%',
-    flexGrow: 1,
-    minWidth: 260,
-    minHeight: 164,
-    borderWidth: 1,
-    borderRadius: 14,
-    padding: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'space-between',
+    paddingVertical: 15,
+    paddingHorizontal: 4,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: 12,
   },
-  metricCardTop: {
-    gap: 10,
+  metricRowLeft: {
+    flex: 1,
+    gap: 7,
+  },
+  metricRowRight: {
+    alignItems: 'flex-end',
+    flexShrink: 0,
   },
   metricCardLabel: {
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: '700',
   },
   metricMath: {
@@ -785,13 +806,13 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   mathSymbol: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '700',
   },
   elapsedPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 5,
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 999,
@@ -801,37 +822,35 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   progressTrack: {
-    width: 84,
-    height: 10,
-    borderRadius: 5,
-    borderWidth: 1,
+    width: 96,
+    height: 9,
+    borderRadius: 999,
+    borderWidth: 0,
     overflow: 'hidden',
   },
   progressFill: {
     height: '100%',
-  },
-  metricCardBottom: {
-    marginTop: 18,
+    borderRadius: 999,
   },
   metricCardValue: {
-    fontSize: 22,
-    fontWeight: '700',
+    fontSize: 18,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
   },
   metricCardSub: {
-    fontSize: 13,
-    fontWeight: '500',
+    fontSize: 12.5,
+    fontWeight: '600',
     marginTop: 2,
   },
   movementsCard: {
-    borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: 16,
     overflow: 'hidden',
   },
   movementContainer: {
     minHeight: 50,
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     paddingVertical: 12,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -848,10 +867,11 @@ const styles = StyleSheet.create({
   movementValue: {
     fontSize: 15,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   viewAllButton: {
     minHeight: 46,
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
@@ -862,9 +882,8 @@ const styles = StyleSheet.create({
   },
   forecastRowCard: {
     minHeight: 52,
-    paddingHorizontal: 16,
-    borderWidth: 1,
-    borderRadius: 14,
+    paddingHorizontal: 14,
+    borderRadius: 16,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',

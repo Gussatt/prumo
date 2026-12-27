@@ -20,11 +20,11 @@ type SemaphoreTable = Record<BalanceTier, { bg: string; text: string; accent: st
 
 const LIGHT_SEMAPHORES: Record<ColorSchemeId, SemaphoreTable> = {
   mango: {
-    critical: { bg: '#F8D7DA', text: '#8B2635', accent: '#D6455D' },
-    negative: { bg: '#FBE4D2', text: '#9A431B', accent: '#D96B27' },
-    warning:  { bg: '#FAF0CA', text: '#825F14', accent: '#D99B26' },
-    good:     { bg: '#EAF2DF', text: '#425E28', accent: '#7D9E58' },
-    healthy:  { bg: '#DFF0E3', text: '#2B5B3E', accent: '#4E8C65' },
+    critical: { bg: '#FECDD3', text: '#9F1239', accent: '#F43F5E' },
+    negative: { bg: '#FED7AA', text: '#9A3412', accent: '#F97316' },
+    warning:  { bg: '#FEF08A', text: '#713F12', accent: '#EAB308' },
+    good:     { bg: '#FEF3C7', text: '#78350F', accent: '#F59E0B' },
+    healthy:  { bg: '#FDE68A', text: '#1F1A17', accent: '#F59E0B' },
   },
   berry: {
     critical: { bg: '#F8D6DC', text: '#8E243B', accent: '#D94862' },
@@ -58,11 +58,11 @@ const LIGHT_SEMAPHORES: Record<ColorSchemeId, SemaphoreTable> = {
 
 const DARK_SEMAPHORES: Record<ColorSchemeId, SemaphoreTable> = {
   mango: {
-    critical: { bg: '#331D20', text: '#F2A9B2', accent: '#E06C7D' },
-    negative: { bg: '#332419', text: '#F2BE94', accent: '#E38D4D' },
-    warning:  { bg: '#332B19', text: '#F2D994', accent: '#E0B248' },
-    good:     { bg: '#273020', text: '#C1D9A3', accent: '#8EAD6B' },
-    healthy:  { bg: '#1D3025', text: '#A3D9B5', accent: '#68A67D' },
+    critical: { bg: '#3B1A22', text: '#FDA4AF', accent: '#F43F5E' },
+    negative: { bg: '#3B2218', text: '#FDBA74', accent: '#FB923C' },
+    warning:  { bg: '#382916', text: '#FDE68A', accent: '#F59E0B' },
+    good:     { bg: '#2F2617', text: '#FDE68A', accent: '#FBBF24' },
+    healthy:  { bg: '#3D2E15', text: '#FEF3C7', accent: '#FBBF24' },
   },
   berry: {
     critical: { bg: '#341C23', text: '#F4AAB8', accent: '#E36F85' },

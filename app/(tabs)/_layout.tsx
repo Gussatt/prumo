@@ -113,7 +113,7 @@ function PrumoLogo({ accent = '#F59E0B', bubble = '#FBBF24' }: { accent?: string
 }
 
 export default function TabLayout() {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -604,8 +604,8 @@ export default function TabLayout() {
                   paddingTop: 6,
                 },
             tabBarActiveTintColor: colors.brandText,
-            tabBarInactiveTintColor: colors.textPrimary,
-            tabBarLabelStyle: { fontSize: 12, fontWeight: '700' },
+            tabBarInactiveTintColor: colors.textMuted,
+            tabBarLabelStyle: { fontSize: 11.5, fontWeight: '700' },
           }}
         >
           <Tabs.Screen
@@ -615,7 +615,7 @@ export default function TabLayout() {
               tabBarIcon: ({ color, focused }) => (
                 <View style={styles.tabIconWrap}>
                   {focused && <View style={[styles.topActiveBar, { backgroundColor: colors.brand }]} />}
-                  <AppIcon name="ledger" size={24} color={color as string} />
+                  <AppIcon name="ledger" size={23} color={color as string} />
                 </View>
               ),
             }}
@@ -627,7 +627,7 @@ export default function TabLayout() {
               tabBarIcon: ({ color, focused }) => (
                 <View style={styles.tabIconWrap}>
                   {focused && <View style={[styles.topActiveBar, { backgroundColor: colors.brand }]} />}
-                  <AppIcon name="totais" size={24} color={color as string} />
+                  <AppIcon name="totais" size={23} color={color as string} />
                 </View>
               ),
             }}
@@ -646,12 +646,12 @@ export default function TabLayout() {
                     style={({ pressed }) => [
                       styles.fab,
                       {
-                        backgroundColor: colors.brand,
+                        backgroundColor: isDark ? colors.brand : colors.primary,
                         transform: [{ scale: pressed ? 0.92 : 1 }],
                       },
                     ]}
                   >
-                    <Plus size={28} color={colors.brandOn} />
+                    <Plus size={26} color={isDark ? colors.brandOn : '#FFFFFF'} strokeWidth={2.5} />
                   </Pressable>
                 </View>
               ),

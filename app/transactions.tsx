@@ -239,7 +239,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 20,
     paddingVertical: 14,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     maxWidth: 760,
     width: '100%',
     alignSelf: 'center',
@@ -251,8 +251,8 @@ const styles = StyleSheet.create({
     gap: 16,
   },
   dayText: {
-    fontSize: 21,
-    fontWeight: 'bold',
+    fontSize: 20,
+    fontWeight: '700',
   },
   addBtn: { padding: 4 },
   filterRow: {
@@ -266,10 +266,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    borderWidth: 1,
     paddingVertical: 12,
-    paddingHorizontal: 20,
-    borderRadius: 30,
+    paddingHorizontal: 18,
+    borderRadius: 999,
     width: '100%',
   },
   filterChipLeft: {
@@ -285,7 +284,7 @@ const styles = StyleSheet.create({
     width: 24,
   },
   filterText: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '600',
   },
   dot: {
@@ -309,8 +308,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 16,
-    borderBottomWidth: 1,
+    paddingVertical: 15,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   txLeft: {
     flexDirection: 'row',

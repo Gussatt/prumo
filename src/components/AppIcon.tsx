@@ -63,15 +63,6 @@ interface MovementBadgeSpec {
   pickColor: (c: ThemeColors, useDark: boolean) => string;
 }
 
-function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.replace('#', '');
-  if (clean.length !== 6) return `rgba(128, 128, 128, ${alpha})`;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
 const MOVEMENT_BADGES: Partial<Record<AppIconName, MovementBadgeSpec>> = {
   entradas: {
     Icon: ArrowDownLeft,
@@ -133,16 +124,20 @@ export const AppIcon: React.FC<AppIconProps> = ({
   if (badge) {
     const { Icon, pickColor } = badge;
     const baseHex = pickColor(colors, useDark);
-    const fg = color ?? baseHex;
-    const bg = hexToRgba(baseHex, useDark ? 0.16 : 0.13);
-    const glyphSize = Math.max(10, Math.round(resolvedSize * 0.62));
+    const isLightFill =
+      baseHex.toUpperCase() === '#FBBF24' ||
+      baseHex.toUpperCase() === '#F59E0B' ||
+      baseHex.toUpperCase() === '#FDE68A';
+    const fg = color ?? (isLightFill ? '#1C1612' : '#FFFFFF');
+    const bg = baseHex;
+    const glyphSize = Math.max(10, Math.round(resolvedSize * 0.56));
     return (
       <View
         style={[
           {
             width: resolvedSize,
             height: resolvedSize,
-            borderRadius: Math.max(4, Math.round(resolvedSize * 0.28)),
+            borderRadius: Math.round(resolvedSize / 2),
             backgroundColor: bg,
             alignItems: 'center',
             justifyContent: 'center',
@@ -150,7 +145,7 @@ export const AppIcon: React.FC<AppIconProps> = ({
           style,
         ]}
       >
-        <Icon size={glyphSize} color={fg} strokeWidth={2.2} />
+        <Icon size={glyphSize} color={fg} strokeWidth={2.4} />
       </View>
     );
   }

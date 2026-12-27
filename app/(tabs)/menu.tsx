@@ -1018,8 +1018,7 @@ const styles = StyleSheet.create({
     marginLeft: 4,
   },
   sectionCard: {
-    borderRadius: 16,
-    borderWidth: 1,
+    borderRadius: 18,
     overflow: 'hidden',
   },
   settingRow: {
@@ -1039,8 +1038,7 @@ const styles = StyleSheet.create({
   privacyFooter: {
     marginTop: 20,
     padding: 14,
-    borderRadius: 12,
-    borderWidth: 1,
+    borderRadius: 14,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',

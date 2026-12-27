@@ -240,20 +240,10 @@ export function UpcomingBillsStrip({
           >
             {t('upcoming.title')}
           </Text>
-          <View
-            style={[
-              styles.countPill,
-              {
-                backgroundColor: colors.cardBg,
-                borderColor: colors.border,
-              },
-            ]}
-          >
-            <Text style={[styles.countPillText, { color: colors.textSecondary }]}>
-              {summary.itemCount} · {t('upcoming.window_badge')}
-            </Text>
-          </View>
-          {urgencyBadge && (
+          <Text style={[styles.countPillText, { color: colors.textMuted }]} numberOfLines={1}>
+            · {summary.itemCount}
+          </Text>
+          {urgencyBadge && summary.dueTodayCount > 0 && (
             <View
               style={[
                 styles.urgencyPill,
@@ -272,15 +262,17 @@ export function UpcomingBillsStrip({
 
         <View style={styles.headerRight}>
           {summary.totalAmount > 0 && (
-            <Text
-              style={[styles.totalText, { color: colors.textPrimary }]}
-              numberOfLines={1}
-            >
-              {formatCurrency(summary.totalAmount, language)}
-            </Text>
+            <View style={[styles.urgencyPill, { backgroundColor: colors.brandSoft }]}>
+              <Text
+                style={[styles.totalText, { color: colors.brandText }]}
+                numberOfLines={1}
+              >
+                {formatCurrency(summary.totalAmount, language)}
+              </Text>
+            </View>
           )}
           <AnimatedChevron expanded={expanded} style={styles.chevronWrap}>
-            <ChevronDown size={16} color={colors.textSecondary} />
+            <ChevronDown size={16} color={colors.textMuted} />
           </AnimatedChevron>
         </View>
       </Pressable>

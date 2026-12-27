@@ -878,8 +878,7 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
   },
   card: {
-    borderRadius: 16,
-    borderWidth: 1,
+    borderRadius: 18,
     padding: 16,
   },
   centerCard: {
@@ -914,7 +913,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 999,
-    borderWidth: 1,
   },
   featureChipText: { fontSize: 12, fontWeight: '600' },
   connectedRow: {
@@ -922,7 +920,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
-  divider: { height: 1, marginVertical: 14 },
+  divider: { height: StyleSheet.hairlineWidth, marginVertical: 14 },
   sectionLabel: { fontSize: 12, fontWeight: '700', marginBottom: 8 },
   typeBar: {
     flexDirection: 'row',
@@ -934,10 +932,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 10,
+    paddingHorizontal: 11,
     paddingVertical: 7,
     borderRadius: 999,
-    borderWidth: 1,
   },
   typePillText: { fontSize: 12, fontWeight: '700' },
   actionRow: {

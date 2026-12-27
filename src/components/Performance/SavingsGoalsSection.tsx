@@ -165,10 +165,12 @@ export const SavingsGoalsSection: React.FC = () => {
         </View>
       ) : (
         <View style={styles.goalsList}>
-          {progressList.map((item) => {
+          {progressList.map((item, idx) => {
             const linkedTag = item.goal.tagId
               ? tags.find((tg) => tg.id === item.goal.tagId)
               : undefined;
+            const barColor =
+              item.goal.color || (idx % 2 === 0 ? colors.brand : isDark ? colors.pinkDark : colors.pink);
             return (
               <Pressable
                 key={item.goal.id}
@@ -177,9 +179,10 @@ export const SavingsGoalsSection: React.FC = () => {
                 style={({ pressed }) => [
                   styles.goalCard,
                   {
-                    backgroundColor: colors.cardBg,
-                    borderColor: colors.border,
-                    opacity: pressed ? 0.85 : 1,
+                    backgroundColor: 'transparent',
+                    borderBottomColor: colors.cellBorder,
+                    borderBottomWidth: idx < progressList.length - 1 ? StyleSheet.hairlineWidth : 0,
+                    opacity: pressed ? 0.78 : 1,
                   },
                 ]}
               >
@@ -194,29 +197,20 @@ export const SavingsGoalsSection: React.FC = () => {
                       {linkedTag ? ` • ${linkedTag.name}` : ''}
                     </Text>
                   </View>
-                  <View
+                  <Text
                     style={[
-                      styles.percentPill,
-                      {
-                        backgroundColor: item.completed ? accentColor : colors.brandSoft,
-                      },
+                      styles.percentPillText,
+                      { color: item.completed ? accentColor : barColor, fontSize: 15 },
                     ]}
                   >
-                    <Text
-                      style={[
-                        styles.percentPillText,
-                        { color: item.completed ? '#111111' : colors.brandText },
-                      ]}
-                    >
-                      {item.progressPercent}%
-                    </Text>
-                  </View>
+                    {item.progressPercent}%
+                  </Text>
                 </View>
 
                 <View style={[styles.track, { backgroundColor: colors.surface }]}>
                   <AnimatedProgressBar
                     percent={item.progressPercent}
-                    color={accentColor}
+                    color={barColor}
                     style={styles.fill}
                   />
                 </View>
@@ -411,12 +405,11 @@ const styles = StyleSheet.create({
   },
   emptyTitle: { fontSize: 14, fontWeight: '700' },
   emptyBody: { fontSize: 12.5, lineHeight: 18, marginTop: 2 },
-  goalsList: { gap: 10 },
+  goalsList: { gap: 0 },
   goalCard: {
-    borderRadius: 16,
-    borderWidth: 1,
-    padding: 14,
-    gap: 10,
+    paddingVertical: 14,
+    paddingHorizontal: 4,
+    gap: 8,
   },
   goalTopRow: {
     flexDirection: 'row',

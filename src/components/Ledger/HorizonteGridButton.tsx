@@ -6,102 +6,79 @@ import { getBalanceSemaphore } from '../../utils/balanceStatus';
 interface Props {
   balances: number[];
   /**
-   * 'bands' / 'pills': Prumo ascending 3-bar forecast icon for the desktop sidebar 24x24 slot.
-   * 'grid': Prumo 4-bar ascending forecast badge for the mobile top bar.
+   * 'bands' / 'pills': Compact 3x3 mosaic forecast icon for desktop sidebar 24x24 slot.
+   * 'grid': Lively 3x3 colorful pastel mosaic badge for mobile top bar.
    */
   variant?: 'grid' | 'bands' | 'pills';
 }
 
-const BAR_HEIGHTS_SM = [9, 13, 17];
-const BAR_HEIGHTS_MD = [8, 12, 15, 18];
+const MOSAIC_FALLBACK_LIGHT = [
+  '#FBBF24', '#FB923C', '#F472B6',
+  '#FDE68A', '#F43F5E', '#A78BFA',
+  '#FDBA74', '#EC4899', '#F59E0B',
+];
+
+const MOSAIC_FALLBACK_DARK = [
+  '#FBBF24', '#FB923C', '#F472B6',
+  '#FDE68A', '#FB7185', '#A78BFA',
+  '#FDBA74', '#EC4899', '#F59E0B',
+];
 
 export const HorizonteGridButton = React.memo(({ balances, variant = 'grid' }: Props) => {
-  const { colors, isDark, colorScheme } = useAppTheme();
+  const { isDark, colorScheme } = useAppTheme();
+  const isSm = variant === 'bands' || variant === 'pills';
+  const fallbacks = isDark ? MOSAIC_FALLBACK_DARK : MOSAIC_FALLBACK_LIGHT;
 
-  if (variant === 'bands' || variant === 'pills') {
-    return (
-      <View
-        style={[
-          styles.sidebarBox,
-          { backgroundColor: colors.surface, borderColor: colors.border },
-        ]}
-      >
-        {BAR_HEIGHTS_SM.map((h, i) => {
-          const val = balances[i];
-          const tone =
-            val !== undefined && Number.isFinite(val)
-              ? getBalanceSemaphore(val, isDark, colorScheme).accent
-              : colors.textMuted;
-          return (
-            <View
-              key={i}
-              style={[
-                styles.barSm,
-                { height: h, backgroundColor: tone },
-              ]}
-            />
-          );
-        })}
-      </View>
-    );
-  }
+  const tiles = Array.from({ length: 9 }, (_, idx) => {
+    const val = balances[idx];
+    if (val !== undefined && Number.isFinite(val)) {
+      return getBalanceSemaphore(val, isDark, colorScheme).accent;
+    }
+    return fallbacks[idx];
+  });
 
   return (
-    <View
-      style={[
-        styles.mobileBox,
-        { backgroundColor: colors.surface, borderColor: colors.border },
-      ]}
-    >
-      {BAR_HEIGHTS_MD.map((h, i) => {
-        const val = balances[i];
-        const tone =
-          val !== undefined && Number.isFinite(val)
-            ? getBalanceSemaphore(val, isDark, colorScheme).accent
-            : colors.textMuted;
-        return (
-          <View
-            key={i}
-            style={[
-              styles.barMd,
-              { height: h, backgroundColor: tone },
-            ]}
-          />
-        );
-      })}
+    <View style={isSm ? styles.gridSm : styles.gridMd}>
+      {tiles.map((bg, i) => (
+        <View
+          key={i}
+          style={[
+            isSm ? styles.tileSm : styles.tileMd,
+            { backgroundColor: bg },
+          ]}
+        />
+      ))}
     </View>
   );
 });
 
 const styles = StyleSheet.create({
-  sidebarBox: {
-    width: 24,
-    height: 24,
-    borderRadius: 6,
-    borderWidth: 1,
-    paddingHorizontal: 3.5,
-    paddingBottom: 3,
+  gridSm: {
+    width: 22,
+    height: 22,
     flexDirection: 'row',
-    alignItems: 'flex-end',
-    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 2,
+    alignContent: 'center',
+    justifyContent: 'center',
   },
-  barSm: {
-    width: 4,
-    borderRadius: 2,
+  tileSm: {
+    width: 6,
+    height: 6,
+    borderRadius: 1.8,
   },
-  mobileBox: {
-    width: 28,
-    height: 28,
-    borderRadius: 8,
-    borderWidth: 1,
-    paddingHorizontal: 4,
-    paddingBottom: 4,
+  gridMd: {
+    width: 26,
+    height: 26,
     flexDirection: 'row',
-    alignItems: 'flex-end',
-    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 2.5,
+    alignContent: 'center',
+    justifyContent: 'center',
   },
-  barMd: {
-    width: 3.5,
+  tileMd: {
+    width: 7,
+    height: 7,
     borderRadius: 2,
   },
 });

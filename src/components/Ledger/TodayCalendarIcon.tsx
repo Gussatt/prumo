@@ -8,10 +8,11 @@ interface TodayCalendarIconProps {
 }
 
 /**
- * Prumo teal-accented Today badge displaying the current day of the month.
+ * Playful App-do-Breno-inspired Today calendar badge with a vibrant brand top bar
+ * and crisp tabular day numeral.
  */
 export const TodayCalendarIcon = React.memo<TodayCalendarIconProps>(({ day, size = 'md' }) => {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const displayDay = day ?? new Date().getDate();
   const isSm = size === 'sm';
 
@@ -20,25 +21,22 @@ export const TodayCalendarIcon = React.memo<TodayCalendarIconProps>(({ day, size
       style={[
         isSm ? styles.badgeSm : styles.badgeMd,
         {
-          borderColor: colors.brandText,
-          backgroundColor: colors.brandSoft,
+          backgroundColor: isDark ? '#FAF6F0' : '#FFFFFF',
+          borderColor: isDark ? 'rgba(250, 246, 240, 0.14)' : 'rgba(31, 26, 23, 0.10)',
         },
       ]}
     >
       <View
         style={[
-          isSm ? styles.dotPillSm : styles.dotPillMd,
-          { backgroundColor: colors.brandText },
+          isSm ? styles.topBarSm : styles.topBarMd,
+          { backgroundColor: colors.brand },
         ]}
       />
-      <Text
-        style={[
-          isSm ? styles.dayTextSm : styles.dayTextMd,
-          { color: colors.brandText },
-        ]}
-      >
-        {displayDay}
-      </Text>
+      <View style={styles.body}>
+        <Text style={isSm ? styles.dayTextSm : styles.dayTextMd}>
+          {displayDay}
+        </Text>
+      </View>
     </View>
   );
 });
@@ -47,41 +45,42 @@ const styles = StyleSheet.create({
   badgeSm: {
     width: 24,
     height: 24,
-    borderRadius: 7,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 1.5,
+    borderRadius: 6,
+    borderWidth: 1,
+    overflow: 'hidden',
   },
   badgeMd: {
     width: 28,
     height: 28,
-    borderRadius: 8,
-    borderWidth: 1.5,
+    borderRadius: 7,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  topBarSm: {
+    height: 6,
+    width: '100%',
+  },
+  topBarMd: {
+    height: 7.5,
+    width: '100%',
+  },
+  body: {
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 2,
-  },
-  dotPillSm: {
-    width: 8,
-    height: 2.5,
-    borderRadius: 1.25,
-  },
-  dotPillMd: {
-    width: 10,
-    height: 3,
-    borderRadius: 1.5,
   },
   dayTextSm: {
     fontSize: 10.5,
     lineHeight: 11.5,
     fontWeight: '800',
+    color: '#1F1A17',
     fontVariant: ['tabular-nums'],
   },
   dayTextMd: {
     fontSize: 12.5,
     lineHeight: 13.5,
     fontWeight: '800',
+    color: '#1F1A17',
     fontVariant: ['tabular-nums'],
   },
 });
