@@ -81,6 +81,17 @@ function addSafeCents(acc: number, delta: number): number {
   return delta >= 0 ? Number.MAX_SAFE_INTEGER : Number.MIN_SAFE_INTEGER;
 }
 
+function average3Cents(a: number, b: number, c: number): number {
+  const sum = a + b + c;
+  if (Number.isSafeInteger(sum)) {
+    return Math.round(sum / 3);
+  }
+  const q = Math.floor(a / 3) + Math.floor(b / 3) + Math.floor(c / 3);
+  const rem = (a % 3) + (b % 3) + (c % 3);
+  const avg = q + Math.round(rem / 3);
+  return Number.isSafeInteger(avg) ? Math.max(0, avg) : Number.MAX_SAFE_INTEGER;
+}
+
 function centsToAmount(cents: number): number {
   if (!Number.isFinite(cents) || cents === 0) return 0;
   return cents / 100;
@@ -212,7 +223,7 @@ export function computeSpendingPace(input: SpendingPaceInput): SpendingPaceResul
     const m1Cents = m1.cumulativeCents[Math.min(d, m1.daysInMonth) - 1];
     const m2Cents = m2.cumulativeCents[Math.min(d, m2.daysInMonth) - 1];
     const m3Cents = m3.cumulativeCents[Math.min(d, m3.daysInMonth) - 1];
-    const avg3mCents = Math.round((m1Cents + m2Cents + m3Cents) / 3);
+    const avg3mCents = average3Cents(m1Cents, m2Cents, m3Cents);
 
     if (currentCents !== null && currentCents > maxChartCents) {
       maxChartCents = currentCents;
@@ -237,13 +248,14 @@ export function computeSpendingPace(input: SpendingPaceInput): SpendingPaceResul
   const m3MtdCents =
     elapsedDay > 0 ? m3.cumulativeCents[Math.min(elapsedDay, m3.daysInMonth) - 1] : 0;
   const avg3mMtdCents =
-    elapsedDay > 0 ? Math.round((priorMtdCents + m2MtdCents + m3MtdCents) / 3) : 0;
+    elapsedDay > 0 ? average3Cents(priorMtdCents, m2MtdCents, m3MtdCents) : 0;
 
   const deltaCents = currentMtdCents - priorMtdCents;
-  const deltaPercent =
+  const rawDeltaPercent =
     priorMtdCents > 0
       ? Math.round(((currentMtdCents - priorMtdCents) / priorMtdCents) * 100)
       : null;
+  const deltaPercent = rawDeltaPercent === 0 ? 0 : rawDeltaPercent;
 
   let status: SpendingPaceStatus = 'near';
   if (priorMtdCents > 0) {

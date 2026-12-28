@@ -45,7 +45,9 @@ export const SpendingPaceSection: React.FC<SpendingPaceSectionProps> = ({
   const { width: windowWidth } = useWindowDimensions();
 
   const [plotWidth, setPlotWidth] = useState(280);
-  const effectivePlotWidth = Math.min(plotWidth, Math.max(180, Math.round(windowWidth - 110)));
+  // 16*2 scrollContent padding + 16*2 card padding + 42 yAxisColumn + 8 plotRow gap = 114
+  const effectivePlotWidth = Math.min(plotWidth, Math.max(120, Math.round(windowWidth - 114)));
+  const isNarrowHeader = windowWidth < 360;
 
   const nativeA11yHide =
     Platform.OS !== 'web'
@@ -53,11 +55,14 @@ export const SpendingPaceSection: React.FC<SpendingPaceSectionProps> = ({
           accessibilityElementsHidden: true,
           importantForAccessibility: 'no-hide-descendants' as const,
         }
-      : {};
+      : {
+          'aria-hidden': true as const,
+        };
 
   const handlePlotLayout = useCallback((event: LayoutChangeEvent) => {
-    const nextWidth = Math.max(180, Math.round(event.nativeEvent.layout.width));
-    setPlotWidth((prev) => (prev === nextWidth ? prev : nextWidth));
+    const rawWidth = Math.round(event.nativeEvent.layout.width);
+    if (rawWidth <= 0) return;
+    setPlotWidth((prev) => (prev === rawWidth ? prev : rawWidth));
   }, []);
 
   const anchorToday = useMemo(() => parseDateKey(todayKey), [todayKey]);
@@ -109,7 +114,7 @@ export const SpendingPaceSection: React.FC<SpendingPaceSectionProps> = ({
       if (pace.axisMax <= 0) {
         return roundCoord(baselineY);
       }
-      const ratio = Math.max(0, value / pace.axisMax);
+      const ratio = Math.min(1, Math.max(0, value / pace.axisMax));
       return roundCoord(baselineY - ratio * usableHeight);
     };
 
@@ -221,26 +226,29 @@ export const SpendingPaceSection: React.FC<SpendingPaceSectionProps> = ({
         {t('pace.section_title')}
       </Text>
 
-      <View
-        style={[styles.card, { backgroundColor: colors.cardBg }]}
-        accessibilityLabel={chartA11yLabel}
-      >
+      <View style={[styles.card, { backgroundColor: colors.cardBg }]}>
         {/* Summary Header */}
-        <View style={styles.headerRow}>
+        <View style={[styles.headerRow, isNarrowHeader && styles.headerRowStacked]}>
           <View style={styles.headerLeft}>
             <Text style={[styles.heroAmount, { color: colors.textPrimary }]} numberOfLines={1}>
               {formatMoney(pace.currentMtd, language)}
             </Text>
-            <Text style={[styles.subtitleText, { color: colors.textSecondary }]} numberOfLines={1}>
+            <Text style={[styles.subtitleText, { color: colors.textSecondary }]}>
               {subtitleText}
             </Text>
           </View>
 
-          <View style={styles.headerRight}>
-            <Text style={[styles.statusText, { color: statusColor }]} numberOfLines={1}>
+          <View style={[styles.headerRight, isNarrowHeader && styles.headerRightStacked]}>
+            <Text style={[styles.statusText, { color: statusColor }]}>
               {statusLabel}
             </Text>
-            <Text style={[styles.deltaText, { color: colors.textSecondary }]} numberOfLines={1}>
+            <Text
+              style={[
+                styles.deltaText,
+                { color: colors.textSecondary },
+                isNarrowHeader && styles.deltaTextLeft,
+              ]}
+            >
               {comparisonLine}
             </Text>
           </View>
@@ -266,8 +274,13 @@ export const SpendingPaceSection: React.FC<SpendingPaceSectionProps> = ({
         </View>
 
         {/* Cumulative Line SVG Chart */}
-        <View style={styles.plotRow} {...nativeA11yHide}>
-          <View style={styles.yAxisColumn}>
+        <View
+          style={styles.plotRow}
+          accessible
+          accessibilityRole="image"
+          accessibilityLabel={chartA11yLabel}
+        >
+          <View style={styles.yAxisColumn} {...nativeA11yHide}>
             {pace.yAxisTicks.map((tick) => {
               const ratio = pace.axisMax > 0 ? tick / pace.axisMax : 0;
               const yPos = chartGeometry.baselineY - ratio * chartGeometry.usableHeight;
@@ -284,7 +297,7 @@ export const SpendingPaceSection: React.FC<SpendingPaceSectionProps> = ({
             })}
           </View>
 
-          <View style={styles.canvasColumn}>
+          <View style={styles.canvasColumn} {...nativeA11yHide}>
             <View style={styles.svgContainer} onLayout={handlePlotLayout}>
               <Svg
                 width={effectivePlotWidth}
@@ -401,9 +414,15 @@ const styles = StyleSheet.create({
   },
   headerRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'flex-start',
     justifyContent: 'space-between',
-    gap: 12,
+    columnGap: 12,
+    rowGap: 6,
+  },
+  headerRowStacked: {
+    flexDirection: 'column',
+    gap: 6,
   },
   headerLeft: {
     flexShrink: 1,
@@ -424,6 +443,9 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     gap: 2,
   },
+  headerRightStacked: {
+    alignItems: 'flex-start',
+  },
   statusText: {
     fontSize: 13,
     fontWeight: '600',
@@ -433,6 +455,9 @@ const styles = StyleSheet.create({
     fontWeight: '500',
     fontVariant: ['tabular-nums'],
     textAlign: 'right',
+  },
+  deltaTextLeft: {
+    textAlign: 'left',
   },
   legendRow: {
     flexDirection: 'row',
@@ -506,9 +531,11 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingTop: 10,
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 12,
+    columnGap: 12,
+    rowGap: 4,
   },
   footerLabel: {
     fontSize: 12.5,

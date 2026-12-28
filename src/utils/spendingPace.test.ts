@@ -365,6 +365,202 @@ describe('computeSpendingPace', () => {
     expect(result.series[9].priorCumulative).toBe(0);
     expect(result.series[29].priorCumulative).toBe(80);
   });
+
+  it('guards cumulative cent overflow (5e13 + 5e13), 1e16/1e308, and 3-month average near MAX_SAFE_INTEGER', () => {
+    const result = computeSpendingPace({
+      transactions: [
+        // Two 5e13 entries -> 5e15 + 5e15 = 1e16 cents > Number.MAX_SAFE_INTEGER
+        makeTx({ id: 'big1', type: 'expense', amount: 5e13, date: '2026-05-01' }),
+        makeTx({ id: 'big2', type: 'expense', amount: 5e13, date: '2026-05-02' }),
+        // Prior 3 months all saturated at MAX_SAFE_INTEGER cents
+        makeTx({ id: 'p1a', type: 'expense', amount: 5e13, date: '2026-04-01' }),
+        makeTx({ id: 'p1b', type: 'expense', amount: 5e13, date: '2026-04-02' }),
+        makeTx({ id: 'p2a', type: 'expense', amount: 5e13, date: '2026-03-01' }),
+        makeTx({ id: 'p2b', type: 'expense', amount: 5e13, date: '2026-03-02' }),
+        makeTx({ id: 'p3a', type: 'expense', amount: 5e13, date: '2026-02-01' }),
+        makeTx({ id: 'p3b', type: 'expense', amount: 5e13, date: '2026-02-02' }),
+        // Unsafe single amounts ignored completely
+        makeTx({ id: 'u1', type: 'expense', amount: 1e16, date: '2026-05-01' }),
+        makeTx({ id: 'u2', type: 'expense', amount: 1e308, date: '2026-05-01' }),
+        makeTx({ id: 'u3', type: 'expense', amount: '' as unknown as number, date: '2026-05-01' }),
+        makeTx({ id: 'u4', type: 'expense', amount: true as unknown as number, date: '2026-05-01' }),
+        makeTx({ id: 'u5', type: 'expense', amount: 0.004, date: '2026-05-01' }),
+      ],
+      monthDate: '2026-05-15',
+      today: '2026-05-10',
+    });
+
+    const maxSafeAmount = Number.MAX_SAFE_INTEGER / 100;
+    expect(Number.isSafeInteger(Math.round(result.currentMtd * 100))).toBe(true);
+    expect(result.currentMtd).toBe(maxSafeAmount);
+    expect(result.priorMtd).toBe(maxSafeAmount);
+    expect(result.avg3mMtd).toBe(maxSafeAmount);
+    expect(result.deltaAmount).toBe(0);
+    expect(result.deltaPercent).toBe(0);
+    expect(Number.isFinite(result.axisMax)).toBe(true);
+    expect(result.axisMax).toBeGreaterThanOrEqual(result.maxValue);
+  });
+
+  it('rolls January cleanly back into Oct/Nov/Dec of the prior year (including Jan 31 anchor)', () => {
+    const result = computeSpendingPace({
+      transactions: [
+        makeTx({ id: 'oct', type: 'expense', amount: 300, date: '2025-10-05' }),
+        makeTx({ id: 'nov', type: 'daily', amount: 0, date: '2025-11-05' }),
+        makeTx({ id: 'dec', type: 'credit', amount: 600, date: '2025-12-05' }),
+        makeTx({ id: 'jan', type: 'daily', amount: 450, date: '2026-01-05' }),
+        // Day 31 in Dec & Oct vs Nov (30d)
+        makeTx({ id: 'dec31', type: 'expense', amount: 150, date: '2025-12-31' }),
+        makeTx({ id: 'nov30', type: 'expense', amount: 90, date: '2025-11-30' }),
+        makeTx({ id: 'oct31', type: 'expense', amount: 60, date: '2025-10-31' }),
+      ],
+      monthDate: '2026-01-31',
+      today: '2026-01-31',
+    });
+
+    expect(result.monthKey).toBe('2026-01');
+    expect(result.priorMonthKey).toBe('2025-12');
+    expect(result.daysInMonth).toBe(31);
+    expect(result.elapsedDay).toBe(31);
+    expect(result.currentMtd).toBe(450);
+    expect(result.priorMtd).toBe(750);
+    // Day 10: (Dec 600 + Nov 0 + Oct 300) / 3 = 300 (averages over all 3 months including zero month)
+    expect(result.series[9].avg3mCumulative).toBe(300);
+    // Day 31: Nov clamps to day 30 (90); (Dec 750 + Nov 90 + Oct 360) / 3 = 400
+    expect(result.avg3mMtd).toBe(400);
+  });
+
+  it('pre-filters non-positive, invalid, non-outflow, deleted, and calcSaldos=false items before recurrence expansion', () => {
+    const expandSpy = vi.spyOn(recurrence, 'expandRecurringTransactions');
+    const tags: Tag[] = [makeTag({ id: 'excl', name: 'Excluded', calcSaldos: false })];
+
+    computeSpendingPace({
+      transactions: [
+        makeTx({ id: 'keep', type: 'daily', amount: 25, date: '2026-05-02', isRecurring: true, recurringFrequency: 'monthly' }),
+        makeTx({ id: 'zero', type: 'expense', amount: 0, date: '2026-05-02', isRecurring: true, recurringFrequency: 'monthly' }),
+        makeTx({ id: 'neg', type: 'expense', amount: -50, date: '2026-05-02', isRecurring: true, recurringFrequency: 'monthly' }),
+        makeTx({ id: 'nan', type: 'expense', amount: Number.NaN, date: '2026-05-02' }),
+        makeTx({ id: 'inf', type: 'expense', amount: Number.POSITIVE_INFINITY, date: '2026-05-02' }),
+        makeTx({ id: 'big', type: 'expense', amount: 1e16, date: '2026-05-02' }),
+        makeTx({ id: 'inc', type: 'income', amount: 1000, date: '2026-05-02' }),
+        makeTx({ id: 'sav', type: 'savings', amount: 500, date: '2026-05-02' }),
+        makeTx({ id: 'del', type: 'expense', amount: 100, date: '2026-05-02', deletedAt: '2026-05-03' }),
+        makeTx({ id: 'tag-off', type: 'expense', amount: 100, date: '2026-05-02', tagId: 'excl' }),
+      ],
+      tags,
+      monthDate: '2026-05-01',
+      today: '2026-05-10',
+    });
+
+    expect(expandSpy).toHaveBeenCalledTimes(1);
+    const passed = expandSpy.mock.calls[0][0];
+    expect(passed.map((tx) => tx.id)).toEqual(['keep']);
+    expandSpy.mockRestore();
+
+    // When everything is filtered out, expandRecurringTransactions is skipped completely
+    const skipSpy = vi.spyOn(recurrence, 'expandRecurringTransactions');
+    const emptyRes = computeSpendingPace({
+      transactions: [makeTx({ id: 'zero', type: 'expense', amount: 0, date: '2026-05-02' })],
+      monthDate: '2026-05-01',
+      today: '2026-05-10',
+    });
+    expect(skipSpy).not.toHaveBeenCalled();
+    expect(emptyRes.hasActivity).toBe(false);
+    skipSpy.mockRestore();
+  });
+
+  it('normalizes -0 deltaPercent to +0 and handles elapsedDay=1, m2-only activity, deleted cards, and invalid dates', () => {
+    // Slightly under prior month: -0.1% rounds to -0 in raw JS Math.round
+    const negZero = computeSpendingPace({
+      transactions: [
+        makeTx({ id: 'c', type: 'daily', amount: 99.9, date: '2026-05-01' }),
+        makeTx({ id: 'p', type: 'daily', amount: 100, date: '2026-04-01' }),
+      ],
+      monthDate: '2026-05-01',
+      today: '2026-05-01',
+    });
+    expect(negZero.elapsedDay).toBe(1);
+    expect(Object.is(negZero.deltaPercent, 0)).toBe(true);
+    expect(negZero.status).toBe('near');
+    expect(negZero.series[0].currentCumulative).toBe(99.9);
+    expect(negZero.series[1].currentCumulative).toBeNull();
+
+    // m2-only activity: hasActivity is true, maxValue/axisMax are 0, yAxisTicks is [0]
+    const m2Only = computeSpendingPace({
+      transactions: [makeTx({ id: 'm2', type: 'expense', amount: 120, date: '2026-03-05' })],
+      monthDate: '2026-05-01',
+      today: '2026-05-10',
+    });
+    expect(m2Only.hasActivity).toBe(true);
+    expect(m2Only.currentMtd).toBe(0);
+    expect(m2Only.priorMtd).toBe(0);
+    expect(m2Only.avg3mMtd).toBe(40);
+    expect(m2Only.deltaPercent).toBeNull();
+    expect(m2Only.maxValue).toBe(0);
+    expect(m2Only.axisMax).toBe(0);
+    expect(m2Only.yAxisTicks).toEqual([0]);
+
+    // Soft-deleted card does NOT shift purchase date
+    const deletedCard = computeSpendingPace({
+      transactions: [
+        makeTx({ id: 'dc', type: 'credit', cardId: 'old', amount: 80, date: '2026-04-15' }),
+      ],
+      creditCards: [makeCard({ id: 'old', name: 'Old', closingDay: 10, dueDay: 17, deletedAt: '2026-04-20' })],
+      monthDate: '2026-05-01',
+      today: '2026-05-20',
+    });
+    expect(deletedCard.currentMtd).toBe(0);
+    expect(deletedCard.priorMtd).toBe(80);
+
+    // Invalid monthDate / today fall back safely without NaN
+    const invalidDates = computeSpendingPace({
+      transactions: [],
+      monthDate: 'not-a-date',
+      today: new Date(Number.NaN),
+    });
+    expect(invalidDates.monthKey).toMatch(/^\d{4}-\d{2}$/);
+    expect(invalidDates.daysInMonth).toBeGreaterThanOrEqual(28);
+  });
+
+  it('keeps end-of-day UTC (T23:59:59.999Z) and start-of-day UTC (T00:00:00.000Z) pinned to their calendar day', () => {
+    const result = computeSpendingPace({
+      transactions: [
+        makeTx({ id: 'apr-eod', type: 'expense', amount: 70, date: '2026-04-30T23:59:59.999Z' }),
+        makeTx({ id: 'may-sod', type: 'daily', amount: 30, date: '2026-05-01T00:00:00.000Z' }),
+        makeTx({ id: 'may-eod-brt', type: 'daily', amount: 50, date: '2026-05-10T23:59:59.999-03:00' }),
+        makeTx({ id: 'may-eod-utc', type: 'daily', amount: 20, date: '2026-05-10T23:59:59.999Z' }),
+      ],
+      monthDate: '2026-05-01T23:59:59.999Z',
+      today: '2026-05-10T00:00:00.000Z',
+    });
+
+    expect(result.series[0].currentCumulative).toBe(30);
+    expect(result.series[9].currentCumulative).toBe(100);
+    expect(result.series[9].priorCumulative).toBe(0);
+    expect(result.series[29].priorCumulative).toBe(70);
+  });
+
+  it('distinguishes strict threshold boundaries just above 0.95 and 1.05', () => {
+    const at9501 = computeSpendingPace({
+      transactions: [
+        makeTx({ id: 'c', type: 'daily', amount: 95.01, date: '2026-05-05' }),
+        makeTx({ id: 'p', type: 'daily', amount: 100, date: '2026-04-05' }),
+      ],
+      monthDate: '2026-05-01',
+      today: '2026-05-10',
+    });
+    expect(at9501.status).toBe('near');
+
+    const at10501 = computeSpendingPace({
+      transactions: [
+        makeTx({ id: 'c', type: 'daily', amount: 105.01, date: '2026-05-05' }),
+        makeTx({ id: 'p', type: 'daily', amount: 100, date: '2026-04-05' }),
+      ],
+      monthDate: '2026-05-01',
+      today: '2026-05-10',
+    });
+    expect(at10501.status).toBe('over');
+    expect(at10501.deltaPercent).toBe(5);
+  });
 });
 
 describe('pace.* translations parity', () => {
