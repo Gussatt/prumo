@@ -38,8 +38,8 @@ import {
   parseCommandPaletteQuickAdd,
   type QuickAddPreview,
 } from '../../utils/commandPaletteQuickAdd';
+import { hexToRgba } from '../../utils/color';
 import { toDateKey, toLocalNoonDate } from '../../utils/dateKey';
-import { formatCurrency } from '../../utils/format';
 import { interpolate } from '../../utils/interpolate';
 import { emitJumpToToday } from '../../utils/jumpTodayBus';
 import {
@@ -60,15 +60,6 @@ import { appAlert } from './AppAlertHost';
 import { ResponsiveModal, isAnyWebModalOpen } from './ResponsiveModal';
 import { showToast } from './ToastHost';
 
-
-function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.trim().replace(/^#/, '');
-  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return hex;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
 
 type OpenListener = () => void;
 const openListeners = new Set<OpenListener>();
@@ -463,7 +454,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             templateSingle: t('toast.quick_added'),
             templateInstallments: t('toast.quick_added_installments'),
             description: preview.description,
-            formattedAmount: formatCurrency(preview.amount, language),
+            formattedAmount: formatMoney(preview.amount, language),
             installments: preview.installments,
             tagName: preview.tagName,
           }),
@@ -480,7 +471,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         savingRef.current = false;
       }
     },
-    [handleClose, language, t],
+    [formatMoney, handleClose, language, t],
   );
 
   const executeEntry = useCallback(
@@ -763,7 +754,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
               </Text>
               {(() => {
                 const isSelected = activeIndex === 0;
-                const formattedTotal = formatCurrency(quickAddPreview.amount, language);
+                const formattedTotal = formatMoney(quickAddPreview.amount, language);
                 const typeLabel = getTypeFallbackLabel(quickAddPreview.type);
                 const a11yLabel = interpolate(t('search.quick_add_a11y'), {
                   description: quickAddPreview.description,
@@ -871,7 +862,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                                 style={[styles.tagText, { color: colors.textSecondary }]}
                               >
                                 {quickAddPreview.installments}x ·{' '}
-                                {formatCurrency(quickAddPreview.perInstallmentAmount, language)}
+                                {formatMoney(quickAddPreview.perInstallmentAmount, language)}
                               </Text>
                             </View>
                           ) : null}
