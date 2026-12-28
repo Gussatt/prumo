@@ -388,12 +388,7 @@ export default function TabLayout() {
                 >
                   {t('search.trigger')}
                 </Text>
-                <View
-                  style={[
-                    styles.shortcutBadge,
-                    { backgroundColor: colors.surface, borderColor: colors.border },
-                  ]}
-                >
+                <View style={[styles.shortcutBadge, { backgroundColor: colors.surface }]}>
                   <Text style={[styles.shortcutBadgeText, { color: colors.textMuted }]}>
                     {isMacWeb ? '⌘K' : 'Ctrl K'}
                   </Text>
@@ -551,7 +546,7 @@ export default function TabLayout() {
               ]}
               hitSlop={8}
             >
-              <Palette size={16} color={colors.brandText} />
+              <Palette size={16} color={colors.textSecondary} />
             </Pressable>
 
             <Pressable
@@ -718,7 +713,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
   },
   sidebar: {
-    borderRightWidth: 1,
+    borderRightWidth: StyleSheet.hairlineWidth,
     paddingTop: 12,
     paddingBottom: 8,
     flexDirection: 'column',
@@ -733,7 +728,7 @@ const styles = StyleSheet.create({
   },
   brandWordmark: {
     fontSize: 16,
-    fontWeight: '800',
+    fontWeight: '700',
     letterSpacing: -0.3,
   },
   sidebarSection: {
@@ -759,10 +754,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 5,
     paddingVertical: 2,
     borderRadius: 5,
-    borderWidth: 1,
   },
   shortcutBadgeText: {
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '700',
   },
   sidebarItem: {
@@ -792,7 +786,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   sidebarDivider: {
-    height: 1,
+    height: StyleSheet.hairlineWidth,
     marginVertical: 8,
     marginHorizontal: 12,
   },

@@ -215,6 +215,44 @@ describe('COLOR_SCHEMES WCAG 2.1 AA contrast', () => {
             `${scheme.id}.${mode} danger (${danger}) on 0x14 tint over cardBg = ${ratio.toFixed(2)}`,
           ).toBeGreaterThanOrEqual(WCAG_AA_MIN);
         });
+
+        // Self-tinted 0.13 (light) / 0.18 (dark) green/red/pink/purple pills drop below 4.5:1 on
+        // `surface`, so UI badges should use neutral `surface`/`cardBg` or `getBalanceSemaphore` instead.
+        it('quiet-chrome neutral pill semantic tokens (green, red, pink, purple) pass >= 4.5:1 on bg, surface, and cardBg', () => {
+          const pillKeys =
+            mode === 'light'
+              ? (['green', 'red', 'pink', 'purple'] as const)
+              : (['greenDark', 'redDark', 'pinkDark', 'purpleDark'] as const);
+
+          for (const pillKey of pillKeys) {
+            for (const bgKey of ['bg', 'surface', 'cardBg'] as const) {
+              const ratio = contrastRatio(scheme.status[pillKey], tokens[bgKey]);
+              expect(
+                ratio,
+                `${scheme.id}.status.${pillKey} (${scheme.status[pillKey]}) on ${mode}.${bgKey} (${tokens[bgKey]}) = ${ratio.toFixed(2)}`,
+              ).toBeGreaterThanOrEqual(WCAG_AA_MIN);
+            }
+          }
+        });
+
+        it('brandText passes >= 4.5:1 on 0.13/0.18 amber and brand tinted pills over bg, surface, and cardBg', () => {
+          const pillAlpha = mode === 'light' ? 0.13 : 0.18;
+          const tintSources = [
+            { name: 'amber', color: scheme.status.amber },
+            { name: 'brand', color: tokens.brand },
+          ] as const;
+
+          for (const tint of tintSources) {
+            for (const bgKey of ['bg', 'surface', 'cardBg'] as const) {
+              const tintedBg = compositeOver(hexWithAlpha(tint.color, pillAlpha), tokens[bgKey]);
+              const ratio = contrastRatio(tokens.brandText, tintedBg);
+              expect(
+                ratio,
+                `${scheme.id}.${mode}.brandText (${tokens.brandText}) on ${pillAlpha} ${tint.name} over ${bgKey} = ${ratio.toFixed(2)}`,
+              ).toBeGreaterThanOrEqual(WCAG_AA_MIN);
+            }
+          }
+        });
       });
     }
 

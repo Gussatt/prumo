@@ -598,6 +598,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
             <Pressable
               onPress={() => setPasteOpen((prev) => !prev)}
               accessibilityRole="button"
+              hitSlop={8}
               style={({ pressed }) => [
                 styles.pasteToggle,
                 { borderColor: colors.border, backgroundColor: colors.surface, opacity: pressed ? 0.8 : 1 },
@@ -645,7 +646,10 @@ export const MovementModal: React.FC<MovementModalProps> = ({
               style={[styles.fieldRow, { borderColor: colors.border, backgroundColor: colors.surface }]}
             >
               <View style={styles.fieldLeft}>
-                <CardIcon size={16} color={selectedCard?.color || colors.purple} />
+                <CardIcon
+                  size={16}
+                  color={selectedCard?.color || (isDark ? colors.purpleDark : colors.purple)}
+                />
                 <Text style={[styles.fieldText, { color: colors.textPrimary }]}>
                   {selectedCard
                     ? selectedCard.name
@@ -669,7 +673,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                   <Text style={[styles.dropdownItemText, { color: colors.textSecondary }]}>
                     {isPt ? 'sem cartão' : 'no card'}
                   </Text>
-                  {!cardId && <Check size={15} color={colors.brand} />}
+                  {!cardId && <Check size={15} color={colors.brandText} />}
                 </Pressable>
 
                 {cards.map((c) => (
@@ -685,14 +689,17 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                       <View
                         style={[
                           styles.cardDot,
-                          { backgroundColor: c.color || colors.purple },
+                          {
+                            backgroundColor:
+                              c.color || (isDark ? colors.purpleDark : colors.purple),
+                          },
                         ]}
                       />
                       <Text style={[styles.dropdownItemText, { color: colors.textPrimary }]}>
                         {c.name}
                       </Text>
                     </View>
-                    {cardId === c.id && <Check size={15} color={colors.brand} />}
+                    {cardId === c.id && <Check size={15} color={colors.brandText} />}
                   </Pressable>
                 ))}
 
@@ -751,7 +758,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
             ]}
           >
             <View style={styles.fieldLeft}>
-              <Layers size={16} color={colors.brand} />
+              <Layers size={16} color={colors.brandText} />
               <Text style={[styles.fieldText, { color: colors.textPrimary }]}>
                 {interpolate(t('installment.badge_of'), {
                   index: initialData.installmentIndex ?? 1,
@@ -767,7 +774,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
           >
             <View style={styles.fieldLeft}>
               {repeatKind === 'installment' ? (
-                <Layers size={16} color={colors.brand} />
+                <Layers size={16} color={colors.brandText} />
               ) : (
                 <RotateCw size={16} color={colors.textSecondary} />
               )}
@@ -844,7 +851,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                     </Text>
                   ) : null}
                 </View>
-                {repeatKind === opt.k && <Check size={15} color={colors.brand} />}
+                {repeatKind === opt.k && <Check size={15} color={colors.brandText} />}
               </Pressable>
             ))}
           </View>
@@ -881,6 +888,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
             <View style={styles.stepperRow}>
               <Pressable
                 onPress={() => setInstallmentCount((c) => Math.max(2, c - 1))}
+                hitSlop={8}
                 style={[styles.stepBtn, { borderColor: colors.border }]}
               >
                 <Minus size={14} color={colors.textPrimary} />
@@ -891,6 +899,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
               </Text>
               <Pressable
                 onPress={() => setInstallmentCount((c) => Math.min(60, c + 1))}
+                hitSlop={8}
                 style={[styles.stepBtn, { borderColor: colors.border }]}
               >
                 <Plus size={14} color={colors.textPrimary} />
@@ -934,6 +943,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
               <View style={styles.stepperRow}>
                 <Pressable
                   onPress={() => setRepeatCount((c) => Math.max(2, c - 1))}
+                  hitSlop={8}
                   style={[styles.stepBtn, { borderColor: colors.border }]}
                 >
                   <Minus size={14} color={colors.textPrimary} />
@@ -943,6 +953,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                 </Text>
                 <Pressable
                   onPress={() => setRepeatCount((c) => Math.min(120, c + 1))}
+                  hitSlop={8}
                   style={[styles.stepBtn, { borderColor: colors.border }]}
                 >
                   <Plus size={14} color={colors.textPrimary} />
@@ -1008,7 +1019,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
               <Text style={[styles.dropdownItemText, { color: colors.textSecondary }]}>
                 {isPt ? 'sem tag' : 'no tag'}
               </Text>
-              {!tagId && <Check size={15} color={colors.brand} />}
+              {!tagId && <Check size={15} color={colors.brandText} />}
             </Pressable>
             {filteredTags.map((tg) => (
               <Pressable
@@ -1025,7 +1036,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                     {tg.name}
                   </Text>
                 </View>
-                {tagId === tg.id && <Check size={15} color={colors.brand} />}
+                {tagId === tg.id && <Check size={15} color={colors.brandText} />}
               </Pressable>
             ))}
           </View>
@@ -1061,7 +1072,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 20,
     paddingVertical: 14,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerTitle: { fontSize: 16, fontWeight: '700' },
   headerRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
@@ -1078,13 +1089,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingVertical: 10,
     marginBottom: 4,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     gap: 6,
   },
   currencyPrefix: { fontSize: 18, fontWeight: '700' },
   amountInput: {
     fontSize: 32,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
     textAlign: 'center',
     minWidth: 120,
   },
@@ -1103,7 +1115,7 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 9,
     paddingVertical: 6,
-    borderRadius: 999,
+    borderRadius: 8,
     borderWidth: 1,
   },
   typePillText: {
@@ -1116,7 +1128,6 @@ const styles = StyleSheet.create({
   presetsLabel: {
     fontSize: 11,
     fontWeight: '700',
-    textTransform: 'uppercase',
     letterSpacing: 0.4,
   },
   presetsContent: {
@@ -1130,7 +1141,7 @@ const styles = StyleSheet.create({
     gap: 5,
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 999,
+    borderRadius: 8,
     borderWidth: 1,
     maxWidth: 210,
   },
@@ -1142,6 +1153,7 @@ const styles = StyleSheet.create({
   presetAmount: {
     fontSize: 11,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   autoTagBadge: {
     flexDirection: 'row',
@@ -1149,7 +1161,7 @@ const styles = StyleSheet.create({
     gap: 5,
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: 999,
+    borderRadius: 8,
     borderWidth: 1,
     flexShrink: 1,
   },
@@ -1177,7 +1189,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
   },
   dropdownCard: {
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 12,
     padding: 8,
     gap: 2,
@@ -1203,7 +1215,7 @@ const styles = StyleSheet.create({
   quickCardRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderTopWidth: 1,
+    borderTopWidth: StyleSheet.hairlineWidth,
     marginTop: 4,
     paddingTop: 6,
     paddingHorizontal: 6,
@@ -1218,7 +1230,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   subBox: {
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 12,
     padding: 10,
     gap: 10,
@@ -1245,7 +1257,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  stepperLabel: { fontSize: 14, fontWeight: '700' },
+  stepperLabel: { fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] },
   tagFilterInput: {
     height: 36,
     borderWidth: 1,
@@ -1270,13 +1282,13 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 999,
+    borderRadius: 8,
     borderWidth: 1,
   },
   pasteToggleText: { fontSize: 12, fontWeight: '600' },
   pasteBox: {
     borderRadius: 10,
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
     padding: 8,
     gap: 8,
   },

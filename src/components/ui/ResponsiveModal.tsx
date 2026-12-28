@@ -343,7 +343,7 @@ export const ResponsiveModal: React.FC<ResponsiveModalProps> = ({
               styles.desktopDialog,
               {
                 maxWidth,
-                shadowOpacity: isDark ? 0.55 : 0.18,
+                shadowOpacity: isDark ? 0.35 : 0.12,
               },
             ]
           : [
@@ -501,17 +501,17 @@ const styles = StyleSheet.create({
   },
   desktopDialog: {
     borderRadius: 20,
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 16 },
-    shadowRadius: 32,
-    elevation: 16,
+    shadowRadius: 20,
+    elevation: 10,
   },
   mobileSheet: {
     maxWidth: 540,
     borderTopLeftRadius: 22,
     borderTopRightRadius: 22,
-    borderTopWidth: 1,
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
   grabberRow: {
     alignItems: 'center',

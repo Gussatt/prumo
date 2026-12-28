@@ -111,7 +111,7 @@ export const ToastHost: React.FC = () => {
           {
             backgroundColor: bgColor,
             borderColor: isDark ? colors.border : 'transparent',
-            borderWidth: isDark ? 1 : 0,
+            borderWidth: isDark ? StyleSheet.hairlineWidth : 0,
           },
           Platform.OS === 'web' ? styles.snackbarWeb : styles.snackbarNative,
         ]}
@@ -166,13 +166,13 @@ const styles = StyleSheet.create({
     borderRadius: 12,
   },
   snackbarWeb: {
-    boxShadow: '0 8px 24px rgba(0, 0, 0, 0.24)',
+    boxShadow: '0 4px 16px rgba(0, 0, 0, 0.18)',
   },
   snackbarNative: {
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.24,
-    shadowRadius: 12,
+    shadowOpacity: 0.18,
+    shadowRadius: 8,
     elevation: 12,
   },
   message: {

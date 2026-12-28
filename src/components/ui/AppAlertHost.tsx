@@ -127,7 +127,7 @@ export const AppAlertHost: React.FC = () => {
                 : isCancel
                   ? colors.textPrimary
                   : isDark
-                    ? '#000000'
+                    ? colors.bg
                     : '#FFFFFF';
 
               return (
@@ -140,7 +140,7 @@ export const AppAlertHost: React.FC = () => {
                     {
                       backgroundColor: bg,
                       borderColor: isCancel ? colors.border : 'transparent',
-                      borderWidth: isCancel ? 1 : 0,
+                      borderWidth: isCancel ? StyleSheet.hairlineWidth : 0,
                       opacity: pressed ? 0.8 : 1,
                     },
                   ]}

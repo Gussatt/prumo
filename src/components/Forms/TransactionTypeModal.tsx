@@ -109,14 +109,12 @@ export const TransactionTypeModal: React.FC<Props> = ({ isOpen, onClose, onSelec
               styles.option,
               {
                 borderBottomColor: colors.border,
-                borderBottomWidth: idx < ADD_OPTIONS.length - 1 ? 1 : 0,
+                borderBottomWidth: idx < ADD_OPTIONS.length - 1 ? StyleSheet.hairlineWidth : 0,
                 backgroundColor: hovered || pressed ? colors.surface : 'transparent',
               },
             ]}
           >
-            <View style={[styles.iconCircle, { backgroundColor: colors.surface }]}>
-              <AppIcon name={opt.iconName} size={20} />
-            </View>
+            <AppIcon name={opt.iconName} size={20} />
             <View style={styles.textCol}>
               <Text style={[styles.label, { color: colors.textPrimary }]}>
                 {isPt ? opt.ptLabel : opt.enLabel}
@@ -142,7 +140,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 18,
     paddingVertical: 14,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   title: {
     fontSize: 16,
@@ -161,13 +159,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     paddingVertical: 13,
   },
-  iconCircle: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   textCol: {
     flexDirection: 'column',
     gap: 1,
@@ -175,7 +166,7 @@ const styles = StyleSheet.create({
   },
   label: {
     fontSize: 15,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   description: {
     fontSize: 12,
