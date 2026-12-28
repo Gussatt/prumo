@@ -47,7 +47,7 @@ export const SpendingPaceSection: React.FC<SpendingPaceSectionProps> = ({
   const [plotWidth, setPlotWidth] = useState(280);
   // 16*2 scrollContent padding + 16*2 card padding + 42 yAxisColumn + 8 plotRow gap = 114
   const effectivePlotWidth = Math.min(plotWidth, Math.max(120, Math.round(windowWidth - 114)));
-  const isNarrowHeader = windowWidth < 360;
+  const isNarrowHeader = windowWidth < 430;
 
   const nativeA11yHide =
     Platform.OS !== 'web'
@@ -228,19 +228,27 @@ export const SpendingPaceSection: React.FC<SpendingPaceSectionProps> = ({
 
       <View style={[styles.card, { backgroundColor: colors.cardBg }]}>
         {/* Summary Header */}
-        <View style={[styles.headerRow, isNarrowHeader && styles.headerRowStacked]}>
-          <View style={styles.headerLeft}>
-            <Text style={[styles.heroAmount, { color: colors.textPrimary }]} numberOfLines={1}>
+        <View style={styles.headerBlock}>
+          <View style={styles.headerTopRow}>
+            <Text
+              style={[styles.heroAmount, { color: colors.textPrimary }]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.8}
+            >
               {formatMoney(pace.currentMtd, language)}
             </Text>
-            <Text style={[styles.subtitleText, { color: colors.textSecondary }]}>
-              {subtitleText}
+            <Text
+              style={[styles.statusText, { color: statusColor }]}
+              numberOfLines={1}
+            >
+              {statusLabel}
             </Text>
           </View>
 
-          <View style={[styles.headerRight, isNarrowHeader && styles.headerRightStacked]}>
-            <Text style={[styles.statusText, { color: statusColor }]}>
-              {statusLabel}
+          <View style={[styles.headerSubRow, isNarrowHeader && styles.headerSubRowStacked]}>
+            <Text style={[styles.subtitleText, { color: colors.textSecondary }]}>
+              {subtitleText}
             </Text>
             <Text
               style={[
@@ -412,23 +420,31 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 18,
   },
-  headerRow: {
+  headerBlock: {
+    gap: 4,
+  },
+  headerTopRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  headerSubRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    alignItems: 'flex-start',
+    alignItems: 'baseline',
     justifyContent: 'space-between',
     columnGap: 12,
-    rowGap: 6,
+    rowGap: 2,
   },
-  headerRowStacked: {
+  headerSubRowStacked: {
     flexDirection: 'column',
-    gap: 6,
-  },
-  headerLeft: {
-    flexShrink: 1,
+    alignItems: 'flex-start',
     gap: 2,
   },
   heroAmount: {
+    flexShrink: 1,
+    minWidth: 0,
     fontSize: 20,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
@@ -438,15 +454,8 @@ const styles = StyleSheet.create({
     fontWeight: '500',
     fontVariant: ['tabular-nums'],
   },
-  headerRight: {
-    alignItems: 'flex-end',
-    flexShrink: 1,
-    gap: 2,
-  },
-  headerRightStacked: {
-    alignItems: 'flex-start',
-  },
   statusText: {
+    flexShrink: 0,
     fontSize: 13,
     fontWeight: '600',
   },

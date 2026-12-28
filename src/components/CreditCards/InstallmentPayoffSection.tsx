@@ -16,6 +16,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { usePrivacy } from '../../context/PrivacyContext';
 import { parseDateKey } from '../../utils/dateKey';
 import { formatMonthShort } from '../../utils/format';
+import { interpolate } from '../../utils/interpolate';
 import {
   buildInstallmentPayoffTimeline,
   type InstallmentPayoffMilestone,
@@ -33,17 +34,6 @@ export interface InstallmentPayoffSectionProps {
 type WebPressableState = PressableStateCallbackType & {
   hovered?: boolean;
 };
-
-function interpolate(
-  template: string,
-  vars: Record<string, string | number>,
-): string {
-  let out = template;
-  for (const [key, value] of Object.entries(vars)) {
-    out = out.replace(`{${key}}`, () => String(value));
-  }
-  return out;
-}
 
 export const InstallmentPayoffSection: React.FC<InstallmentPayoffSectionProps> = ({
   transactions,
@@ -536,14 +526,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-  },
-  iconBadge: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
   },
   headerTitleCol: {
     flex: 1,
