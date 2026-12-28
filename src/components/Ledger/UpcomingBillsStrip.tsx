@@ -309,11 +309,6 @@ export function UpcomingBillsStrip({
                     ? colors.brandText
                     : colors.textSecondary;
 
-              const chipBorderColor =
-                item.urgency === 'today'
-                  ? hexToRgba(dangerColor, isDark ? 0.52 : 0.42)
-                  : colors.border;
-
               const itemA11yLabel = interpolate(
                 item.kind === 'card_due'
                   ? t('upcoming.a11y_open_card')
@@ -335,39 +330,18 @@ export function UpcomingBillsStrip({
                     styles.chip,
                     {
                       backgroundColor: colors.cardBg,
-                      borderColor: chipBorderColor,
+                      borderColor: colors.border,
                       opacity: pressed ? 0.78 : hovered ? 0.94 : 1,
                     },
                   ]}
                 >
                   <View style={styles.chipTopRow}>
                     {item.kind === 'card_due' ? (
-                      <View
-                        style={[
-                          styles.kindBadge,
-                          { backgroundColor: item.cardColor || cardFallbackColor },
-                        ]}
-                      >
-                        <CreditCardIcon size={12} color="#FFFFFF" />
-                      </View>
+                      <CreditCardIcon size={14} color={item.cardColor || cardFallbackColor} />
                     ) : item.kind === 'installment' ? (
-                      <View
-                        style={[
-                          styles.kindBadge,
-                          { backgroundColor: colors.brandSoft },
-                        ]}
-                      >
-                        <Layers size={12} color={colors.brandText} />
-                      </View>
+                      <Layers size={14} color={colors.brandText} />
                     ) : (
-                      <View
-                        style={[
-                          styles.kindBadge,
-                          { backgroundColor: colors.surface },
-                        ]}
-                      >
-                        <RotateCw size={12} color={colors.textSecondary} />
-                      </View>
+                      <RotateCw size={14} color={colors.textSecondary} />
                     )}
 
                     <View style={[styles.duePill, { backgroundColor: dueBg }]}>
@@ -421,10 +395,10 @@ export function UpcomingBillsStrip({
 
 const styles = StyleSheet.create({
   wrapper: {
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerRow: {
-    minHeight: 42,
+    minHeight: 44,
     paddingHorizontal: 14,
     paddingVertical: 8,
     flexDirection: 'row',
@@ -445,14 +419,8 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     fontSize: 13,
-    fontWeight: '700',
+    fontWeight: '600',
     flexShrink: 1,
-  },
-  countPill: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 999,
-    borderWidth: 1,
   },
   countPillText: {
     fontSize: 11,
@@ -461,12 +429,12 @@ const styles = StyleSheet.create({
   urgencyPill: {
     paddingHorizontal: 7,
     paddingVertical: 2,
-    borderRadius: 999,
+    borderRadius: 6,
     flexShrink: 1,
   },
   urgencyPillText: {
     fontSize: 11,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   headerRight: {
     flexDirection: 'row',
@@ -499,7 +467,7 @@ const styles = StyleSheet.create({
     minWidth: 174,
     maxWidth: 226,
     borderRadius: 12,
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 11,
     paddingVertical: 9,
     gap: 5,
@@ -510,26 +478,19 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 6,
   },
-  kindBadge: {
-    width: 22,
-    height: 22,
-    borderRadius: 6,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   duePill: {
     paddingHorizontal: 7,
     paddingVertical: 2,
-    borderRadius: 999,
+    borderRadius: 6,
     flexShrink: 1,
   },
   duePillText: {
     fontSize: 11,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   chipTitle: {
     fontSize: 13,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   chipBottomRow: {
     flexDirection: 'row',

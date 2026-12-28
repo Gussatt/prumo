@@ -56,7 +56,7 @@ export const FilterSheet: React.FC<FilterSheetProps> = ({ isOpen, selected, onSe
                 styles.option,
                 {
                   borderBottomColor: colors.border,
-                  borderBottomWidth: idx < FILTER_OPTIONS.length - 1 ? 1 : 0,
+                  borderBottomWidth: idx < FILTER_OPTIONS.length - 1 ? StyleSheet.hairlineWidth : 0,
                   backgroundColor: hovered || pressed ? colors.surface : 'transparent',
                 },
               ]}
@@ -72,7 +72,7 @@ export const FilterSheet: React.FC<FilterSheetProps> = ({ isOpen, selected, onSe
                   {t(opt.labelKey)}
                 </Text>
               </View>
-              {isSelected && <Check size={18} color={colors.brand} />}
+              {isSelected && <Check size={18} color={colors.brandText} />}
             </Pressable>
           );
         })}
@@ -88,7 +88,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 22,
     paddingVertical: 16,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   title: {
     fontSize: 18,

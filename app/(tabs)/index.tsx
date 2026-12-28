@@ -68,7 +68,7 @@ interface DailyEntry {
 }
 
 export default function LedgerScreen() {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
   const { hideBalances, togglePrivacy } = usePrivacy();
   const router = useRouter();
@@ -488,6 +488,7 @@ export default function LedgerScreen() {
       >
         <Pressable
           onPress={jumpToToday}
+          hitSlop={6}
           style={styles.todayContainer}
           accessibilityRole="button"
           accessibilityLabel={t('desktop.go_today')}
@@ -586,7 +587,6 @@ export default function LedgerScreen() {
           {
             backgroundColor: colors.bg,
             borderBottomColor: colors.cellBorder,
-            borderTopWidth: 0,
           },
         ]}
       >
@@ -599,7 +599,7 @@ export default function LedgerScreen() {
             onPress={() => setIsFilterOpen(true)}
             style={[
               styles.filterBtn,
-              { backgroundColor: colors.surface, borderWidth: 0 },
+              { backgroundColor: colors.surface },
             ]}
           >
             <View style={styles.filterIconWrapper}>
@@ -629,7 +629,6 @@ export default function LedgerScreen() {
               styles.compactToggleBtn,
               {
                 backgroundColor: compactDays ? colors.brandSoft : colors.surface,
-                borderWidth: 0,
                 opacity: pressed ? 0.65 : 1,
               },
             ]}
@@ -686,7 +685,16 @@ export default function LedgerScreen() {
                 <Text
                   style={[
                     styles.openingValue,
-                    { color: openingBalance < 0 ? colors.red : colors.green },
+                    {
+                      color:
+                        openingBalance < 0
+                          ? isDark
+                            ? colors.redDark
+                            : colors.red
+                          : isDark
+                            ? colors.greenDark
+                            : colors.green,
+                    },
                   ]}
                 >
                   {formatCurrency(openingBalance, language)}
@@ -717,7 +725,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 20,
     paddingVertical: 14,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   todayContainer: {
     width: 36,
@@ -737,39 +745,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  calendarIcon: {
-    width: 28,
-    height: 28,
-    overflow: 'hidden',
-  },
-  calendarTop: {
-    height: 9,
-    borderTopLeftRadius: 4,
-    borderTopRightRadius: 4,
-    flexDirection: 'row',
-    justifyContent: 'space-evenly',
-    alignItems: 'center',
-  },
-  calendarPin: {
-    width: 3,
-    height: 5,
-    borderRadius: 1.5,
-  },
-  calendarBody: {
-    flex: 1,
-    borderLeftWidth: 2,
-    borderRightWidth: 2,
-    borderBottomWidth: 2,
-    borderBottomLeftRadius: 4,
-    borderBottomRightRadius: 4,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  calendarDay: {
-    fontSize: 11,
-    fontWeight: '800',
-    marginTop: -1,
-  },
   monthSelector: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -785,13 +760,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 10,
-    borderTopWidth: 1,
     borderBottomWidth: 1,
   },
   colText: {
     fontSize: 13,
     fontWeight: '600',
-    color: '#888',
   },
   filterHeaderControls: {
     flex: 1,
@@ -805,16 +778,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    borderWidth: 1,
     paddingVertical: 7,
     paddingHorizontal: 10,
-    borderRadius: 40,
+    borderRadius: 10,
   },
   compactToggleBtn: {
     width: 34,
     height: 34,
-    borderRadius: 17,
-    borderWidth: 1,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -826,7 +797,7 @@ const styles = StyleSheet.create({
   },
   filterText: {
     fontSize: 14,
-    fontWeight: 'bold',
+    fontWeight: '600',
     flex: 1,
     textAlign: 'center',
   },
@@ -841,7 +812,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 16,
     paddingVertical: 8,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   openingLabel: {
     fontSize: 13,
@@ -850,6 +821,7 @@ const styles = StyleSheet.create({
   openingValue: {
     fontSize: 14,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   ledgerList: {
     flex: 1,

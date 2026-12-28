@@ -154,6 +154,7 @@ export const LedgerRow = React.memo<LedgerRowProps>(
           <Pressable
             onPress={() => onToggleCheckIn?.(dateKey)}
             onLongPress={() => onQuickAddDay?.(date)}
+            accessibilityRole="button"
             style={[
               styles.dateCheckPressable,
               {
@@ -231,6 +232,7 @@ export const LedgerRow = React.memo<LedgerRowProps>(
         {/* Balance Column */}
         <Pressable
           onPress={() => onQuickAddDay?.(date)}
+          accessibilityRole="button"
           style={[
             styles.balanceCol,
             {
@@ -282,6 +284,7 @@ const styles = StyleSheet.create({
   },
   dateCol: {
     width: '13%',
+    minWidth: 44,
     alignItems: 'center',
   },
   dateCheckPressable: {

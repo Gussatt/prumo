@@ -62,7 +62,7 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
   onAddMovement,
   onEditMovement,
 }) => {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const { language } = useLanguage();
   const isPt = language === 'pt';
 
@@ -269,7 +269,6 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                       styles.filterPill,
                       {
                         backgroundColor: active ? colors.textPrimary : colors.surface,
-                        borderColor: colors.border,
                       },
                     ]}
                   >
@@ -293,15 +292,24 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
               <View
                 style={[
                   styles.forecastCard,
-                  { backgroundColor: colors.surface, borderColor: colors.border },
+                  { backgroundColor: colors.surface },
                 ]}
               >
                 <View style={styles.forecastHeader}>
-                  <AppIcon name="previsao_diario" size={18} color={colors.pink} />
+                  <AppIcon
+                    name="previsao_diario"
+                    size={18}
+                    color={isDark ? colors.pinkDark : colors.pink}
+                  />
                   <Text style={[styles.forecastTitle, { color: colors.textPrimary }]}>
                     {isPt ? 'Meta diária' : 'Daily target'}
                   </Text>
-                  <Text style={[styles.forecastAmount, { color: colors.pink }]}>
+                  <Text
+                    style={[
+                      styles.forecastAmount,
+                      { color: isDark ? colors.pinkDark : colors.pink },
+                    ]}
+                  >
                     {formatCurrency(dailyPredictionValue, language)}
                   </Text>
                 </View>
@@ -320,7 +328,7 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                 </Text>
               </View>
             ) : (
-              filtered.map((tx) => {
+              filtered.map((tx, idx) => {
                 const tag = tx.tagId ? tagMap.get(tx.tagId) : undefined;
                 const card = tx.cardId ? cardMap.get(tx.cardId) : undefined;
                 return (
@@ -333,8 +341,10 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                     }: PressableStateCallbackType & { hovered?: boolean }) => [
                       styles.txCard,
                       {
-                        backgroundColor: hovered || pressed ? colors.surface : colors.cardBg,
-                        borderColor: colors.border,
+                        backgroundColor: hovered || pressed ? colors.surface : 'transparent',
+                        borderBottomColor: colors.border,
+                        borderBottomWidth:
+                          idx < filtered.length - 1 ? StyleSheet.hairlineWidth : 0,
                       },
                     ]}
                   >
@@ -363,7 +373,10 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                           )}
                           {card && (
                             <View style={styles.metaBadge}>
-                              <CardIcon size={11} color={card.color || colors.purple} />
+                              <CardIcon
+                                size={11}
+                                color={card.color || (isDark ? colors.purpleDark : colors.purple)}
+                              />
                               <Text style={[styles.metaText, { color: colors.textSecondary }]}>
                                 {card.name}
                               </Text>
@@ -378,7 +391,12 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                       style={[
                         styles.txAmount,
                         {
-                          color: tx.type === 'income' ? colors.green : colors.textPrimary,
+                          color:
+                            tx.type === 'income'
+                              ? isDark
+                                ? colors.greenDark
+                                : colors.green
+                              : colors.textPrimary,
                         },
                       ]}
                     >
@@ -406,12 +424,12 @@ const styles = StyleSheet.create({
     width: 384,
     maxWidth: '100%',
     height: '100%',
-    borderLeftWidth: 1,
+    borderLeftWidth: StyleSheet.hairlineWidth,
   },
   header: {
     height: 56,
     paddingHorizontal: 16,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -427,7 +445,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   filterBar: {
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     paddingVertical: 10,
   },
   filterScroll: {
@@ -437,17 +455,16 @@ const styles = StyleSheet.create({
   filterPill: {
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
+    borderRadius: 8,
   },
   filterPillText: { fontSize: 12, fontWeight: '700' },
-  listContent: { padding: 14, gap: 8, paddingBottom: 40 },
+  listContent: { paddingVertical: 12, paddingBottom: 40 },
   forecastCard: {
-    borderWidth: 1,
     borderRadius: 12,
     padding: 12,
     gap: 6,
-    marginBottom: 4,
+    marginHorizontal: 14,
+    marginBottom: 8,
   },
   forecastHeader: {
     flexDirection: 'row',
@@ -455,15 +472,17 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   forecastTitle: { flex: 1, fontSize: 13, fontWeight: '700' },
-  forecastAmount: { fontSize: 13, fontWeight: '700' },
+  forecastAmount: {
+    fontSize: 13,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
   forecastDesc: { fontSize: 12, lineHeight: 17 },
   emptyWrap: { paddingVertical: 48, alignItems: 'center' },
   emptyText: { fontSize: 13 },
   txCard: {
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 11,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -473,6 +492,10 @@ const styles = StyleSheet.create({
   txDesc: { fontSize: 14, fontWeight: '600' },
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 3, flexWrap: 'wrap' },
   metaBadge: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  metaText: { fontSize: 11, fontWeight: '600' },
-  txAmount: { fontSize: 14, fontWeight: '700' },
+  metaText: { fontSize: 12, fontWeight: '600' },
+  txAmount: {
+    fontSize: 14,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
 });
