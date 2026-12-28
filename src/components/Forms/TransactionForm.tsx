@@ -29,13 +29,15 @@ import type { Transaction, Tag } from '../../db/db';
 import { format } from 'date-fns';
 import { useAppTheme, type AppColors } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
+import { usePrivacy } from '../../context/PrivacyContext';
 import { useFinanceData } from '../../context/FinanceDataContext';
 import { AppIcon, AppIconName } from '../AppIcon';
 import { TagTrapezoid } from '../Ledger/TagTrapezoid';
 import { appAlert } from '../ui/AppAlertHost';
 import { ResponsiveModal } from '../ui/ResponsiveModal';
 import { CalendarPicker } from './CalendarPicker';
-import { formatAmountDigits, formatCurrency } from '../../utils/format';
+import { getContrastOnHex } from '../../utils/color';
+import { formatAmountDigits } from '../../utils/format';
 import { toLocalNoonDate } from '../../utils/dateKey';
 import { interpolate } from '../../utils/interpolate';
 import { computeRecentPresets } from '../../utils/recentPresets';
@@ -98,34 +100,20 @@ const TYPE_ICON_MAP: Record<TransactionType, AppIconName> = {
   credit: 'cartao',
 };
 
-function getTypeColor(type: TransactionType, colors: AppColors): string {
+function getTypeColor(type: TransactionType, colors: AppColors, isDark: boolean): string {
   switch (type) {
     case 'income':
-      return colors.green;
+      return isDark ? colors.greenDark : colors.green;
     case 'expense':
-      return colors.red;
+      return isDark ? colors.redDark : colors.red;
     case 'daily':
-      return colors.pink;
+      return isDark ? colors.pinkDark : colors.pink;
     case 'savings':
-      return colors.lightGreen;
+      return isDark ? colors.lightGreenDark : colors.lightGreen;
     case 'credit':
-      return colors.purple;
+      return isDark ? colors.purpleDark : colors.purple;
   }
 }
-
-function getContrastOnHex(hex: string): string {
-  const clean = hex.replace('#', '');
-  if (clean.length !== 6) return '#FFFFFF';
-  const toLinear = (c: number) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
-  const r = toLinear(parseInt(clean.slice(0, 2), 16) / 255);
-  const g = toLinear(parseInt(clean.slice(2, 4), 16) / 255);
-  const b = toLinear(parseInt(clean.slice(4, 6), 16) / 255);
-  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  const whiteContrast = 1.05 / (lum + 0.05);
-  const darkContrast = (lum + 0.05) / 0.05;
-  return whiteContrast >= darkContrast ? '#FFFFFF' : '#111111';
-}
-
 
 function getSplitErrorMessage(
   errorCode: BillSplitErrorCode,
@@ -149,10 +137,17 @@ function getSplitErrorMessage(
 
 const ModalHeader = ({ title, onClose }: { title: string; onClose: () => void }) => {
   const { colors } = useAppTheme();
+  const { t } = useLanguage();
   return (
     <View style={styles.modalHeader}>
       <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>{title}</Text>
-      <Pressable onPress={onClose} style={styles.modalCloseBtn} hitSlop={8}>
+      <Pressable
+        onPress={onClose}
+        style={styles.modalCloseBtn}
+        hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel={t('common.close')}
+      >
         <X size={24} color={colors.textPrimary} />
       </Pressable>
     </View>
@@ -167,8 +162,9 @@ export const TransactionForm: React.FC<Props> = ({
   onDuplicate,
 }) => {
   const { colors, isDark } = useAppTheme();
-  const splitErrorColor = isDark ? colors.redDark : '#B91C1C';
+  const splitErrorColor = isDark ? colors.redDark : colors.red;
   const { language, t } = useLanguage();
+  const { formatMoney } = usePrivacy();
   const isPt = language === 'pt';
 
   const { transactions, tagKeywords, creditCards: cards } = useFinanceData();
@@ -429,6 +425,8 @@ export const TransactionForm: React.FC<Props> = ({
               onPress={() => setAmount(0)}
               style={styles.clearBtn}
               hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={isPt ? 'Limpar valor' : 'Clear amount'}
             >
               <X size={28} color={colors.textSecondary} />
             </Pressable>
@@ -444,11 +442,12 @@ export const TransactionForm: React.FC<Props> = ({
         >
           {TYPE_OPTIONS.map((opt) => {
             const active = type === opt.type;
-            const pillColor = getTypeColor(opt.type, colors);
+            const pillColor = getTypeColor(opt.type, colors, isDark);
             return (
               <Pressable
                 key={opt.type}
                 accessibilityRole="button"
+                accessibilityLabel={isPt ? opt.shortPt : opt.shortEn}
                 accessibilityState={{ selected: active }}
                 onPress={() => setType(opt.type)}
                 style={({ pressed }) => [
@@ -494,6 +493,8 @@ export const TransactionForm: React.FC<Props> = ({
                 <Pressable
                   key={preset.key}
                   onPress={() => applyPreset(preset)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${preset.description} ${formatMoney(preset.amount, language)}`}
                   style={({ pressed }) => [
                     styles.recentPresetChip,
                     {
@@ -511,7 +512,7 @@ export const TransactionForm: React.FC<Props> = ({
                     {preset.description}
                   </Text>
                   <Text style={[styles.recentPresetAmount, { color: colors.textSecondary }]}>
-                    {formatCurrency(preset.amount, language)}
+                    {formatMoney(preset.amount, language)}
                   </Text>
                 </Pressable>
               ))}
@@ -525,22 +526,40 @@ export const TransactionForm: React.FC<Props> = ({
             <TextInput
               placeholder={t('form.description')}
               placeholderTextColor={colors.textSecondary}
+              accessibilityLabel={t('form.description')}
               returnKeyType="done"
               onSubmitEditing={() => {
                 if (amount > 0) handleSubmit();
               }}
               value={description}
               onChangeText={setDescription}
-              style={[styles.input, { color: colors.textPrimary }]}
+              style={[
+                styles.input,
+                { color: colors.textPrimary },
+                Platform.OS === 'web'
+                  ? ({ outlineStyle: 'none' } as unknown as Record<string, unknown>)
+                  : null,
+              ]}
             />
           </View>
 
           {type === 'credit' && (
             <Pressable
               onPress={() => setActiveModal('card')}
+              accessibilityRole="button"
+              accessibilityLabel={
+                selectedCard
+                  ? selectedCard.name
+                  : language === 'pt'
+                    ? 'Escolha um cartão'
+                    : 'Choose a card'
+              }
               style={[styles.row, { borderBottomColor: colors.border }]}
             >
-              <CardIcon size={24} color={selectedCard?.color || colors.purple} />
+              <CardIcon
+                size={24}
+                color={selectedCard?.color || (isDark ? colors.purpleDark : colors.purple)}
+              />
               <Text style={[styles.rowLabel, { color: colors.textPrimary }]}>
                 {selectedCard
                   ? selectedCard.name
@@ -554,6 +573,8 @@ export const TransactionForm: React.FC<Props> = ({
 
           <Pressable
             onPress={() => setActiveModal('date')}
+            accessibilityRole="button"
+            accessibilityLabel={`${t('form.date')}: ${format(pickerDate, 'dd/MM/yyyy')}`}
             style={[styles.row, { borderBottomColor: colors.border }]}
           >
             <Calendar size={24} color={colors.textSecondary} />
@@ -564,146 +585,163 @@ export const TransactionForm: React.FC<Props> = ({
             <ChevronDown size={20} color={colors.textSecondary} />
           </Pressable>
 
-          {canUseInstallments && (
-            <View style={[styles.installmentBlock, { borderBottomColor: colors.border }]}>
-              <Pressable
-                onPress={() => {
-                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-                  const next = !isInstallment;
-                  setIsInstallment(next);
-                  if (next) {
-                    setIsRecurring(false);
-                  }
-                }}
-                style={styles.installmentHeader}
-              >
-                <Layers
-                  size={24}
-                  color={
-                    isInstallment
-                      ? isDark
-                        ? colors.purpleDark
-                        : colors.purple
-                      : colors.textSecondary
-                  }
-                />
-                <Text style={[styles.rowLabel, { color: colors.textPrimary }]}>
-                  {t('installment.toggle')}
-                </Text>
-                <View
-                  style={[
-                    styles.pillToggle,
-                    {
-                      backgroundColor: isInstallment ? colors.purple : colors.surface,
-                      borderColor: isInstallment ? colors.purple : colors.border,
-                    },
-                  ]}
+          {canUseInstallments && (() => {
+            const installmentAccent = isDark ? colors.purpleDark : colors.purple;
+            return (
+              <View style={[styles.installmentBlock, { borderBottomColor: colors.border }]}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('installment.toggle')}
+                  accessibilityState={{ expanded: isInstallment }}
+                  onPress={() => {
+                    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                    const next = !isInstallment;
+                    setIsInstallment(next);
+                    if (next) {
+                      setIsRecurring(false);
+                    }
+                  }}
+                  style={styles.installmentHeader}
                 >
-                  <Text
-                    style={{
-                      fontSize: 12,
-                      fontWeight: '700',
-                      color: isInstallment ? '#FFFFFF' : colors.textSecondary,
-                    }}
+                  <Layers
+                    size={24}
+                    color={isInstallment ? installmentAccent : colors.textSecondary}
+                  />
+                  <Text style={[styles.rowLabel, { color: colors.textPrimary }]}>
+                    {t('installment.toggle')}
+                  </Text>
+                  <View
+                    style={[
+                      styles.pillToggle,
+                      {
+                        backgroundColor: isInstallment ? installmentAccent : colors.surface,
+                        borderColor: isInstallment ? installmentAccent : colors.border,
+                      },
+                    ]}
                   >
-                    {isInstallment ? `${installmentCount}x` : t('installment.off')}
-                  </Text>
-                </View>
-              </Pressable>
-
-              {isInstallment && (
-                <View style={styles.installmentBody}>
-                  <View style={styles.presetRow}>
-                    {[2, 3, 6, 10, 12].map((preset) => (
-                      <Pressable
-                        key={preset}
-                        onPress={() => setInstallmentCount(preset)}
-                        style={[
-                          styles.presetChip,
-                          {
-                            backgroundColor:
-                              installmentCount === preset ? colors.brand : colors.surface,
-                            borderColor: colors.border,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={{
-                            fontSize: 13,
-                            fontWeight: '700',
-                            color:
-                              installmentCount === preset
-                                ? colors.brandOn
-                                : colors.textPrimary,
-                          }}
-                        >
-                          {preset}x
-                        </Text>
-                      </Pressable>
-                    ))}
-                    <View style={[styles.miniStepper, { borderColor: colors.border }]}>
-                      <Pressable
-                        hitSlop={6}
-                        onPress={() => setInstallmentCount((c) => Math.max(2, c - 1))}
-                      >
-                        <Minus size={16} color={colors.textPrimary} />
-                      </Pressable>
-                      <Text style={[styles.miniStepperText, { color: colors.textPrimary }]}>
-                        {installmentCount}
-                      </Text>
-                      <Pressable
-                        hitSlop={6}
-                        onPress={() => setInstallmentCount((c) => Math.min(60, c + 1))}
-                      >
-                        <Plus size={16} color={colors.textPrimary} />
-                      </Pressable>
-                    </View>
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: '700',
+                        color: isInstallment
+                          ? getContrastOnHex(installmentAccent)
+                          : colors.textSecondary,
+                      }}
+                    >
+                      {isInstallment ? `${installmentCount}x` : t('installment.off')}
+                    </Text>
                   </View>
+                </Pressable>
 
-                  <View style={styles.modeRow}>
-                    {(['total', 'per_installment'] as const).map((mode) => {
-                      const active = installmentMode === mode;
-                      return (
-                        <Pressable
-                          key={mode}
-                          onPress={() => setInstallmentMode(mode)}
-                          style={[
-                            styles.modeChip,
-                            {
-                              backgroundColor: active ? colors.brand : colors.surface,
-                              borderColor: colors.border,
-                            },
-                          ]}
-                        >
-                          <Text
-                            style={{
-                              fontSize: 13,
-                              fontWeight: '600',
-                              color: active ? colors.brandOn : colors.textSecondary,
-                            }}
+                {isInstallment && (
+                  <View style={styles.installmentBody}>
+                    <View style={styles.presetRow}>
+                      {[2, 3, 6, 10, 12].map((preset) => {
+                        const active = installmentCount === preset;
+                        return (
+                          <Pressable
+                            key={preset}
+                            accessibilityRole="button"
+                            accessibilityLabel={`${preset}x`}
+                            accessibilityState={{ selected: active }}
+                            onPress={() => setInstallmentCount(preset)}
+                            style={[
+                              styles.presetChip,
+                              {
+                                backgroundColor: active ? colors.brand : colors.surface,
+                                borderColor: colors.border,
+                              },
+                            ]}
                           >
-                            {mode === 'total'
-                              ? t('installment.mode_total')
-                              : t('installment.mode_per')}
-                          </Text>
+                            <Text
+                              style={{
+                                fontSize: 13,
+                                fontWeight: '700',
+                                color: active ? colors.brandOn : colors.textPrimary,
+                              }}
+                            >
+                              {preset}x
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                      <View style={[styles.miniStepper, { borderColor: colors.border }]}>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={
+                            isPt ? 'Diminuir parcelas' : 'Decrease installments'
+                          }
+                          hitSlop={6}
+                          onPress={() => setInstallmentCount((c) => Math.max(2, c - 1))}
+                        >
+                          <Minus size={16} color={colors.textPrimary} />
                         </Pressable>
-                      );
-                    })}
-                  </View>
+                        <Text style={[styles.miniStepperText, { color: colors.textPrimary }]}>
+                          {installmentCount}
+                        </Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={
+                            isPt ? 'Aumentar parcelas' : 'Increase installments'
+                          }
+                          hitSlop={6}
+                          onPress={() => setInstallmentCount((c) => Math.min(60, c + 1))}
+                        >
+                          <Plus size={16} color={colors.textPrimary} />
+                        </Pressable>
+                      </View>
+                    </View>
 
-                  <Text style={[styles.installmentPreview, { color: colors.textSecondary }]}>
-                    {`${installmentPreview.count}x ${formatCurrency(
-                      installmentPreview.perInstallment,
-                      language
-                    )} · ${t('installment.total')}: ${formatCurrency(
-                      installmentPreview.totalAmount,
-                      language
-                    )}`}
-                  </Text>
-                </View>
-              )}
-            </View>
-          )}
+                    <View style={styles.modeRow}>
+                      {(['total', 'per_installment'] as const).map((mode) => {
+                        const active = installmentMode === mode;
+                        const modeLabel =
+                          mode === 'total'
+                            ? t('installment.mode_total')
+                            : t('installment.mode_per');
+                        return (
+                          <Pressable
+                            key={mode}
+                            accessibilityRole="button"
+                            accessibilityLabel={modeLabel}
+                            accessibilityState={{ selected: active }}
+                            onPress={() => setInstallmentMode(mode)}
+                            style={[
+                              styles.modeChip,
+                              {
+                                backgroundColor: active ? colors.brand : colors.surface,
+                                borderColor: colors.border,
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 13,
+                                fontWeight: '600',
+                                color: active ? colors.brandOn : colors.textSecondary,
+                              }}
+                            >
+                              {modeLabel}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+
+                    <Text style={[styles.installmentPreview, { color: colors.textSecondary }]}>
+                      {`${installmentPreview.count}x ${formatMoney(
+                        installmentPreview.perInstallment,
+                        language
+                      )} · ${t('installment.total')}: ${formatMoney(
+                        installmentPreview.totalAmount,
+                        language
+                      )}`}
+                    </Text>
+                  </View>
+                )}
+              </View>
+            );
+          })()}
 
           {canUseBillSplit && (
             <View style={[styles.installmentBlock, { borderBottomColor: colors.border }]}>
@@ -898,7 +936,7 @@ export const TransactionForm: React.FC<Props> = ({
                                   : 'bill_split.remainder_absorbs_other'
                               ),
                               {
-                                remainder: formatCurrency(
+                                remainder: formatMoney(
                                   splitResult.remainderCents / 100,
                                   language
                                 ),
@@ -1046,7 +1084,7 @@ export const TransactionForm: React.FC<Props> = ({
                               { color: colors.textPrimary, fontVariant: ['tabular-nums'] },
                             ]}
                           >
-                            {formatCurrency(splitResult.userShare, language)}
+                            {formatMoney(splitResult.userShare, language)}
                           </Text>
                         </View>
                         <View style={styles.splitPreviewRow}>
@@ -1061,7 +1099,7 @@ export const TransactionForm: React.FC<Props> = ({
                               { color: colors.textPrimary, fontVariant: ['tabular-nums'] },
                             ]}
                           >
-                            {formatCurrency(splitResult.othersTotal, language)}
+                            {formatMoney(splitResult.othersTotal, language)}
                           </Text>
                         </View>
                         {splitMode === 'equal' && splitResult.peopleCount > 2 && (() => {
@@ -1077,7 +1115,7 @@ export const TransactionForm: React.FC<Props> = ({
                             >
                               {interpolate(t('bill_split.per_other_hint'), {
                                 count: String(othersCount),
-                                amount: `${isExact ? '' : '~'}${formatCurrency(
+                                amount: `${isExact ? '' : '~'}${formatMoney(
                                   splitResult.perOtherShare,
                                   language
                                 )}`,
@@ -1094,8 +1132,8 @@ export const TransactionForm: React.FC<Props> = ({
                           >
                             {interpolate(t('bill_split.installment_preview'), {
                               count: String(splitInstallmentPreview.count),
-                              per: formatCurrency(splitInstallmentPreview.perInstallment, language),
-                              total: formatCurrency(splitInstallmentPreview.totalAmount, language),
+                              per: formatMoney(splitInstallmentPreview.perInstallment, language),
+                              total: formatMoney(splitInstallmentPreview.totalAmount, language),
                             })}
                           </Text>
                         )}
@@ -1121,6 +1159,8 @@ export const TransactionForm: React.FC<Props> = ({
             !(canUseInstallments && isInstallment) && (
               <Pressable
                 onPress={() => setActiveModal('repeat')}
+                accessibilityRole="button"
+                accessibilityLabel={`${t('form.repeat')}: ${repeatLabel}`}
                 style={[styles.row, { borderBottomColor: colors.border }]}
               >
                 <RotateCw size={24} color={colors.textSecondary} />
@@ -1132,7 +1172,12 @@ export const TransactionForm: React.FC<Props> = ({
 
           {isRecurring && (
             <View style={[styles.recurrenceRow, { borderBottomColor: colors.border }]}>
-              <Pressable onPress={() => setActiveModal('until')} style={styles.recurrenceLeft}>
+              <Pressable
+                onPress={() => setActiveModal('until')}
+                accessibilityRole="button"
+                accessibilityLabel={`${t('form.until_title')}: ${untilLabel}`}
+                style={styles.recurrenceLeft}
+              >
                 <Text style={[styles.rowLabel, { color: colors.textPrimary }]}>{untilLabel}</Text>
                 <ChevronDown size={20} color={colors.textSecondary} />
               </Pressable>
@@ -1140,6 +1185,8 @@ export const TransactionForm: React.FC<Props> = ({
                 <View style={[styles.counter, { borderLeftColor: colors.border }]}>
                   <Pressable
                     hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={isPt ? 'Diminuir repetições' : 'Decrease repetitions'}
                     onPress={() => setRecurringCount((c) => Math.max(2, c - 1))}
                   >
                     <Minus size={20} color={colors.textSecondary} />
@@ -1149,6 +1196,8 @@ export const TransactionForm: React.FC<Props> = ({
                   </Text>
                   <Pressable
                     hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={isPt ? 'Aumentar repetições' : 'Increase repetitions'}
                     onPress={() => setRecurringCount((c) => (c || 2) + 1)}
                   >
                     <Plus size={20} color={colors.textPrimary} />
@@ -1160,10 +1209,12 @@ export const TransactionForm: React.FC<Props> = ({
 
           <Pressable
             onPress={() => setActiveModal('tags')}
+            accessibilityRole="button"
+            accessibilityLabel={`${t('form.tags')}: ${selectedTag ? selectedTag.name : t('form.no_tag')}`}
             style={[styles.row, { borderBottomColor: colors.border }]}
           >
             {selectedTag ? (
-              <TagTrapezoid color={selectedTag.color || '#E0E0E0'} size={18} />
+              <TagTrapezoid color={selectedTag.color || colors.textSecondary} size={18} />
             ) : (
               <Square size={24} color={colors.textSecondary} />
             )}
@@ -1179,7 +1230,10 @@ export const TransactionForm: React.FC<Props> = ({
                       { backgroundColor: colors.surface, borderColor: colors.border },
                     ]}
                   >
-                    <TagTrapezoid color={autoMatchedTag.color || '#ADE695'} size={11} />
+                    <TagTrapezoid
+                      color={autoMatchedTag.color || (isDark ? colors.greenDark : colors.green)}
+                      size={11}
+                    />
                     <Text
                       numberOfLines={1}
                       style={[styles.autoTagBadgeText, { color: colors.textSecondary }]}
@@ -1201,6 +1255,12 @@ export const TransactionForm: React.FC<Props> = ({
         <View style={styles.footer}>
           <Pressable
             onPress={handleSubmit}
+            accessibilityRole="button"
+            accessibilityLabel={
+              initialData?.id
+                ? t('form.save')
+                : `${t('form.add_prefix')} ${t(selectedType.labelKey).toLowerCase()}`
+            }
             style={({ pressed }) => [
               styles.submitBtn,
               {
@@ -1225,6 +1285,8 @@ export const TransactionForm: React.FC<Props> = ({
           {onDuplicate && (
             <Pressable
               onPress={onDuplicate}
+              accessibilityRole="button"
+              accessibilityLabel={t('form.duplicate')}
               style={({ pressed }) => [
                 styles.duplicateBtn,
                 {
@@ -1241,8 +1303,15 @@ export const TransactionForm: React.FC<Props> = ({
             </Pressable>
           )}
           {onDelete && (
-            <Pressable onPress={onDelete} style={styles.deleteBtn}>
-              <Text style={styles.deleteText}>{t('form.delete')}</Text>
+            <Pressable
+              onPress={onDelete}
+              accessibilityRole="button"
+              accessibilityLabel={t('form.delete')}
+              style={({ pressed }) => [styles.deleteBtn, { opacity: pressed ? 0.7 : 1 }]}
+            >
+              <Text style={[styles.deleteText, { color: isDark ? colors.redDark : colors.red }]}>
+                {t('form.delete')}
+              </Text>
             </Pressable>
           )}
         </View>
@@ -1283,7 +1352,12 @@ export const TransactionForm: React.FC<Props> = ({
                   setActiveModal(null);
                 }}
               >
-                <View style={[styles.cardDot, { backgroundColor: c.color || colors.purple }]} />
+                <View
+                  style={[
+                    styles.cardDot,
+                    { backgroundColor: c.color || (isDark ? colors.purpleDark : colors.purple) },
+                  ]}
+                />
                 <Text style={[styles.modalOptionText, { color: colors.textPrimary, flex: 1 }]}>
                   {c.name}
                 </Text>
@@ -1422,7 +1496,7 @@ export const TransactionForm: React.FC<Props> = ({
                   setActiveModal(null);
                 }}
               >
-                <TagTrapezoid color={tag.color || '#E0E0E0'} size={18} />
+                <TagTrapezoid color={tag.color || colors.textSecondary} size={18} />
                 <Text style={[styles.modalOptionText, { color: colors.textPrimary, flex: 1 }]}>
                   {tag.name}
                 </Text>
@@ -1542,7 +1616,7 @@ const styles = StyleSheet.create({
   },
   duplicateText: { fontSize: 16, fontWeight: '600' },
   deleteBtn: { width: '100%', padding: 16, marginTop: 12, alignItems: 'center' },
-  deleteText: { color: '#F43F5E', fontSize: 16, fontWeight: '600' },
+  deleteText: { fontSize: 16, fontWeight: '600' },
   modalBody: { padding: 22, paddingBottom: 28 },
   modalHeader: {
     flexDirection: 'row',

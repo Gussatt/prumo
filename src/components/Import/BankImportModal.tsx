@@ -23,6 +23,7 @@ import type { Transaction } from '../../db/db';
 import { useAuth } from '../../context/AuthContext';
 import { useFinanceData } from '../../context/FinanceDataContext';
 import { useLanguage } from '../../context/LanguageContext';
+import { usePrivacy } from '../../context/PrivacyContext';
 import { softDeleteTransactions } from '../../hooks/useTransaction';
 import { commitBankImport, loadImportedStatementRefs } from '../../services/bankImportCommit';
 import { useAppTheme } from '../../styles/theme';
@@ -35,7 +36,7 @@ import {
   type BankImportPreviewItem,
   type BankStatementParseResult,
 } from '../../utils/bankImport';
-import { formatCurrency } from '../../utils/format';
+import { hexToRgba } from '../../utils/color';
 import { interpolate } from '../../utils/interpolate';
 import { AppIcon, type AppIconName } from '../AppIcon';
 import { ResponsiveModal } from '../ui/ResponsiveModal';
@@ -78,6 +79,7 @@ function formatDisplayDate(dateYmd: string, language: 'pt' | 'en'): string {
 export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClose }) => {
   const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
+  const { formatMoney } = usePrivacy();
   const { user, syncNow } = useAuth();
   const { transactions, tags, tagKeywords, creditCards } = useFinanceData();
   const { width } = useWindowDimensions();
@@ -408,7 +410,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
             styles.rowCard,
             {
               backgroundColor: colors.bg,
-              borderColor: item.selected ? colors.border : `${colors.border}`,
+              borderColor: colors.border,
               opacity: item.selected ? 1 : 0.68,
             },
           ]}
@@ -422,15 +424,16 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                 description: item.description,
               })}
               hitSlop={8}
-              style={[
+              style={({ pressed }) => [
                 styles.checkbox,
                 {
                   borderColor: item.selected ? colors.primary : colors.textSecondary,
                   backgroundColor: item.selected ? colors.primary : 'transparent',
+                  opacity: pressed ? 0.75 : 1,
                 },
               ]}
             >
-              {item.selected && <Check size={13} color={isDark ? '#000' : '#fff'} strokeWidth={3} />}
+              {item.selected && <Check size={13} color={colors.bg} strokeWidth={3} />}
             </Pressable>
 
             <View style={styles.rowMain}>
@@ -443,7 +446,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                 </Text>
                 <Text style={[styles.rowAmount, { color: amountColor }]}>
                   {isIncome ? '+' : '-'}
-                  {formatCurrency(item.amount, language)}
+                  {formatMoney(item.amount, language)}
                 </Text>
               </View>
 
@@ -457,8 +460,8 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                     style={[
                       styles.statusBadge,
                       {
-                        backgroundColor: `${colors.amber}22`,
-                        borderColor: `${colors.amber}66`,
+                        backgroundColor: hexToRgba(colors.amber, 0.13),
+                        borderColor: hexToRgba(colors.amber, 0.4),
                       },
                     ]}
                   >
@@ -498,11 +501,12 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                   accessibilityLabel={interpolate(t('bank_import.a11y_change_type'), {
                     description: item.description,
                   })}
-                  style={[
+                  style={({ pressed }) => [
                     styles.controlPill,
                     {
                       backgroundColor: isTypeExpanded ? colors.brandSoft : colors.surface,
                       borderColor: isTypeExpanded ? colors.brand : colors.border,
+                      opacity: pressed ? 0.8 : 1,
                     },
                   ]}
                 >
@@ -524,19 +528,20 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                   accessibilityLabel={interpolate(t('bank_import.a11y_change_tag'), {
                     description: item.description,
                   })}
-                  style={[
+                  style={({ pressed }) => [
                     styles.controlPill,
                     {
                       backgroundColor: isTagExpanded
                         ? colors.brandSoft
                         : item.tagColor
-                          ? `${item.tagColor}24`
+                          ? hexToRgba(item.tagColor, 0.14)
                           : colors.surface,
                       borderColor: isTagExpanded
                         ? colors.brand
                         : item.tagColor
-                          ? `${item.tagColor}66`
+                          ? hexToRgba(item.tagColor, 0.4)
                           : colors.border,
+                      opacity: pressed ? 0.8 : 1,
                     },
                   ]}
                 >
@@ -577,18 +582,20 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                         key={typeOption}
                         onPress={() => handleRowTypeChange(item.key, typeOption)}
                         accessibilityRole="button"
-                        style={[
+                        accessibilityState={{ selected: active }}
+                        style={({ pressed }) => [
                           styles.inlineChoiceChip,
                           {
                             backgroundColor: active ? colors.primary : colors.surface,
                             borderColor: active ? colors.primary : colors.border,
+                            opacity: pressed ? 0.8 : 1,
                           },
                         ]}
                       >
                         <Text
                           style={[
                             styles.inlineChoiceText,
-                            { color: active ? (isDark ? '#000' : '#fff') : colors.textPrimary },
+                            { color: active ? colors.bg : colors.textPrimary },
                           ]}
                         >
                           {t(TYPE_LABEL_KEY[typeOption])}
@@ -604,11 +611,13 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                   <Pressable
                     onPress={() => handleRowTagChange(item.key, null)}
                     accessibilityRole="button"
-                    style={[
+                    accessibilityState={{ selected: item.tagId === null }}
+                    style={({ pressed }) => [
                       styles.inlineChoiceChip,
                       {
                         backgroundColor: item.tagId === null ? colors.primary : colors.surface,
                         borderColor: item.tagId === null ? colors.primary : colors.border,
+                        opacity: pressed ? 0.8 : 1,
                       },
                     ]}
                   >
@@ -616,12 +625,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                       style={[
                         styles.inlineChoiceText,
                         {
-                          color:
-                            item.tagId === null
-                              ? isDark
-                                ? '#000'
-                                : '#fff'
-                              : colors.textSecondary,
+                          color: item.tagId === null ? colors.bg : colors.textSecondary,
                         },
                       ]}
                     >
@@ -635,11 +639,17 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                         key={tag.id}
                         onPress={() => handleRowTagChange(item.key, tag.id)}
                         accessibilityRole="button"
-                        style={[
+                        accessibilityState={{ selected: active }}
+                        style={({ pressed }) => [
                           styles.inlineChoiceChip,
                           {
-                            backgroundColor: active ? colors.primary : `${tag.color}20`,
-                            borderColor: active ? colors.primary : `${tag.color}70`,
+                            backgroundColor: active
+                              ? colors.primary
+                              : hexToRgba(tag.color, 0.13),
+                            borderColor: active
+                              ? colors.primary
+                              : hexToRgba(tag.color, 0.44),
+                            opacity: pressed ? 0.8 : 1,
                           },
                         ]}
                       >
@@ -647,7 +657,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                         <Text
                           style={[
                             styles.inlineChoiceText,
-                            { color: active ? (isDark ? '#000' : '#fff') : colors.textPrimary },
+                            { color: active ? colors.bg : colors.textPrimary },
                           ]}
                         >
                           {tag.name}
@@ -678,6 +688,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
       colors.textPrimary,
       colors.textSecondary,
       expandedControl,
+      formatMoney,
       handleRowTagChange,
       handleRowTypeChange,
       handleToggleRow,
@@ -716,7 +727,10 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
             disabled={isImporting}
             accessibilityRole="button"
             accessibilityLabel={t('common.close')}
-            style={[styles.closeBtn, { backgroundColor: colors.surface }]}
+            style={({ pressed }) => [
+              styles.closeBtn,
+              { backgroundColor: colors.surface, opacity: pressed ? 0.75 : 1 },
+            ]}
           >
             <X size={20} color={colors.textPrimary} />
           </Pressable>
@@ -769,6 +783,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                 numberOfLines={6}
                 placeholder={t('bank_import.paste_placeholder')}
                 placeholderTextColor={colors.textSecondary}
+                accessibilityLabel={t('bank_import.paste_label')}
                 autoCapitalize="none"
                 autoCorrect={false}
                 style={[
@@ -786,7 +801,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
               <View
                 style={[
                   styles.errorBanner,
-                  { backgroundColor: `${dangerColor}14`, borderColor: dangerColor },
+                  { backgroundColor: hexToRgba(dangerColor, 0.08), borderColor: dangerColor },
                 ]}
               >
                 <AlertTriangle size={16} color={dangerColor} />
@@ -800,15 +815,15 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
               }}
               disabled={!rawInput.trim() || isParsing}
               accessibilityRole="button"
-              style={[
+              style={({ pressed }) => [
                 styles.primaryCta,
                 {
                   backgroundColor: colors.primary,
-                  opacity: rawInput.trim() && !isParsing ? 1 : 0.45,
+                  opacity: rawInput.trim() && !isParsing ? (pressed ? 0.85 : 1) : 0.45,
                 },
               ]}
             >
-              <Text style={[styles.primaryCtaText, { color: isDark ? '#000' : '#fff' }]}>
+              <Text style={[styles.primaryCtaText, { color: colors.bg }]}>
                 {t('bank_import.parse_btn')}
               </Text>
             </Pressable>
@@ -836,7 +851,9 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
               <Pressable
                 onPress={handleChangeSource}
                 disabled={isImporting}
+                hitSlop={8}
                 accessibilityRole="button"
+                style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
               >
                 <Text style={[styles.changeSourceLink, { color: colors.brandText }]}>
                   {t('bank_import.change_source')}
@@ -888,7 +905,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                     { color: isDark ? colors.greenDark : colors.green },
                   ]}
                 >
-                  +{formatCurrency(summary.selectedInflowTotal, language)}
+                  +{formatMoney(summary.selectedInflowTotal, language)}
                 </Text>
                 <Text
                   style={[
@@ -896,7 +913,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                     { color: isDark ? colors.redDark : colors.red },
                   ]}
                 >
-                  -{formatCurrency(summary.selectedOutflowTotal, language)}
+                  -{formatMoney(summary.selectedOutflowTotal, language)}
                 </Text>
               </View>
 
@@ -922,18 +939,19 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                         onPress={() => handleBatchOutflowTypeChange(typeOpt)}
                         accessibilityRole="button"
                         accessibilityState={{ selected: active }}
-                        style={[
+                        style={({ pressed }) => [
                           styles.segmentBtn,
                           {
                             backgroundColor: active ? colors.primary : colors.bg,
                             borderColor: active ? colors.primary : colors.border,
+                            opacity: pressed ? 0.8 : 1,
                           },
                         ]}
                       >
                         <Text
                           style={[
                             styles.segmentBtnText,
-                            { color: active ? (isDark ? '#000' : '#fff') : colors.textPrimary },
+                            { color: active ? colors.bg : colors.textPrimary },
                           ]}
                         >
                           {t(TYPE_LABEL_KEY[typeOpt])}
@@ -963,11 +981,12 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                     onPress={() => handleSelectCard(null)}
                     accessibilityRole="button"
                     accessibilityState={{ selected: selectedCardId === null }}
-                    style={[
+                    style={({ pressed }) => [
                       styles.cardChip,
                       {
                         backgroundColor: selectedCardId === null ? colors.primary : colors.bg,
                         borderColor: selectedCardId === null ? colors.primary : colors.border,
+                        opacity: pressed ? 0.8 : 1,
                       },
                     ]}
                   >
@@ -976,11 +995,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                         styles.cardChipText,
                         {
                           color:
-                            selectedCardId === null
-                              ? isDark
-                                ? '#000'
-                                : '#fff'
-                              : colors.textSecondary,
+                            selectedCardId === null ? colors.bg : colors.textSecondary,
                         },
                       ]}
                     >
@@ -996,11 +1011,12 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                         onPress={() => handleSelectCard(card.id)}
                         accessibilityRole="button"
                         accessibilityState={{ selected: active }}
-                        style={[
+                        style={({ pressed }) => [
                           styles.cardChip,
                           {
                             backgroundColor: active ? colors.primary : colors.bg,
                             borderColor: active ? colors.primary : colors.border,
+                            opacity: pressed ? 0.8 : 1,
                           },
                         ]}
                       >
@@ -1010,7 +1026,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                         <Text
                           style={[
                             styles.cardChipText,
-                            { color: active ? (isDark ? '#000' : '#fff') : colors.textPrimary },
+                            { color: active ? colors.bg : colors.textPrimary },
                           ]}
                         >
                           {card.name}
@@ -1058,11 +1074,12 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                       onPress={() => setFilter(pill.id)}
                       accessibilityRole="button"
                       accessibilityState={{ selected: active }}
-                      style={[
+                      style={({ pressed }) => [
                         styles.filterPill,
                         {
                           backgroundColor: active ? colors.brandSoft : colors.surface,
                           borderColor: active ? colors.brand : colors.border,
+                          opacity: pressed ? 0.8 : 1,
                         },
                       ]}
                     >
@@ -1079,7 +1096,12 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                 })}
               </View>
 
-              <Pressable onPress={handleSelectNewOrClear} accessibilityRole="button">
+              <Pressable
+                onPress={handleSelectNewOrClear}
+                hitSlop={8}
+                accessibilityRole="button"
+                style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
+              >
                 <Text style={[styles.quickSelectText, { color: colors.brandText }]}>
                   {summary.selectedCount > 0
                     ? t('bank_import.clear_selection')
@@ -1096,7 +1118,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
               initialNumToRender={25}
               maxToRenderPerBatch={25}
               windowSize={7}
-              style={[styles.listContainer, { maxHeight: isDesktop ? 340 : 280 }]}
+              style={[styles.listContainer, { maxHeight: isDesktop ? 420 : 320 }]}
               contentContainerStyle={styles.listContent}
               ListEmptyComponent={
                 <Text style={[styles.emptyListText, { color: colors.textSecondary }]}>
@@ -1109,7 +1131,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
               <View
                 style={[
                   styles.errorBanner,
-                  { backgroundColor: `${dangerColor}14`, borderColor: dangerColor },
+                  { backgroundColor: hexToRgba(dangerColor, 0.08), borderColor: dangerColor },
                 ]}
               >
                 <AlertTriangle size={16} color={dangerColor} />
@@ -1123,9 +1145,13 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                 onPress={handleClose}
                 disabled={isImporting}
                 accessibilityRole="button"
-                style={[
+                style={({ pressed }) => [
                   styles.cancelBtn,
-                  { borderColor: colors.border, backgroundColor: colors.bg },
+                  {
+                    borderColor: colors.border,
+                    backgroundColor: colors.bg,
+                    opacity: pressed ? 0.8 : 1,
+                  },
                 ]}
               >
                 <Text style={[styles.cancelBtnText, { color: colors.textPrimary }]}>
@@ -1139,15 +1165,16 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                 }}
                 disabled={summary.selectedCount === 0 || isImporting}
                 accessibilityRole="button"
-                style={[
+                style={({ pressed }) => [
                   styles.confirmBtn,
                   {
                     backgroundColor: colors.primary,
-                    opacity: summary.selectedCount > 0 && !isImporting ? 1 : 0.45,
+                    opacity:
+                      summary.selectedCount > 0 && !isImporting ? (pressed ? 0.85 : 1) : 0.45,
                   },
                 ]}
               >
-                <Text style={[styles.confirmBtnText, { color: isDark ? '#000' : '#fff' }]}>
+                <Text style={[styles.confirmBtnText, { color: colors.bg }]}>
                   {importCtaLabel}
                 </Text>
               </Pressable>

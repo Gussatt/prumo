@@ -60,7 +60,10 @@ function ErrorFallback({
           <Pressable
             onPress={onReset}
             accessibilityRole="button"
-            style={[styles.primaryBtn, { backgroundColor: colors.brand }]}
+            style={({ pressed }) => [
+              styles.primaryBtn,
+              { backgroundColor: colors.brand, opacity: pressed ? 0.85 : 1 },
+            ]}
           >
             <Text style={[styles.primaryBtnText, { color: colors.brandOn }]}>
               {t('error_boundary.retry')}
@@ -70,9 +73,13 @@ function ErrorFallback({
             <Pressable
               onPress={handleReload}
               accessibilityRole="button"
-              style={[
+              style={({ pressed }) => [
                 styles.secondaryBtn,
-                { backgroundColor: colors.surface, borderColor: colors.border },
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: colors.border,
+                  opacity: pressed ? 0.8 : 1,
+                },
               ]}
             >
               <Text style={[styles.secondaryBtnText, { color: colors.textPrimary }]}>

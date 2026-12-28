@@ -29,6 +29,7 @@ import * as Crypto from 'expo-crypto';
 import { db, nowIso } from '../../db/db';
 import { useAppTheme, type AppColors } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
+import { usePrivacy } from '../../context/PrivacyContext';
 import { useFinanceData } from '../../context/FinanceDataContext';
 import { ResponsiveModal } from '../ui/ResponsiveModal';
 import { appAlert } from '../ui/AppAlertHost';
@@ -36,7 +37,8 @@ import { showToast } from '../ui/ToastHost';
 import { AppIcon, type AppIconName } from '../AppIcon';
 import { TagTrapezoid } from '../Ledger/TagTrapezoid';
 import { CalendarPicker } from './CalendarPicker';
-import { formatAmountDigits, formatCurrency } from '../../utils/format';
+import { getContrastOnHex } from '../../utils/color';
+import { formatAmountDigits } from '../../utils/format';
 import { toDateKey, toLocalNoonDate } from '../../utils/dateKey';
 import { interpolate } from '../../utils/interpolate';
 import { computeRecentPresets } from '../../utils/recentPresets';
@@ -135,19 +137,6 @@ function getTypeColor(type: MovementType, colors: AppColors, isDark: boolean): s
   }
 }
 
-function getContrastOnHex(hex: string): string {
-  const clean = hex.replace('#', '');
-  if (clean.length !== 6) return '#FFFFFF';
-  const toLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
-  const r = toLinear(parseInt(clean.slice(0, 2), 16) / 255);
-  const g = toLinear(parseInt(clean.slice(2, 4), 16) / 255);
-  const b = toLinear(parseInt(clean.slice(4, 6), 16) / 255);
-  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  const whiteContrast = 1.05 / (lum + 0.05);
-  const darkContrast = (lum + 0.05) / 0.05;
-  return whiteContrast >= darkContrast ? '#FFFFFF' : '#111111';
-}
-
 export const MovementModal: React.FC<MovementModalProps> = ({
   visible,
   onClose,
@@ -158,6 +147,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
 }) => {
   const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
+  const { formatMoney } = usePrivacy();
   const isPt = language === 'pt';
 
   const { transactions, tags, tagKeywords, creditCards: cards } = useFinanceData();
@@ -574,7 +564,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                     {preset.description}
                   </Text>
                   <Text style={[styles.presetAmount, { color: colors.textSecondary }]}>
-                    {formatCurrency(preset.amount, language)}
+                    {formatMoney(preset.amount, language)}
                   </Text>
                 </Pressable>
               ))}
@@ -636,7 +626,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                     ]}
                   >
                     <Text style={[styles.pasteApplyText, { color: colors.brandOn }]}>
-                      {`${t('form.paste_receipt_apply')} · ${parsedReceipt.description} (${formatCurrency(parsedReceipt.amount, language)})`}
+                      {`${t('form.paste_receipt_apply')} · ${parsedReceipt.description} (${formatMoney(parsedReceipt.amount, language)})`}
                     </Text>
                   </Pressable>
                 )}
@@ -907,7 +897,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
               </Pressable>
               <Text numberOfLines={1} style={[styles.stepperLabel, { color: colors.textPrimary }]}>
                 {installmentCount} {isPt ? 'de' : 'of'}{' '}
-                {formatCurrency(installmentPreview.perInstallment, language)}
+                {formatMoney(installmentPreview.perInstallment, language)}
               </Text>
               <Pressable
                 onPress={() => setInstallmentCount((c) => Math.min(60, c + 1))}
