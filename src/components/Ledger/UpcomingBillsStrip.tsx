@@ -25,6 +25,7 @@ import { usePrivacy } from '../../context/PrivacyContext';
 import type { Language } from '../../context/translations';
 import { getDateLocale } from '../../utils/format';
 import { BALANCE_THRESHOLDS, getBalanceSemaphore } from '../../utils/balanceStatus';
+import { hexToRgba } from '../../utils/color';
 import { parseDateKey } from '../../utils/dateKey';
 import { interpolate } from '../../utils/interpolate';
 import type {
@@ -43,15 +44,6 @@ export interface UpcomingBillsStripProps {
 }
 
 type WebPressableState = PressableStateCallbackType & { hovered?: boolean };
-
-function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.replace('#', '');
-  if (clean.length !== 6) return `rgba(128, 128, 128, ${alpha})`;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
 
 function formatShortDueDate(dueDateKey: string, language: Language): string {
   const parsed = parseDateKey(dueDateKey);

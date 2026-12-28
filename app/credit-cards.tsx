@@ -43,6 +43,12 @@ import { MOTION } from '../src/utils/motionConfig';
 import { MovementModal } from '../src/components/Forms/MovementModal';
 import { StatementTransactionsDrawer } from '../src/components/CreditCards/StatementTransactionsDrawer';
 import { InstallmentPayoffSection } from '../src/components/CreditCards/InstallmentPayoffSection';
+import {
+  compositeHex,
+  ensureBadgeTextTone,
+  getSwatchIconColor,
+  hexToRgba,
+} from '../src/utils/color';
 import { getDateLocale } from '../src/utils/format';
 import { parseDateKey, toDateKey } from '../src/utils/dateKey';
 import { interpolate } from '../src/utils/interpolate';
@@ -62,50 +68,6 @@ const CARD_COLORS = ['#F59E0B', '#9333EA', '#E11D48', '#16A34A', '#EA580C', '#57
 type WebPressableState = PressableStateCallbackType & {
   hovered?: boolean;
 };
-
-function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.replace('#', '');
-  if (clean.length !== 6) return `rgba(128, 128, 128, ${alpha})`;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
-function relativeLuminance(r: number, g: number, b: number): number {
-  const ch = (v: number) => {
-    const s = v / 255;
-    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-  };
-  return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
-}
-
-function ensureBadgeTextTone(hex: string, isDark: boolean): string {
-  const clean = hex.replace('#', '');
-  if (clean.length !== 6) return hex;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  const target = isDark ? 255 : 0;
-  const amt = 0.2;
-  const toHex = (v: number) =>
-    Math.max(0, Math.min(255, Math.round(v)))
-      .toString(16)
-      .padStart(2, '0');
-  return `#${toHex(r + (target - r) * amt)}${toHex(g + (target - g) * amt)}${toHex(b + (target - b) * amt)}`;
-}
-
-function getSwatchIconColor(hex: string): string {
-  const clean = hex.replace('#', '');
-  if (clean.length !== 6) return '#FFFFFF';
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  const lum = relativeLuminance(r, g, b);
-  const darkContrast = (lum + 0.05) / (0.008 + 0.05);
-  const whiteContrast = (1.0 + 0.05) / (lum + 0.05);
-  return darkContrast > whiteContrast ? '#1C1612' : '#FFFFFF';
-}
 
 function formatShortDate(dateKey: string, language: Language): string {
   const parsed = parseDateKey(dateKey);
@@ -378,9 +340,21 @@ export default function CreditCardsScreen() {
   const highColor = isDark ? colors.pinkDark : colors.pink;
   const cardFallbackColor = isDark ? colors.purpleDark : colors.purple;
   const pillAlpha = isDark ? 0.18 : 0.12;
-  const dangerBadgeText = ensureBadgeTextTone(dangerColor, isDark);
-  const healthyBadgeText = ensureBadgeTextTone(healthyColor, isDark);
-  const highBadgeText = ensureBadgeTextTone(highColor, isDark);
+  const dangerBadgeText = ensureBadgeTextTone(
+    dangerColor,
+    compositeHex(dangerColor, colors.cardBg, pillAlpha),
+    isDark,
+  );
+  const healthyBadgeText = ensureBadgeTextTone(
+    healthyColor,
+    compositeHex(healthyColor, colors.cardBg, pillAlpha),
+    isDark,
+  );
+  const highBadgeText = ensureBadgeTextTone(
+    highColor,
+    compositeHex(highColor, colors.cardBg, pillAlpha),
+    isDark,
+  );
 
   const getUrgencyPalette = (urgency: CountdownUrgency) => {
     if (urgency === 'today') {

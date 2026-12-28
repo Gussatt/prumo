@@ -1,6 +1,7 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import { useAppTheme } from '../../styles/theme';
+import { useLanguage } from '../../context/LanguageContext';
 
 interface TodayCalendarIconProps {
   day?: number;
@@ -12,17 +13,19 @@ interface TodayCalendarIconProps {
  * and crisp tabular day numeral.
  */
 export const TodayCalendarIcon = React.memo<TodayCalendarIconProps>(({ day, size = 'md' }) => {
-  const { colors, isDark } = useAppTheme();
+  const { colors } = useAppTheme();
+  const { t } = useLanguage();
   const displayDay = day ?? new Date().getDate();
   const isSm = size === 'sm';
 
   return (
     <View
+      accessibilityLabel={`${t('desktop.go_today')} ${displayDay}`}
       style={[
         isSm ? styles.badgeSm : styles.badgeMd,
         {
-          backgroundColor: isDark ? '#FAF6F0' : '#FFFFFF',
-          borderColor: isDark ? 'rgba(250, 246, 240, 0.14)' : 'rgba(31, 26, 23, 0.10)',
+          backgroundColor: colors.cardBg,
+          borderColor: colors.border,
         },
       ]}
     >
@@ -33,7 +36,12 @@ export const TodayCalendarIcon = React.memo<TodayCalendarIconProps>(({ day, size
         ]}
       />
       <View style={styles.body}>
-        <Text style={isSm ? styles.dayTextSm : styles.dayTextMd}>
+        <Text
+          style={[
+            isSm ? styles.dayTextSm : styles.dayTextMd,
+            { color: colors.textPrimary },
+          ]}
+        >
           {displayDay}
         </Text>
       </View>
@@ -72,15 +80,13 @@ const styles = StyleSheet.create({
   dayTextSm: {
     fontSize: 10.5,
     lineHeight: 11.5,
-    fontWeight: '800',
-    color: '#1F1A17',
+    fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
   dayTextMd: {
     fontSize: 12.5,
     lineHeight: 13.5,
-    fontWeight: '800',
-    color: '#1F1A17',
+    fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
 });

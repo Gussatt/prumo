@@ -29,6 +29,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { usePrivacy } from '../../context/PrivacyContext';
 import { restoreTransactions, softDeleteTransactions } from '../../hooks/useTransaction';
 import { useAppTheme } from '../../styles/theme';
+import { ensureBadgeTextTone } from '../../utils/color';
 import { getDateKey } from '../../utils/dateKey';
 import {
   detectDuplicateTransactions,
@@ -77,16 +78,6 @@ function formatDateDisplay(dateValue: Date | string, language: 'pt' | 'en'): str
   if (parts.length !== 3) return key;
   const [y, m, d] = parts;
   return language === 'en' ? `${m}/${d}/${y}` : `${d}/${m}/${y}`;
-}
-
-function darkenHex(hex: string, factor: number): string {
-  const match = /^#([0-9a-f]{6})$/i.exec(hex);
-  if (!match) return hex;
-  const raw = match[1];
-  const r = Math.max(0, Math.min(255, Math.round(parseInt(raw.slice(0, 2), 16) * factor)));
-  const g = Math.max(0, Math.min(255, Math.round(parseInt(raw.slice(2, 4), 16) * factor)));
-  const b = Math.max(0, Math.min(255, Math.round(parseInt(raw.slice(4, 6), 16) * factor)));
-  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
 }
 
 export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
@@ -565,9 +556,17 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
       : interpolate(t('dupes.summary_count_many'), { count: effectiveDuplicateCount });
 
   const undoBgColor = isDark ? colors.surface : colors.primary;
-  const undoTextColor = isDark ? colors.textPrimary : '#FFFFFF';
-  const dangerColor = isDark ? colors.redDark : darkenHex(colors.red, 0.72);
-  const safeGreen = isDark ? colors.greenDark : darkenHex(colors.green, 0.68);
+  const undoTextColor = isDark ? colors.textPrimary : colors.bg;
+  const dangerColor = ensureBadgeTextTone(
+    isDark ? colors.redDark : colors.red,
+    colors.surface,
+    isDark,
+  );
+  const safeGreen = ensureBadgeTextTone(
+    isDark ? colors.greenDark : colors.green,
+    colors.surface,
+    isDark,
+  );
 
   return (
     <ResponsiveModal visible={visible} onClose={handleClose} maxWidth={540}>

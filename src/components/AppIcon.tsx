@@ -22,6 +22,7 @@ import {
   User,
 } from 'lucide-react-native';
 import { useAppTheme } from '../styles/theme';
+import { getContrastOnHex } from '../utils/color';
 
 export type AppIconName =
   | 'add_tags'
@@ -105,7 +106,7 @@ const UTILITY_ICONS: Record<string, React.ComponentType<GlyphIconProps>> = {
 };
 
 /**
- * Original Prumo icon component built on Lucide glyphs and soft-tinted squircle movement badges.
+ * Original Prumo icon component built on Lucide glyphs and circular movement badges.
  */
 export const AppIcon: React.FC<AppIconProps> = ({
   name,
@@ -124,11 +125,7 @@ export const AppIcon: React.FC<AppIconProps> = ({
   if (badge) {
     const { Icon, pickColor } = badge;
     const baseHex = pickColor(colors, useDark);
-    const isLightFill =
-      baseHex.toUpperCase() === '#FBBF24' ||
-      baseHex.toUpperCase() === '#F59E0B' ||
-      baseHex.toUpperCase() === '#FDE68A';
-    const fg = color ?? (isLightFill ? '#1C1612' : '#FFFFFF');
+    const fg = color ?? getContrastOnHex(baseHex);
     const bg = baseHex;
     const glyphSize = Math.max(10, Math.round(resolvedSize * 0.56));
     return (

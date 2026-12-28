@@ -20,7 +20,8 @@ import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
 import { usePrivacy } from '../../context/PrivacyContext';
 import type { Language } from '../../context/translations';
-import { formatCurrency, getDateLocale } from '../../utils/format';
+import { compositeHex, ensureBadgeTextTone, hexToRgba } from '../../utils/color';
+import { getDateLocale } from '../../utils/format';
 import { parseDateKey } from '../../utils/dateKey';
 import {
   DEFAULT_WHAT_IF_SCENARIO,
@@ -67,30 +68,6 @@ const PRESETS: PresetOption[] = [
     scenario: { ...DEFAULT_WHAT_IF_SCENARIO, oneOffPurchaseAmount: 1200, installments: 6 },
   },
 ];
-
-function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.replace('#', '');
-  if (clean.length !== 6) return `rgba(128, 128, 128, ${alpha})`;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
-function ensureBadgeTextTone(hex: string, isDark: boolean): string {
-  const clean = hex.replace('#', '');
-  if (clean.length !== 6) return hex;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  const target = isDark ? 255 : 0;
-  const amt = 0.2;
-  const toHex = (v: number) =>
-    Math.max(0, Math.min(255, Math.round(v)))
-      .toString(16)
-      .padStart(2, '0');
-  return `#${toHex(r + (target - r) * amt)}${toHex(g + (target - g) * amt)}${toHex(b + (target - b) * amt)}`;
-}
 
 function parseLocaleNumber(raw: string, allowNegative: boolean): number {
   const cleaned = raw.trim().replace(/\s+/g, '');
@@ -258,9 +235,17 @@ export function WhatIfSimulatorPanel({
 
   const positiveColor = isDark ? colors.greenDark : colors.green;
   const negativeColor = isDark ? colors.redDark : colors.red;
-  const positiveBadgeText = ensureBadgeTextTone(positiveColor, isDark);
-  const negativeBadgeText = ensureBadgeTextTone(negativeColor, isDark);
   const pillAlpha = isDark ? 0.18 : 0.12;
+  const positiveBadgeText = ensureBadgeTextTone(
+    positiveColor,
+    compositeHex(positiveColor, colors.cardBg, pillAlpha),
+    isDark,
+  );
+  const negativeBadgeText = ensureBadgeTextTone(
+    negativeColor,
+    compositeHex(negativeColor, colors.cardBg, pillAlpha),
+    isDark,
+  );
 
   const impactColor =
     result.deltaEndBalance > 0
@@ -275,10 +260,9 @@ export function WhatIfSimulatorPanel({
         ? negativeBadgeText
         : colors.textSecondary;
 
-  const impactPrefix = result.deltaEndBalance > 0 ? '+' : '';
-  const impactFormatted = hideBalances
-    ? formatMoney(result.deltaEndBalance, language)
-    : `${impactPrefix}${formatCurrency(result.deltaEndBalance, language)}`;
+  const formattedDelta = formatMoney(result.deltaEndBalance, language);
+  const impactFormatted =
+    !hideBalances && result.deltaEndBalance > 0 ? `+${formattedDelta}` : formattedDelta;
 
   const simulatedEndColor =
     result.simulatedEndBalance < 0 ? negativeColor : colors.textPrimary;
