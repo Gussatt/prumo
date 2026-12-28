@@ -34,15 +34,6 @@ export interface SpendingInsightsSectionProps {
   onPressLargestOutflow: (sourceId: string) => void;
 }
 
-function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.replace('#', '');
-  if (clean.length !== 6) return `rgba(128, 128, 128, ${alpha})`;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
 function formatPercent(value: number, language: Language, signed = false): string {
   const absFormatted = Math.abs(value).toFixed(1);
   const localized = language === 'pt' ? absFormatted.replace('.', ',') : absFormatted;
@@ -70,7 +61,6 @@ export function SpendingInsightsSection({
   const fixedColor = isDark ? colors.redDark : colors.red;
   const variableColor = isDark ? colors.pinkDark : colors.pink;
   const cardColor = isDark ? colors.purpleDark : colors.purple;
-  const pillAlpha = isDark ? 0.16 : 0.13;
 
   const isCompletelyEmpty =
     !insights.hasSpendingActivity &&
@@ -94,6 +84,7 @@ export function SpendingInsightsSection({
           </View>
           <Pressable
             onPress={onPressDailyTarget}
+            hitSlop={6}
             accessibilityRole="button"
             accessibilityLabel={t('insights.a11y_empty_cta')}
             style={({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
@@ -124,10 +115,6 @@ export function SpendingInsightsSection({
     future: { label: t('insights.status_future'), color: colors.brandText },
   };
   const burnBadge = statusConfig[burnRate.status];
-  const burnBadgeBg =
-    burnRate.status === 'no_target' || burnRate.status === 'no_activity'
-      ? colors.surface
-      : hexToRgba(burnBadge.color, pillAlpha);
 
   const burnHeroText =
     burnRate.status === 'no_target'
@@ -373,19 +360,26 @@ export function SpendingInsightsSection({
             },
           ]}
         >
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardTitleGroup}>
-              <Flame size={15} color={burnBadge.color} />
-              <Text style={[styles.cardTitle, { color: colors.textPrimary }]} numberOfLines={1}>
-                {t('insights.burn_title')}
-              </Text>
-            </View>
-            <View style={[styles.pillBadge, { backgroundColor: burnBadgeBg }]}>
-              <Text style={[styles.pillBadgeText, { color: burnBadge.color }]} numberOfLines={1}>
-                {burnBadge.label}
-              </Text>
-            </View>
-          </View>
+          {({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => (
+            <>
+              <View style={styles.cardHeaderRow}>
+                <View style={styles.cardTitleGroup}>
+                  <Flame size={15} color={burnBadge.color} />
+                  <Text style={[styles.cardTitle, { color: colors.textPrimary }]} numberOfLines={1}>
+                    {t('insights.burn_title')}
+                  </Text>
+                </View>
+                <View
+                  style={[
+                    styles.pillBadge,
+                    { backgroundColor: hovered || pressed ? colors.cardBg : colors.surface },
+                  ]}
+                >
+                  <Text style={[styles.pillBadgeText, { color: burnBadge.color }]} numberOfLines={1}>
+                    {burnBadge.label}
+                  </Text>
+                </View>
+              </View>
 
           <View style={styles.cardBody}>
             <Text
@@ -431,6 +425,8 @@ export function SpendingInsightsSection({
               )}
             </View>
           </View>
+            </>
+          )}
         </Pressable>
 
         {/* Card B: Month-over-Month Trend */}
@@ -575,6 +571,7 @@ export function SpendingInsightsSection({
           {insights.largestOutflow && (
             <Pressable
               onPress={() => onPressLargestOutflow(insights.largestOutflow!.sourceId)}
+              hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel={interpolate(t('insights.a11y_largest_outflow'), {
                 name:
@@ -714,10 +711,12 @@ const styles = StyleSheet.create({
   footerPrimary: {
     fontSize: 12,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   footerSecondary: {
     fontSize: 12,
     fontWeight: '500',
+    fontVariant: ['tabular-nums'],
   },
   momHeroRow: {
     flexDirection: 'row',
@@ -782,6 +781,7 @@ const styles = StyleSheet.create({
   mixLegendText: {
     fontSize: 12,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   tagList: {
     gap: 6,
@@ -851,6 +851,7 @@ const styles = StyleSheet.create({
   otherTagsText: {
     fontSize: 12,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   largestRow: {
     marginTop: 2,

@@ -33,7 +33,7 @@ import { BalanceMovementsDrawer, type DrawerFilterType } from '../../src/compone
 import { MovementModal } from '../../src/components/Forms/MovementModal';
 import { AnimatedProgressBar, FadeSlideIn } from '../../src/components/ui/Motion';
 import { getDirectionOffset } from '../../src/utils/motionConfig';
-import { formatCurrency, formatMonthShort } from '../../src/utils/format';
+import { formatMonthShort } from '../../src/utils/format';
 import { expandRecurringTransactions } from '../../src/utils/recurrence';
 import { computeDailyAverage } from '../../src/utils/ledgerEngine';
 import { getDateKey, parseDateKey, toDateKey } from '../../src/utils/dateKey';
@@ -212,6 +212,7 @@ export default function PerformanceScreen() {
   const pinkColor = isDark ? colors.pinkDark : colors.pink;
   const lightGreenColor = isDark ? colors.lightGreenDark : colors.lightGreen;
   const { language, t } = useLanguage();
+  const { formatMoney } = usePrivacy();
   const isPt = language === 'pt';
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -579,7 +580,7 @@ export default function PerformanceScreen() {
                   <View style={[styles.mathRow, { gap: 5 }]}>
                     <AppIcon name="previsao_diario" size={14} color={pinkColor} />
                     <Text style={[styles.metricCardSub, { color: colors.textSecondary }]}>
-                      {formatCurrency(dailyPlanned, language)}
+                      {formatMoney(dailyPlanned, language)}
                     </Text>
                   </View>
                 }
@@ -623,12 +624,7 @@ export default function PerformanceScreen() {
             <Text style={[styles.sectionHeader, { color: colors.textSecondary, marginTop: 22 }]}>
               {t('perf.movements')}
             </Text>
-            <View
-              style={[
-                styles.movementsCard,
-                { backgroundColor: colors.cardBg, borderColor: colors.border },
-              ]}
-            >
+            <View style={[styles.movementsCard, { backgroundColor: colors.cardBg }]}>
               <MovementItem
                 label={t('filter.income')}
                 value={income}
@@ -684,7 +680,6 @@ export default function PerformanceScreen() {
                 styles.forecastRowCard,
                 {
                   backgroundColor: hovered ? colors.surface : colors.cardBg,
-                  borderColor: colors.border,
                 },
               ]}
             >
@@ -697,7 +692,7 @@ export default function PerformanceScreen() {
                 </Text>
               </View>
               <Text style={[styles.movementValue, { color: colors.textPrimary }]}>
-                {formatCurrency(remainingVirtualDaily, language)}
+                {formatMoney(remainingVirtualDaily, language)}
               </Text>
             </Pressable>
           </View>
@@ -841,6 +836,7 @@ const styles = StyleSheet.create({
   elapsedText: {
     fontSize: 12,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   progressTrack: {
     width: 96,
@@ -861,6 +857,7 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '600',
     marginTop: 2,
+    fontVariant: ['tabular-nums'],
   },
   movementsCard: {
     borderRadius: 16,

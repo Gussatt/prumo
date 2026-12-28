@@ -27,19 +27,11 @@ import {
   type SavingsGoal,
 } from '../../utils/savingsGoals';
 
-function parseHexLuminance(hex: string): number | null {
-  const clean = hex.trim().replace('#', '');
-  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return null;
-  const channels = [0, 2, 4].map((offset) => {
-    const c = parseInt(clean.slice(offset, offset + 2), 16) / 255;
-    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
-}
+import { getHexRelativeLuminance } from '../../utils/spendingCharts';
 
 function hasWcagContrast(fgHex: string, bgHex: string): boolean {
-  const fgLum = parseHexLuminance(fgHex);
-  const bgLum = parseHexLuminance(bgHex);
+  const fgLum = getHexRelativeLuminance(fgHex);
+  const bgLum = getHexRelativeLuminance(bgHex);
   if (fgLum === null || bgLum === null) return false;
   const lighter = Math.max(fgLum, bgLum);
   const darker = Math.min(fgLum, bgLum);
@@ -151,7 +143,7 @@ export const SavingsGoalsSection: React.FC = () => {
         </Text>
         <Pressable
           onPress={openCreate}
-          hitSlop={8}
+          hitSlop={9}
           accessibilityRole="button"
           accessibilityLabel={t('goals.add_cta')}
           style={({ pressed }) => [
@@ -180,7 +172,14 @@ export const SavingsGoalsSection: React.FC = () => {
               ? tags.find((tg) => tg.id === item.goal.tagId)
               : undefined;
             const barColor =
-              item.goal.color || (idx % 2 === 0 ? colors.brand : isDark ? colors.pinkDark : colors.pink);
+              item.goal.color ||
+              (idx % 2 === 0
+                ? isDark
+                  ? colors.brand
+                  : colors.brandText
+                : isDark
+                  ? colors.pinkDark
+                  : colors.pink);
             const fallbackTextColor =
               idx % 2 === 0 ? colors.brandText : isDark ? colors.pinkDark : colors.pink;
             const percentTextColor = item.completed
@@ -216,12 +215,7 @@ export const SavingsGoalsSection: React.FC = () => {
                       {linkedTag ? ` • ${linkedTag.name}` : ''}
                     </Text>
                   </View>
-                  <Text
-                    style={[
-                      styles.percentPillText,
-                      { color: percentTextColor, fontSize: 15 },
-                    ]}
-                  >
+                  <Text style={[styles.percentText, { color: percentTextColor }]}>
                     {item.progressPercent}%
                   </Text>
                 </View>
@@ -426,7 +420,7 @@ const styles = StyleSheet.create({
   },
   goalName: { fontSize: 15, fontWeight: '700' },
   goalAmounts: { fontSize: 12.5, marginTop: 2, fontVariant: ['tabular-nums'] },
-  percentPillText: { fontSize: 12, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  percentText: { fontSize: 15, fontWeight: '700', fontVariant: ['tabular-nums'] },
   track: {
     height: 8,
     borderRadius: 999,

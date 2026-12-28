@@ -69,7 +69,7 @@ export const SixMonthComparisonChart: React.FC<SixMonthComparisonChartProps> = (
   const [selectedMonthKey, setSelectedMonthKey] = useState<string | null>(null);
   const [hiddenSeries, setHiddenSeries] = useState<Set<ComparisonSeriesKey>>(() => new Set());
   const [plotWidth, setPlotWidth] = useState(280);
-  const effectivePlotWidth = Math.min(plotWidth, Math.max(180, Math.round(windowWidth - 110)));
+  const effectivePlotWidth = Math.min(plotWidth, Math.max(180, Math.round(windowWidth - 114)));
   const nativeA11yHide =
     Platform.OS !== 'web'
       ? {
@@ -430,6 +430,7 @@ export const SixMonthComparisonChart: React.FC<SixMonthComparisonChartProps> = (
                     setSelectedMonthKey(null);
                     onSelectMonth?.(targetDate);
                   }}
+                  hitSlop={9}
                   accessibilityRole="button"
                   accessibilityLabel={interpolate(t('charts.a11y_view_month'), {
                     month: formatMonthTitle(selectedPoint.startDateKey, language),
@@ -544,6 +545,7 @@ const styles = StyleSheet.create({
   rangePillText: {
     fontSize: 11,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   legendRow: {
     flexDirection: 'row',
@@ -587,9 +589,11 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     textAlign: 'right',
     lineHeight: 13,
+    fontVariant: ['tabular-nums'],
   },
   canvasColumn: {
     flex: 1,
+    minWidth: 0,
     position: 'relative',
   },
   svgContainer: {
