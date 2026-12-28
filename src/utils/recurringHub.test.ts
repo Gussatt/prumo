@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { computeMonthlyEquivalentCents, computeRecurringHub } from './recurringHub';
 import { translations } from '../context/translations';
+import { WebStorageSQLFallback } from '../db/webStorageFallback';
 import type { CreditCard, Tag, Transaction } from '../db/db';
 
 const makeTx = (overrides: Partial<Transaction>): Transaction => ({
@@ -57,6 +58,29 @@ describe('computeMonthlyEquivalentCents', () => {
     expect(computeMonthlyEquivalentCents(-100, 'monthly')).toBe(0);
     expect(computeMonthlyEquivalentCents(12.5, 'monthly')).toBe(0);
     expect(computeMonthlyEquivalentCents(Number.MAX_SAFE_INTEGER + 1, 'monthly')).toBe(0);
+  });
+
+  it('keeps quotient/remainder precision and clamps safely at Number.MAX_SAFE_INTEGER', () => {
+    // 2e14 * 52 exceeds MAX_SAFE_INTEGER, yet (2e14 * 52) / 12 is still a safe integer
+    const twoHundredTrillionCents = 2e14;
+    const expectedWeekly =
+      Math.floor(twoHundredTrillionCents / 12) * 52 +
+      Math.round(((twoHundredTrillionCents % 12) * 52) / 12);
+    expect(computeMonthlyEquivalentCents(twoHundredTrillionCents, 'weekly')).toBe(expectedWeekly);
+    expect(Number.isSafeInteger(computeMonthlyEquivalentCents(twoHundredTrillionCents, 'weekly'))).toBe(true);
+
+    // 5e15 cents (5e13) exceeds MAX_SAFE_INTEGER when scaled by 52/12 or 365/12
+    expect(computeMonthlyEquivalentCents(5e15, 'weekly')).toBe(Number.MAX_SAFE_INTEGER);
+    expect(computeMonthlyEquivalentCents(5e15, 'daily')).toBe(Number.MAX_SAFE_INTEGER);
+    expect(computeMonthlyEquivalentCents(Number.MAX_SAFE_INTEGER, 'weekly')).toBe(
+      Number.MAX_SAFE_INTEGER,
+    );
+    expect(computeMonthlyEquivalentCents(Number.MAX_SAFE_INTEGER, 'daily')).toBe(
+      Number.MAX_SAFE_INTEGER,
+    );
+    expect(computeMonthlyEquivalentCents(Number.MAX_SAFE_INTEGER, 'yearly')).toBe(
+      Math.round(Number.MAX_SAFE_INTEGER / 12),
+    );
   });
 });
 
@@ -345,6 +369,254 @@ describe('computeRecurringHub', () => {
     });
     expect(resBrt.todayKey).toBe('2026-03-02');
     expect(resBrt.outflows.map((i) => i.nextDueDateKey)).toEqual(['2026-04-01', '2026-04-01']);
+
+    const lateUtcTx = [
+      makeTx({
+        id: 'utc-end-of-day',
+        date: '2026-03-01T23:59:59.999Z',
+        recurringFrequency: 'monthly',
+      }),
+    ];
+    const resEndUtc = computeRecurringHub({
+      transactions: lateUtcTx,
+      today: '2026-03-01T23:59:59.999Z',
+    });
+    expect(resEndUtc.todayKey).toBe('2026-03-01');
+    expect(resEndUtc.outflows[0].nextDueDateKey).toBe('2026-03-01');
+    expect(resEndUtc.outflows[0].daysUntil).toBe(0);
+  });
+
+  it('clamps cumulative totals safely via safeAddCents across 5e13 + 5e13 without losing safe-int integrity', () => {
+    const txs: Transaction[] = [
+      makeTx({ id: 'out-1', type: 'expense', amount: 5e13, date: '2026-03-05' }),
+      makeTx({ id: 'out-2', type: 'credit', amount: 5e13, date: '2026-03-06' }),
+      makeTx({ id: 'inc-1', type: 'income', amount: 5e13, date: '2026-03-01' }),
+      makeTx({ id: 'inc-2', type: 'income', amount: 5e13, date: '2026-03-02' }),
+      makeTx({ id: 'sav-1', type: 'savings', amount: 5e13, date: '2026-03-03' }),
+    ];
+
+    const res = computeRecurringHub({ transactions: txs, today: '2026-03-01' });
+    expect(res.monthlyCommittedCents).toBe(Number.MAX_SAFE_INTEGER);
+    expect(res.monthlyIncomeCents).toBe(Number.MAX_SAFE_INTEGER);
+    expect(res.monthlySavingsCents).toBe(5e15);
+    expect(Number.isSafeInteger(res.monthlyCommittedCents)).toBe(true);
+    expect(Number.isSafeInteger(res.monthlyIncomeCents)).toBe(true);
+    expect(Number.isSafeInteger(res.netSurplusCents)).toBe(true);
+    expect(res.netSurplusCents).toBe(0);
+
+    const deficitRes = computeRecurringHub({
+      transactions: [
+        makeTx({ id: 'd-out', type: 'expense', amount: 5e13, date: '2026-03-05' }),
+        makeTx({ id: 'd-sav', type: 'savings', amount: 5e13, date: '2026-03-06' }),
+      ],
+      today: '2026-03-01',
+    });
+    expect(deficitRes.netSurplusCents).toBe(-Number.MAX_SAFE_INTEGER);
+    expect(Number.isSafeInteger(deficitRes.netSurplusCents)).toBe(true);
+  });
+
+  it('rejects 1e308, -Infinity, sub-cent amounts, whitespace synthetic IDs, and malformed isRecurring flags', () => {
+    const txs: Transaction[] = [
+      makeTx({ id: 'huge-308', amount: 1e308 }),
+      makeTx({ id: 'neg-inf', amount: Number.NEGATIVE_INFINITY }),
+      makeTx({ id: 'sub-cent', amount: 0.004 }),
+      makeTx({ id: 'blank-str-amt', amount: '   ' as unknown as number }),
+      makeTx({ id: 'empty-str-amt', amount: '' as unknown as number }),
+      makeTx({ id: 'null-amt', amount: null as unknown as number }),
+      makeTx({ id: 'undef-amt', amount: undefined as unknown as number }),
+      makeTx({ id: '  virtual-leading-space', amount: 50 }),
+      makeTx({ id: '  rent__occ_2026-03-01', amount: 50 }),
+      makeTx({ id: 'str-zero-rec', isRecurring: '0' as unknown as boolean }),
+      makeTx({ id: 'str-false-rec', isRecurring: 'false' as unknown as boolean }),
+      makeTx({ id: 'null-rec', isRecurring: null as unknown as boolean }),
+      makeTx({ id: 'undef-rec', isRecurring: undefined as unknown as boolean }),
+      makeTx({ id: 'valid-str-amt', amount: '123.45' as unknown as number, date: '2026-03-05' }),
+    ];
+
+    const res = computeRecurringHub({ transactions: txs, today: '2026-03-01' });
+    expect(res.activeCount).toBe(1);
+    expect(res.outflows[0].id).toBe('valid-str-amt');
+    expect(res.outflows[0].amountCents).toBe(12345);
+  });
+
+  it('treats null and undefined recurringIndefinite as indefinite to match recurrence.ts', () => {
+    const txs: Transaction[] = [
+      makeTx({
+        id: 'legacy-null',
+        date: '2025-01-10',
+        recurringFrequency: 'monthly',
+        recurringIndefinite: null as unknown as boolean,
+        recurringCount: 2,
+      }),
+      makeTx({
+        id: 'legacy-undef',
+        date: '2025-01-15',
+        recurringFrequency: 'monthly',
+        recurringIndefinite: undefined,
+        recurringCount: 1,
+      }),
+      makeTx({
+        id: 'finite-bad-count',
+        date: '2026-03-01',
+        recurringFrequency: 'monthly',
+        recurringIndefinite: false,
+        recurringCount: Number.POSITIVE_INFINITY,
+      }),
+      makeTx({
+        id: 'finite-decimal-count',
+        date: '2026-02-01',
+        recurringFrequency: 'monthly',
+        recurringIndefinite: false,
+        recurringCount: 2.9, // floored to 2 -> Feb 1, Mar 1
+      }),
+    ];
+
+    const res = computeRecurringHub({ transactions: txs, today: '2026-03-01' });
+    expect(res.expiredCount).toBe(0);
+    expect(res.activeCount).toBe(4);
+
+    const legacyNull = res.outflows.find((i) => i.id === 'legacy-null')!;
+    const legacyUndef = res.outflows.find((i) => i.id === 'legacy-undef')!;
+    const badCount = res.outflows.find((i) => i.id === 'finite-bad-count')!;
+    const decCount = res.outflows.find((i) => i.id === 'finite-decimal-count')!;
+
+    expect(legacyNull.isIndefinite).toBe(true);
+    expect(legacyNull.remainingCount).toBeNull();
+    expect(legacyNull.nextDueDateKey).toBe('2026-03-10');
+
+    expect(legacyUndef.isIndefinite).toBe(true);
+    expect(legacyUndef.remainingCount).toBeNull();
+    expect(legacyUndef.nextDueDateKey).toBe('2026-03-15');
+
+    expect(badCount.isIndefinite).toBe(false);
+    expect(badCount.recurringCount).toBe(1);
+    expect(badCount.remainingCount).toBe(1);
+
+    expect(decCount.isIndefinite).toBe(false);
+    expect(decCount.recurringCount).toBe(2);
+    expect(decCount.remainingCount).toBe(1);
+  });
+
+  it('normalizes whitespace-only card and tag colors, handles 10-year-old daily rules, and falls back on invalid today', () => {
+    const res = computeRecurringHub({
+      transactions: [
+        makeTx({
+          id: 'old-daily',
+          date: '2014-01-01',
+          recurringFrequency: 'daily',
+          tagId: 'tag-blank',
+          cardId: 'card-blank',
+        }),
+      ],
+      tags: [makeTag({ id: 'tag-blank', name: 'Misc', color: '   ' })],
+      creditCards: [makeCard({ id: 'card-blank', name: 'Card', color: '   ' })],
+      today: '2026-03-01',
+    });
+
+    expect(res.activeCount).toBe(1);
+    expect(res.outflows[0].nextDueDateKey).toBe('2026-03-01');
+    expect(res.outflows[0].tag?.color).toBe('');
+    expect(res.outflows[0].card?.color).toBeNull();
+
+    const invalidTodayRes = computeRecurringHub({
+      transactions: [],
+      today: 'not-a-valid-date',
+    });
+    expect(invalidTodayRes.todayKey).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+});
+
+describe('recurring bills Stop/Undo SQL contract (WebStorageSQLFallback)', () => {
+  const READ_RECURRING_META_SQL =
+    'SELECT recurring_frequency, recurring_indefinite AS raw_indefinite, recurring_count AS raw_count FROM transactions WHERE id = ? AND deleted_at IS NULL';
+  const STOP_RECURRING_SQL =
+    'UPDATE transactions SET is_recurring = 0, updated_at = ? WHERE id = ? AND deleted_at IS NULL';
+  const UNDO_STOP_RECURRING_SQL =
+    'UPDATE transactions SET is_recurring = 1, recurring_frequency = ?, recurring_indefinite = ?, recurring_count = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL';
+
+  it('preserves legacy NULL recurring_indefinite, metadata, and soft-delete guards across Stop and Undo', () => {
+    const store = new WebStorageSQLFallback();
+    const insertSql =
+      'INSERT INTO transactions (id, amount, type, date, description, tag_id, card_id, is_recurring, recurring_frequency, recurring_indefinite, recurring_count, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)';
+
+    store.exec(insertSql, ['tx-null', 100, 'expense', '2026-01-10', 'Legacy', 'tag-1', 'card-1', 1, 'monthly', null, 5, '2026-01-01T00:00:00.000Z', null]);
+    store.exec(insertSql, ['tx-finite', 50, 'expense', '2026-01-12', 'Finite', '', null, 1, 'yearly', 0, 4, '2026-01-01T00:00:00.000Z', null]);
+    store.exec(insertSql, ['tx-indef', 75, 'income', '2026-01-15', 'Salary', '', null, 1, 'monthly', 1, null, '2026-01-01T00:00:00.000Z', null]);
+    store.exec(insertSql, ['tx-deleted', 80, 'expense', '2026-01-20', 'Deleted', '', null, 1, 'monthly', 1, null, '2026-01-01T00:00:00.000Z', '2026-02-01T00:00:00.000Z']);
+
+    // Soft-deleted row must not match meta read, stop, or undo
+    expect(store.query(READ_RECURRING_META_SQL, ['tx-deleted'])).toEqual([]);
+    store.exec(STOP_RECURRING_SQL, ['2026-03-01T12:00:00.000Z', 'tx-deleted']);
+    store.exec(UNDO_STOP_RECURRING_SQL, ['yearly', 0, 2, '2026-03-01T12:00:04.000Z', 'tx-deleted']);
+    expect(
+      store.query(
+        'SELECT is_recurring, recurring_frequency, recurring_indefinite, recurring_count, deleted_at FROM transactions WHERE id = ?',
+        ['tx-deleted'],
+      ),
+    ).toEqual([
+      {
+        is_recurring: 1,
+        recurring_frequency: 'monthly',
+        recurring_indefinite: 1,
+        recurring_count: null,
+        deleted_at: '2026-02-01T00:00:00.000Z',
+      },
+    ]);
+
+    for (const expected of [
+      { id: 'tx-null', freq: 'monthly', indef: null, count: 5 },
+      { id: 'tx-finite', freq: 'yearly', indef: 0, count: 4 },
+      { id: 'tx-indef', freq: 'monthly', indef: 1, count: null },
+    ]) {
+      const [meta] = store.query(READ_RECURRING_META_SQL, [expected.id]);
+      expect(meta).toEqual({
+        recurring_frequency: expected.freq,
+        raw_indefinite: expected.indef,
+        raw_count: expected.count,
+      });
+
+      store.exec(STOP_RECURRING_SQL, ['2026-03-01T12:00:00.000Z', expected.id]);
+      const [stopped] = store.query(
+        'SELECT is_recurring, recurring_frequency, recurring_indefinite, recurring_count, updated_at FROM transactions WHERE id = ?',
+        [expected.id],
+      );
+      expect(stopped.is_recurring).toBe(0);
+      expect(stopped.recurring_frequency).toBe(expected.freq);
+      expect(stopped.recurring_indefinite).toBe(expected.indef);
+      expect(stopped.recurring_count).toBe(expected.count);
+
+      const normalizedIndef =
+        meta.raw_indefinite === null || meta.raw_indefinite === undefined
+          ? null
+          : Boolean(meta.raw_indefinite);
+      store.exec(UNDO_STOP_RECURRING_SQL, [
+        meta.recurring_frequency,
+        normalizedIndef === null ? null : normalizedIndef ? 1 : 0,
+        meta.raw_count,
+        '2026-03-01T12:00:04.000Z',
+        expected.id,
+      ]);
+      const [restored] = store.query(
+        'SELECT is_recurring, recurring_frequency, recurring_indefinite, recurring_count, updated_at FROM transactions WHERE id = ?',
+        [expected.id],
+      );
+      expect(restored.is_recurring).toBe(1);
+      expect(restored.recurring_frequency).toBe(expected.freq);
+      expect(restored.recurring_indefinite).toBe(expected.indef);
+      expect(restored.recurring_count).toBe(expected.count);
+      expect(restored.updated_at).toBe('2026-03-01T12:00:04.000Z');
+    }
+
+    // Confirm history/metadata remained untouched on tx-null
+    const [legacyFull] = store.query('SELECT amount, type, date, description, tag_id, card_id FROM transactions WHERE id = ?', ['tx-null']);
+    expect(legacyFull).toEqual({
+      amount: 100,
+      type: 'expense',
+      date: '2026-01-10',
+      description: 'Legacy',
+      tag_id: 'tag-1',
+      card_id: 'card-1',
+    });
   });
 });
 

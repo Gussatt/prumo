@@ -20,7 +20,7 @@ import { usePrivacy } from '../src/context/PrivacyContext';
 import type { Language, TranslationKey } from '../src/context/translations';
 import { db, nowIso } from '../src/db/db';
 import { useAppTheme } from '../src/styles/theme';
-import { parseDateKey } from '../src/utils/dateKey';
+import { parseDateKey, toDateKey } from '../src/utils/dateKey';
 import { getDateLocale } from '../src/utils/format';
 import { interpolate } from '../src/utils/interpolate';
 import {
@@ -33,11 +33,18 @@ type WebPressableState = PressableStateCallbackType & {
   hovered?: boolean;
 };
 
+const READ_RECURRING_META_SQL =
+  'SELECT recurring_frequency, recurring_indefinite AS raw_indefinite, recurring_count AS raw_count FROM transactions WHERE id = ? AND deleted_at IS NULL';
+const STOP_RECURRING_SQL =
+  'UPDATE transactions SET is_recurring = 0, updated_at = ? WHERE id = ? AND deleted_at IS NULL';
+const UNDO_STOP_RECURRING_SQL =
+  'UPDATE transactions SET is_recurring = 1, recurring_frequency = ?, recurring_indefinite = ?, recurring_count = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL';
+
 interface StopSnapshot {
   id: string;
   label: string;
-  recurringFrequency: RecurringFrequency;
-  recurringIndefinite: boolean;
+  recurringFrequency: string | null;
+  recurringIndefinite: boolean | null;
   recurringCount: number | null;
 }
 
@@ -60,7 +67,7 @@ function formatDueShortDate(dateKey: string, language: Language): string {
 function formatNextDueLabel(
   item: RecurringHubItem,
   language: Language,
-  t: (key: string) => string,
+  t: (key: TranslationKey) => string,
 ): string {
   if (item.daysUntil <= 0) return t('bills_cal.due_today');
   if (item.daysUntil === 1) return t('bills_cal.due_tomorrow');
@@ -80,6 +87,7 @@ export default function RecurringBillsScreen() {
   const { transactions, tags, creditCards } = useFinanceData();
 
   const busyIdRef = useRef<string | null>(null);
+  const todayKey = toDateKey(new Date());
 
   const hub = useMemo(
     () =>
@@ -87,19 +95,23 @@ export default function RecurringBillsScreen() {
         transactions,
         tags,
         creditCards,
+        today: todayKey,
       }),
-    [transactions, tags, creditCards],
+    [transactions, tags, creditCards, todayKey],
   );
 
   const isWide = windowWidth >= 560;
+  const isCompact = windowWidth < 440;
   const surplusColor =
-    hub.netSurplusCents >= 0
-      ? isDark
-        ? colors.greenDark
-        : colors.green
-      : isDark
-        ? colors.redDark
-        : colors.red;
+    hub.netSurplusCents === 0
+      ? colors.textPrimary
+      : hub.netSurplusCents > 0
+        ? isDark
+          ? colors.greenDark
+          : colors.green
+        : isDark
+          ? colors.redDark
+          : colors.red;
 
   const handleBack = useCallback(() => {
     if (router.canGoBack()) {
@@ -114,16 +126,13 @@ export default function RecurringBillsScreen() {
       if (busyIdRef.current !== null) return;
       busyIdRef.current = snapshot.id;
       try {
-        await db.exec(
-          'UPDATE transactions SET is_recurring = 1, recurring_frequency = ?, recurring_indefinite = ?, recurring_count = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
-          [
-            snapshot.recurringFrequency,
-            snapshot.recurringIndefinite,
-            snapshot.recurringCount,
-            nowIso(),
-            snapshot.id,
-          ],
-        );
+        await db.exec(UNDO_STOP_RECURRING_SQL, [
+          snapshot.recurringFrequency,
+          snapshot.recurringIndefinite,
+          snapshot.recurringCount,
+          nowIso(),
+          snapshot.id,
+        ]);
         if (user) {
           void syncNow();
         }
@@ -133,7 +142,9 @@ export default function RecurringBillsScreen() {
       } catch {
         showToast({ message: t('bills_cal.error_toast') });
       } finally {
-        busyIdRef.current = null;
+        if (busyIdRef.current === snapshot.id) {
+          busyIdRef.current = null;
+        }
       }
     },
     [user, syncNow, t],
@@ -144,18 +155,39 @@ export default function RecurringBillsScreen() {
       if (busyIdRef.current !== null) return;
       busyIdRef.current = item.id;
       const label = item.description || t('upcoming.untitled_bill');
-      const snapshot: StopSnapshot = {
-        id: item.id,
-        label,
-        recurringFrequency: item.recurringFrequency,
-        recurringIndefinite: item.isIndefinite,
-        recurringCount: item.recurringCount,
-      };
       try {
-        await db.exec(
-          'UPDATE transactions SET is_recurring = 0, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
-          [nowIso(), snapshot.id],
-        );
+        // Read aliased raw columns so db.query's BOOLEAN_FIELDS coercer does not turn legacy NULL into false (0).
+        const rawRows = await db.query<{
+          recurringFrequency: string | null;
+          rawIndefinite: number | boolean | null;
+          rawCount: number | null;
+        }>(READ_RECURRING_META_SQL, [item.id]);
+
+        const rawRow = rawRows[0];
+        if (!rawRow) {
+          return;
+        }
+
+        const rawCountNum =
+          rawRow.rawCount === null || rawRow.rawCount === undefined
+            ? null
+            : Number(rawRow.rawCount);
+        const snapshot: StopSnapshot = {
+          id: item.id,
+          label,
+          recurringFrequency:
+            typeof rawRow.recurringFrequency === 'string' && rawRow.recurringFrequency.length > 0
+              ? rawRow.recurringFrequency
+              : null,
+          recurringIndefinite:
+            rawRow.rawIndefinite === null || rawRow.rawIndefinite === undefined
+              ? null
+              : Boolean(rawRow.rawIndefinite),
+          recurringCount:
+            rawCountNum !== null && Number.isFinite(rawCountNum) ? rawCountNum : null,
+        };
+
+        await db.exec(STOP_RECURRING_SQL, [nowIso(), snapshot.id]);
         if (user) {
           void syncNow();
         }
@@ -170,7 +202,9 @@ export default function RecurringBillsScreen() {
       } catch {
         showToast({ message: t('bills_cal.error_toast') });
       } finally {
-        busyIdRef.current = null;
+        if (busyIdRef.current === item.id) {
+          busyIdRef.current = null;
+        }
       }
     },
     [user, syncNow, t, handleUndoStop],
@@ -316,10 +350,16 @@ export default function RecurringBillsScreen() {
           groups.map((group) => (
             <View key={group.key} style={styles.groupSection}>
               <View style={styles.groupHeader}>
-                <Text style={[styles.groupTitle, { color: colors.textSecondary }]}>
+                <Text
+                  style={[styles.groupTitle, { color: colors.textSecondary }]}
+                  numberOfLines={1}
+                >
                   {group.title}
                 </Text>
-                <Text style={[styles.groupSubtotal, { color: colors.textMuted }]}>
+                <Text
+                  style={[styles.groupSubtotal, { color: colors.textMuted }]}
+                  numberOfLines={1}
+                >
                   {interpolate(t('bills_cal.per_month'), {
                     amount: formatMoney(group.monthlyTotal, language),
                   })}
@@ -329,7 +369,8 @@ export default function RecurringBillsScreen() {
               <View style={[styles.groupCard, { backgroundColor: colors.cardBg }]}>
                 {group.items.map((item, idx) => {
                   const isLast = idx === group.items.length - 1;
-                  const dotColor = item.card?.color ?? item.tag?.color ?? colors.textMuted;
+                  const dotColor =
+                    item.card?.color?.trim() || item.tag?.color?.trim() || colors.textMuted;
                   const label = item.description || t('upcoming.untitled_bill');
                   const freqLabel = t(FREQ_KEY_MAP[item.recurringFrequency]);
                   const dueLabel = formatNextDueLabel(item, language, t);
@@ -344,6 +385,7 @@ export default function RecurringBillsScreen() {
                   const metaParts = [freqLabel, dueLabel];
                   if (remainingLabel) metaParts.push(remainingLabel);
                   if (contextName) metaParts.push(contextName);
+                  const metaText = metaParts.join(' · ');
 
                   const amountDisplay = formatMoney(item.amount, language);
                   const monthlyDisplay =
@@ -352,6 +394,85 @@ export default function RecurringBillsScreen() {
                           amount: formatMoney(item.monthlyEquivalent, language),
                         })
                       : null;
+
+                  const stopButton = (
+                    <Pressable
+                      onPress={() => {
+                        void handleStopRecurring(item);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={interpolate(t('bills_cal.stop_a11y'), {
+                        name: label,
+                        amount: amountDisplay,
+                      })}
+                      hitSlop={8}
+                      style={({ pressed, hovered }: WebPressableState) => [
+                        styles.stopBtn,
+                        {
+                          backgroundColor: colors.surface,
+                          opacity: pressed ? 0.65 : hovered ? 0.85 : 1,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.stopBtnText, { color: colors.textSecondary }]}>
+                        {t('bills_cal.stop_cta')}
+                      </Text>
+                    </Pressable>
+                  );
+
+                  const amountBlock = (
+                    <View style={styles.amountCol}>
+                      <Text
+                        style={[styles.rowAmount, { color: colors.textPrimary }]}
+                        numberOfLines={1}
+                      >
+                        {amountDisplay}
+                      </Text>
+                      {monthlyDisplay ? (
+                        <Text
+                          style={[styles.rowMonthlyEq, { color: colors.textMuted }]}
+                          numberOfLines={1}
+                        >
+                          {monthlyDisplay}
+                        </Text>
+                      ) : null}
+                    </View>
+                  );
+
+                  if (isCompact) {
+                    return (
+                      <View
+                        key={item.id}
+                        style={[
+                          styles.rowCompact,
+                          !isLast && {
+                            borderBottomWidth: StyleSheet.hairlineWidth,
+                            borderBottomColor: colors.border,
+                          },
+                        ]}
+                      >
+                        <View style={styles.rowCompactTop}>
+                          <View style={[styles.dot, { backgroundColor: dotColor }]} />
+                          <Text
+                            style={[styles.rowTitle, styles.rowTitleCompact, { color: colors.textPrimary }]}
+                            numberOfLines={1}
+                          >
+                            {label}
+                          </Text>
+                          {amountBlock}
+                        </View>
+                        <View style={styles.rowCompactBottom}>
+                          <Text
+                            style={[styles.rowMeta, styles.rowMetaCompact, { color: colors.textSecondary }]}
+                            numberOfLines={2}
+                          >
+                            {metaText}
+                          </Text>
+                          {stopButton}
+                        </View>
+                      </View>
+                    );
+                  }
 
                   return (
                     <View
@@ -377,50 +498,13 @@ export default function RecurringBillsScreen() {
                           style={[styles.rowMeta, { color: colors.textSecondary }]}
                           numberOfLines={2}
                         >
-                          {metaParts.join(' · ')}
+                          {metaText}
                         </Text>
                       </View>
 
                       <View style={styles.rowRight}>
-                        <View style={styles.amountCol}>
-                          <Text
-                            style={[styles.rowAmount, { color: colors.textPrimary }]}
-                            numberOfLines={1}
-                          >
-                            {amountDisplay}
-                          </Text>
-                          {monthlyDisplay ? (
-                            <Text
-                              style={[styles.rowMonthlyEq, { color: colors.textMuted }]}
-                              numberOfLines={1}
-                            >
-                              {monthlyDisplay}
-                            </Text>
-                          ) : null}
-                        </View>
-
-                        <Pressable
-                          onPress={() => {
-                            void handleStopRecurring(item);
-                          }}
-                          accessibilityRole="button"
-                          accessibilityLabel={interpolate(t('bills_cal.stop_a11y'), {
-                            name: label,
-                            amount: amountDisplay,
-                          })}
-                          hitSlop={6}
-                          style={({ pressed, hovered }: WebPressableState) => [
-                            styles.stopBtn,
-                            {
-                              backgroundColor: colors.surface,
-                              opacity: pressed ? 0.65 : hovered ? 0.85 : 1,
-                            },
-                          ]}
-                        >
-                          <Text style={[styles.stopBtnText, { color: colors.textSecondary }]}>
-                            {t('bills_cal.stop_cta')}
-                          </Text>
-                        </Pressable>
+                        {amountBlock}
+                        {stopButton}
                       </View>
                     </View>
                   );
@@ -520,11 +604,13 @@ const styles = StyleSheet.create({
   groupTitle: {
     fontSize: 13,
     fontWeight: '600',
+    flexShrink: 1,
   },
   groupSubtotal: {
     fontSize: 12,
     fontWeight: '500',
     fontVariant: ['tabular-nums'],
+    flexShrink: 0,
   },
   groupCard: {
     borderRadius: 10,
@@ -536,6 +622,31 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 12,
     gap: 12,
+  },
+  rowCompact: {
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 8,
+  },
+  rowCompactTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  rowTitleCompact: {
+    flex: 1,
+    minWidth: 0,
+  },
+  rowCompactBottom: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingLeft: 18,
+    gap: 10,
+  },
+  rowMetaCompact: {
+    flex: 1,
+    minWidth: 0,
   },
   dot: {
     width: 8,
@@ -565,6 +676,7 @@ const styles = StyleSheet.create({
   amountCol: {
     alignItems: 'flex-end',
     gap: 2,
+    flexShrink: 0,
   },
   rowAmount: {
     fontSize: 15,
@@ -578,8 +690,12 @@ const styles = StyleSheet.create({
   },
   stopBtn: {
     borderRadius: 8,
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
     paddingVertical: 6,
+    minHeight: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
   stopBtnText: {
     fontSize: 13,

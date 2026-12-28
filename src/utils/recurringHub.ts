@@ -103,8 +103,27 @@ function toPositiveSafeCents(value: unknown): number | null {
   return cents;
 }
 
+function safeAddCents(a: number, b: number): number {
+  if (a <= 0) return Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, b));
+  if (b <= 0) return Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, a));
+  if (a > Number.MAX_SAFE_INTEGER - b) return Number.MAX_SAFE_INTEGER;
+  return a + b;
+}
+
+function mulDivRoundCapped(amountCents: number, num: number, den: number): number {
+  const q = Math.floor(amountCents / den);
+  if (q > Math.floor(Number.MAX_SAFE_INTEGER / num)) {
+    return Number.MAX_SAFE_INTEGER;
+  }
+  const r = amountCents % den;
+  const scaledQ = q * num;
+  const remPart = Math.round((r * num) / den);
+  return safeAddCents(scaledQ, remPart);
+}
+
 /**
  * Normalize a recurring rule's amount (in integer cents) to a monthly equivalent (in integer cents).
+ * Uses quotient/remainder decomposition and caps at `Number.MAX_SAFE_INTEGER` to prevent overflow.
  */
 export function computeMonthlyEquivalentCents(
   amountCents: number,
@@ -117,11 +136,11 @@ export function computeMonthlyEquivalentCents(
     case 'monthly':
       return amountCents;
     case 'weekly':
-      return Math.round((amountCents * 52) / 12);
+      return mulDivRoundCapped(amountCents, 52, 12);
     case 'yearly':
       return Math.round(amountCents / 12);
     case 'daily':
-      return Math.round((amountCents * 365) / 12);
+      return mulDivRoundCapped(amountCents, 365, 12);
   }
 }
 
@@ -165,8 +184,9 @@ function estimateStartStep(
 }
 
 function compareRecurringItems(a: RecurringHubItem, b: RecurringHubItem): number {
-  const dateCmp = a.nextDueDateKey.localeCompare(b.nextDueDateKey);
-  if (dateCmp !== 0) return dateCmp;
+  if (a.nextDueDateKey !== b.nextDueDateKey) {
+    return a.nextDueDateKey < b.nextDueDateKey ? -1 : 1;
+  }
 
   const eqDiff = b.monthlyEquivalentCents - a.monthlyEquivalentCents;
   if (eqDiff !== 0) return eqDiff;
@@ -202,7 +222,7 @@ export function computeRecurringHub(input: RecurringHubInput): RecurringHubResul
       tagMap.set(tag.id, {
         id: tag.id,
         name: tag.name ?? '',
-        color: tag.color ?? '',
+        color: typeof tag.color === 'string' ? tag.color.trim() : '',
       });
     }
   }
@@ -213,10 +233,11 @@ export function computeRecurringHub(input: RecurringHubInput): RecurringHubResul
   const cardMap = new Map<string, RecurringHubCard>();
   for (const card of safeCards) {
     if (typeof card.id === 'string' && card.id.length > 0) {
+      const trimmedColor = typeof card.color === 'string' ? card.color.trim() : '';
       cardMap.set(card.id, {
         id: card.id,
         name: card.name ?? '',
-        color: card.color ?? null,
+        color: trimmedColor.length > 0 ? trimmedColor : null,
       });
     }
   }
@@ -234,10 +255,12 @@ export function computeRecurringHub(input: RecurringHubInput): RecurringHubResul
 
   for (const tx of safeTransactions) {
     if (tx == null || tx.deletedAt != null) continue;
-    if (typeof tx.id !== 'string' || tx.id.trim().length === 0) continue;
-    if (tx.id.startsWith('virtual-') || tx.id.includes('__occ_')) continue;
+    if (typeof tx.id !== 'string') continue;
+    const trimmedId = tx.id.trim();
+    if (trimmedId.length === 0) continue;
+    if (trimmedId.startsWith('virtual-') || trimmedId.includes('__occ_')) continue;
 
-    const isRec = Boolean(tx.isRecurring);
+    const isRec = tx.isRecurring === true || (tx.isRecurring as unknown) === 1;
     if (!isRec) continue;
 
     if (!isRecurringFrequency(tx.recurringFrequency)) continue;
@@ -326,13 +349,13 @@ export function computeRecurringHub(input: RecurringHubInput): RecurringHubResul
 
     if (group === 'income') {
       income.push(item);
-      monthlyIncomeCents += monthlyEquivalentCents;
+      monthlyIncomeCents = safeAddCents(monthlyIncomeCents, monthlyEquivalentCents);
     } else if (group === 'outflows') {
       outflows.push(item);
-      monthlyCommittedCents += monthlyEquivalentCents;
+      monthlyCommittedCents = safeAddCents(monthlyCommittedCents, monthlyEquivalentCents);
     } else {
       savings.push(item);
-      monthlySavingsCents += monthlyEquivalentCents;
+      monthlySavingsCents = safeAddCents(monthlySavingsCents, monthlyEquivalentCents);
     }
   }
 
@@ -340,7 +363,8 @@ export function computeRecurringHub(input: RecurringHubInput): RecurringHubResul
   outflows.sort(compareRecurringItems);
   savings.sort(compareRecurringItems);
 
-  const netSurplusCents = monthlyIncomeCents - monthlyCommittedCents - monthlySavingsCents;
+  const totalOutCents = safeAddCents(monthlyCommittedCents, monthlySavingsCents);
+  const netSurplusCents = monthlyIncomeCents - totalOutCents;
 
   return {
     todayKey,
