@@ -444,7 +444,7 @@ export default function CreditCardsScreen() {
           <View
             style={[
               styles.emptyCard,
-              { backgroundColor: colors.surface, borderColor: colors.border },
+              { backgroundColor: colors.surface },
             ]}
           >
             <CardIcon size={30} color={colors.brandText} />
@@ -466,7 +466,7 @@ export default function CreditCardsScreen() {
         ) : (
           <View style={styles.cardsStack}>
             {/* Unboxed Portfolio Summary */}
-            <View style={[styles.summaryCard, { backgroundColor: 'transparent', borderWidth: 0, paddingHorizontal: 4, paddingVertical: 6 }]}>
+            <View style={styles.summaryCard}>
               <View style={styles.summaryHeaderRow}>
                 <Text style={[styles.summaryTitle, { color: colors.textMuted, fontSize: 13 }]}>
                   {t('cards.summary_title')}
@@ -475,10 +475,7 @@ export default function CreditCardsScreen() {
                   <View
                     style={[
                       styles.closedSummaryPill,
-                      {
-                        backgroundColor: colors.brandSoft,
-                        borderWidth: 0,
-                      },
+                      { backgroundColor: colors.brandSoft },
                     ]}
                   >
                     <Text
@@ -499,7 +496,7 @@ export default function CreditCardsScreen() {
                   isUltraNarrow && styles.summaryKpiRowWrap,
                 ]}
               >
-                <View style={[styles.summaryKpiBox, { backgroundColor: 'transparent', borderWidth: 0, paddingHorizontal: 0 }]}>
+                <View style={styles.summaryKpiBox}>
                   <Text style={[styles.summaryKpiLabel, { color: colors.textMuted }]}>
                     {t('cards.summary_open')}
                   </Text>
@@ -511,7 +508,7 @@ export default function CreditCardsScreen() {
                   </Text>
                 </View>
 
-                <View style={[styles.summaryKpiBox, { backgroundColor: 'transparent', borderWidth: 0, paddingHorizontal: 0 }]}>
+                <View style={styles.summaryKpiBox}>
                   <Text style={[styles.summaryKpiLabel, { color: colors.textMuted }]}>
                     {t('cards.summary_next')}
                   </Text>
@@ -935,7 +932,6 @@ export default function CreditCardsScreen() {
                         styles.closedBanner,
                         {
                           backgroundColor: closedPalette.bg,
-                          borderColor: closedPalette.border,
                           opacity: pressed ? 0.8 : hovered ? 0.94 : 1,
                         },
                       ]}
@@ -975,6 +971,7 @@ export default function CreditCardsScreen() {
                   <View
                     style={[
                       styles.statementTilesRow,
+                      { borderTopColor: colors.cellBorder },
                       isUltraNarrow && styles.statementTilesRowWrap,
                     ]}
                   >
@@ -1170,6 +1167,7 @@ export default function CreditCardsScreen() {
               <Pressable
                 key={c}
                 onPress={() => setColor(c)}
+                hitSlop={8}
                 style={[
                   styles.colorDot,
                   {
@@ -1229,7 +1227,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   iconBtn: { padding: 4 },
@@ -1237,7 +1235,6 @@ const styles = StyleSheet.create({
   content: { padding: 20, paddingBottom: 80 },
   contentMobile: { paddingHorizontal: 16, paddingTop: 16 },
   emptyCard: {
-    borderWidth: 1,
     borderRadius: 16,
     padding: 32,
     alignItems: 'center',
@@ -1256,9 +1253,8 @@ const styles = StyleSheet.create({
     gap: 14,
   },
   summaryCard: {
-    borderWidth: 1,
-    borderRadius: 16,
-    padding: 16,
+    paddingHorizontal: 4,
+    paddingVertical: 6,
     gap: 12,
   },
   summaryHeaderRow: {
@@ -1275,8 +1271,7 @@ const styles = StyleSheet.create({
   closedSummaryPill: {
     paddingHorizontal: 9,
     paddingVertical: 3,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 6,
   },
   closedSummaryPillText: {
     fontSize: 11,
@@ -1293,9 +1288,6 @@ const styles = StyleSheet.create({
   summaryKpiBox: {
     flex: 1,
     minWidth: 132,
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 12,
     paddingVertical: 10,
     gap: 3,
   },
@@ -1305,7 +1297,7 @@ const styles = StyleSheet.create({
   },
   summaryKpiAmount: {
     fontSize: 17,
-    fontWeight: '800',
+    fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
   summaryUtilBlock: {
@@ -1386,15 +1378,6 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 6,
   },
-  countdownPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
   countdownPillText: {
     fontSize: 11,
     fontWeight: '700',
@@ -1422,10 +1405,10 @@ const styles = StyleSheet.create({
   statusBadge: {
     paddingHorizontal: 7,
     paddingVertical: 2,
-    borderRadius: 999,
+    borderRadius: 6,
   },
   statusBadgeText: {
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '700',
   },
   utilAmounts: {
@@ -1456,7 +1439,7 @@ const styles = StyleSheet.create({
   setLimitChip: {
     paddingHorizontal: 9,
     paddingVertical: 3,
-    borderRadius: 999,
+    borderRadius: 8,
     borderWidth: 1,
   },
   setLimitText: {
@@ -1493,7 +1476,7 @@ const styles = StyleSheet.create({
   },
   closedBannerAmount: {
     fontSize: 15,
-    fontWeight: '800',
+    fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
   statementTilesRow: {
@@ -1501,7 +1484,6 @@ const styles = StyleSheet.create({
     gap: 14,
     paddingTop: 10,
     borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: 'rgba(128,128,128,0.16)',
   },
   statementTilesRowWrap: {
     flexWrap: 'wrap',
@@ -1527,7 +1509,7 @@ const styles = StyleSheet.create({
   },
   tileAmount: {
     fontSize: 16,
-    fontWeight: '800',
+    fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
   tileMeta: {

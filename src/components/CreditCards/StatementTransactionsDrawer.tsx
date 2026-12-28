@@ -345,7 +345,7 @@ export const StatementTransactionsDrawer: React.FC<StatementTransactionsDrawerPr
             <View
               style={[
                 styles.segmentedWrap,
-                { backgroundColor: colors.surface, borderColor: colors.border },
+                { backgroundColor: colors.surface },
               ]}
             >
               {availableTabs.map((tab) => {
@@ -483,14 +483,7 @@ export const StatementTransactionsDrawer: React.FC<StatementTransactionsDrawerPr
           <ScrollView contentContainerStyle={styles.listContent}>
             {statement.transactions.length === 0 ? (
               <View style={styles.emptyWrap}>
-                <View
-                  style={[
-                    styles.emptyIconCircle,
-                    { backgroundColor: colors.surface, borderColor: colors.border },
-                  ]}
-                >
-                  <CardIcon size={22} color={colors.textMuted} />
-                </View>
+                <CardIcon size={24} color={colors.textMuted} />
                 <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
                   {t('cards.drawer_empty')}
                 </Text>
@@ -516,8 +509,8 @@ export const StatementTransactionsDrawer: React.FC<StatementTransactionsDrawerPr
                         styles.txRow,
                         {
                           backgroundColor:
-                            hovered || pressed ? colors.surface : colors.cardBg,
-                          borderColor: colors.border,
+                            hovered || pressed ? colors.surface : 'transparent',
+                          borderBottomColor: colors.border,
                         },
                       ]}
                     >
@@ -615,14 +608,14 @@ const styles = StyleSheet.create({
     width: 420,
     maxWidth: '100%',
     height: '100%',
-    borderLeftWidth: 1,
+    borderLeftWidth: StyleSheet.hairlineWidth,
   },
   sheetMobile: {
     width: '100%',
     maxHeight: '86%',
     borderTopLeftRadius: 22,
     borderTopRightRadius: 22,
-    borderTopWidth: 1,
+    borderTopWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
   grabberWrap: {
@@ -639,7 +632,7 @@ const styles = StyleSheet.create({
     minHeight: 58,
     paddingHorizontal: 16,
     paddingVertical: 10,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -681,13 +674,12 @@ const styles = StyleSheet.create({
   switcherBar: {
     paddingHorizontal: 14,
     paddingVertical: 10,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   segmentedWrap: {
     flexDirection: 'row',
     padding: 3,
     borderRadius: 10,
-    borderWidth: 1,
     gap: 4,
   },
   segmentTab: {
@@ -706,7 +698,7 @@ const styles = StyleSheet.create({
   summaryBanner: {
     paddingHorizontal: 16,
     paddingVertical: 12,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     gap: 8,
   },
   summaryTopRow: {
@@ -725,15 +717,15 @@ const styles = StyleSheet.create({
   },
   summaryTotal: {
     fontSize: 22,
-    fontWeight: '800',
+    fontWeight: '700',
     fontVariant: ['tabular-nums'],
     marginTop: 2,
   },
   countPill: {
     paddingHorizontal: 10,
     paddingVertical: 4,
-    borderRadius: 999,
-    borderWidth: 1,
+    borderRadius: 6,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   countPillText: {
     fontSize: 12,
@@ -747,7 +739,7 @@ const styles = StyleSheet.create({
   datePill: {
     paddingHorizontal: 9,
     paddingVertical: 4,
-    borderRadius: 999,
+    borderRadius: 6,
     borderWidth: StyleSheet.hairlineWidth,
   },
   datePillText: {
@@ -755,8 +747,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   listContent: {
-    padding: 14,
-    gap: 8,
+    paddingVertical: 4,
     paddingBottom: 32,
   },
   emptyWrap: {
@@ -765,29 +756,20 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  emptyIconCircle: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 4,
-  },
   emptyTitle: {
     fontSize: 14,
     fontWeight: '700',
     textAlign: 'center',
+    marginTop: 4,
   },
   emptySub: {
     fontSize: 12,
     textAlign: 'center',
   },
   txRow: {
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 11,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -824,10 +806,10 @@ const styles = StyleSheet.create({
     gap: 3,
     paddingHorizontal: 6,
     paddingVertical: 2,
-    borderRadius: 999,
+    borderRadius: 6,
   },
   installmentText: {
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
@@ -845,6 +827,7 @@ const styles = StyleSheet.create({
   tapHint: {
     fontSize: 11,
     textAlign: 'center',
-    marginTop: 6,
+    marginTop: 12,
+    paddingHorizontal: 16,
   },
 });

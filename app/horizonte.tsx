@@ -176,7 +176,7 @@ export default function HorizonteScreen() {
             <View
               style={[
                 styles.simulatedBadge,
-                { backgroundColor: colors.brandSoft, borderColor: colors.brand },
+                { backgroundColor: colors.brandSoft },
               ]}
             >
               <Text style={[styles.simulatedBadgeText, { color: colors.brandText }]}>
@@ -205,6 +205,7 @@ export default function HorizonteScreen() {
               <Pressable
                 key={m}
                 onPress={() => setMobileMonthsCount(m)}
+                hitSlop={6}
                 style={[
                   styles.rangePill,
                   active && { backgroundColor: colors.primary },
@@ -319,7 +320,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerLeft: {
     flexDirection: 'row',
@@ -334,8 +335,7 @@ const styles = StyleSheet.create({
   simulatedBadge: {
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: 999,
-    borderWidth: 1,
+    borderRadius: 6,
   },
   simulatedBadgeText: {
     fontSize: 11,
@@ -346,12 +346,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 8,
     gap: 8,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   rangePill: {
     paddingVertical: 6,
     paddingHorizontal: 14,
-    borderRadius: 16,
+    borderRadius: 8,
   },
   rangeText: {
     fontSize: 13,
