@@ -8,8 +8,8 @@ import { calculateDailyBudget } from '../src/utils/budgetCalc';
 import { Plus, ArrowLeft, ChevronDown, Trash2, Check } from 'lucide-react-native';
 import { useAppTheme } from '../src/styles/theme';
 import { useLanguage } from '../src/context/LanguageContext';
+import { usePrivacy } from '../src/context/PrivacyContext';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { formatCurrency } from '../src/utils/format';
 import { ResponsiveModal } from '../src/components/ui/ResponsiveModal';
 
 const DIVISOR_OPTIONS = [28, 30, 31] as const;
@@ -18,6 +18,7 @@ export default function DailyCalculationScreen() {
   const router = useRouter();
   const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
+  const { formatMoney } = usePrivacy();
   const insets = useSafeAreaInsets();
   const [isDivisorOpen, setIsDivisorOpen] = useState(false);
 
@@ -59,6 +60,8 @@ export default function DailyCalculationScreen() {
             onPress={() => (router.canGoBack() ? router.back() : router.replace('/menu'))}
             style={styles.iconBtn}
             hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel={t('onboarding.back')}
           >
             <ArrowLeft size={22} color={colors.textPrimary} />
           </Pressable>
@@ -70,6 +73,8 @@ export default function DailyCalculationScreen() {
           onPress={() => router.push('/add-budget-category')}
           style={styles.iconBtn}
           hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel={t('daily_calc.add_cta')}
         >
           <Plus size={24} color={colors.textPrimary} />
         </Pressable>
@@ -87,6 +92,8 @@ export default function DailyCalculationScreen() {
               <Pressable
                 onPress={() => router.push('/add-budget-category')}
                 style={[styles.emptyAddBtn, { borderColor: colors.brand, backgroundColor: colors.bg }]}
+                accessibilityRole="button"
+                accessibilityLabel={t('daily_calc.add_cta')}
               >
                 <Plus size={36} color={colors.brandText} />
               </Pressable>
@@ -95,6 +102,8 @@ export default function DailyCalculationScreen() {
               </Text>
               <Pressable
                 onPress={() => router.push('/add-budget-category')}
+                accessibilityRole="button"
+                accessibilityLabel={t('daily_calc.add_cta')}
                 style={({ pressed }) => [
                   styles.emptyCtaBtn,
                   { backgroundColor: colors.brand, opacity: pressed ? 0.85 : 1 },
@@ -113,13 +122,21 @@ export default function DailyCalculationScreen() {
               <Pressable
                 onPress={() => router.push(`/add-budget-category?id=${cat.id}`)}
                 style={styles.categoryItemContent}
+                accessibilityRole="button"
+                accessibilityLabel={`${cat.name}, ${formatMoney(Number(cat.monthlyAmount || 0), language)}`}
               >
                 <Text style={[styles.categoryName, { color: colors.textPrimary }]}>{cat.name}</Text>
                 <Text style={[styles.categoryAmount, { color: colors.textPrimary }]}>
-                  {formatCurrency(Number(cat.monthlyAmount || 0), language)}
+                  {formatMoney(Number(cat.monthlyAmount || 0), language)}
                 </Text>
               </Pressable>
-              <Pressable onPress={() => handleDelete(cat)} style={styles.deleteIconBtn} hitSlop={8}>
+              <Pressable
+                onPress={() => handleDelete(cat)}
+                style={styles.deleteIconBtn}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={`${t('common.delete')} ${cat.name}`}
+              >
                 <Trash2 size={20} color={isDark ? colors.redDark : colors.red} />
               </Pressable>
             </View>
@@ -137,34 +154,38 @@ export default function DailyCalculationScreen() {
           },
         ]}
       >
-        <View style={styles.footerRow}>
-          <Text style={[styles.footerLabel, { color: colors.textPrimary }]}>
-            {t('daily_calc.monthly_total')}
-          </Text>
-          <Text style={[styles.footerLabel, { color: colors.textPrimary }]}>
-            {formatCurrency(total, language)}
-          </Text>
-        </View>
-
-        <View style={[styles.footerRow, { marginBottom: 16 }]}>
-          <Text style={[styles.footerLabel, { color: colors.textPrimary }]}>
-            {t('daily_calc.divided_by')}
-          </Text>
-          <Pressable
-            onPress={() => setIsDivisorOpen(true)}
-            style={[styles.daysSelector, { borderColor: colors.border }]}
-          >
-            <Text style={[styles.daysText, { color: colors.textPrimary }]}>
-              {days} {t('daily_calc.days')}
+        <View style={styles.footerInner}>
+          <View style={styles.footerRow}>
+            <Text style={[styles.footerLabel, { color: colors.textPrimary }]}>
+              {t('daily_calc.monthly_total')}
             </Text>
-            <ChevronDown size={18} color={colors.textPrimary} />
-          </Pressable>
-        </View>
+            <Text style={[styles.footerLabel, { color: colors.textPrimary }]}>
+              {formatMoney(total, language)}
+            </Text>
+          </View>
 
-        <View style={styles.footerResult}>
-          <Text style={[styles.dailyText, { color: colors.textPrimary }]}>
-            {formatCurrency(daily, language)}
-          </Text>
+          <View style={[styles.footerRow, { marginBottom: 16 }]}>
+            <Text style={[styles.footerLabel, { color: colors.textPrimary }]}>
+              {t('daily_calc.divided_by')}
+            </Text>
+            <Pressable
+              onPress={() => setIsDivisorOpen(true)}
+              style={[styles.daysSelector, { borderColor: colors.border }]}
+              accessibilityRole="button"
+              accessibilityLabel={`${t('daily_calc.divided_by')} ${days} ${t('daily_calc.days')}`}
+            >
+              <Text style={[styles.daysText, { color: colors.textPrimary }]}>
+                {days} {t('daily_calc.days')}
+              </Text>
+              <ChevronDown size={18} color={colors.textPrimary} />
+            </Pressable>
+          </View>
+
+          <View style={styles.footerResult}>
+            <Text style={[styles.dailyText, { color: colors.textPrimary }]}>
+              {formatMoney(daily, language)}
+            </Text>
+          </View>
         </View>
       </View>
 
@@ -177,24 +198,30 @@ export default function DailyCalculationScreen() {
           <Text style={[styles.sheetTitle, { color: colors.textPrimary }]}>
             {t('daily_calc.divisor_title')}
           </Text>
-          {DIVISOR_OPTIONS.map((opt, idx) => (
-            <Pressable
-              key={opt}
-              onPress={() => handleSelectDivisor(opt)}
-              style={[
-                styles.sheetOption,
-                {
-                  borderBottomColor: colors.border,
-                  borderBottomWidth: idx < DIVISOR_OPTIONS.length - 1 ? 1 : 0,
-                },
-              ]}
-            >
-              <Text style={[styles.sheetOptionText, { color: colors.textPrimary }]}>
-                {opt} {t('daily_calc.days')}
-              </Text>
-              {days === opt && <Check size={20} color={colors.brandText} />}
-            </Pressable>
-          ))}
+          {DIVISOR_OPTIONS.map((opt, idx) => {
+            const selected = days === opt;
+            return (
+              <Pressable
+                key={opt}
+                onPress={() => handleSelectDivisor(opt)}
+                accessibilityRole="button"
+                accessibilityLabel={`${opt} ${t('daily_calc.days')}`}
+                accessibilityState={{ selected }}
+                style={[
+                  styles.sheetOption,
+                  {
+                    borderBottomColor: colors.border,
+                    borderBottomWidth: idx < DIVISOR_OPTIONS.length - 1 ? 1 : 0,
+                  },
+                ]}
+              >
+                <Text style={[styles.sheetOptionText, { color: colors.textPrimary }]}>
+                  {opt} {t('daily_calc.days')}
+                </Text>
+                {selected && <Check size={20} color={colors.brandText} />}
+              </Pressable>
+            );
+          })}
         </View>
       </ResponsiveModal>
     </View>
@@ -228,7 +255,7 @@ const styles = StyleSheet.create({
     width: 72,
     height: 72,
     borderRadius: 36,
-    borderWidth: 2,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -263,8 +290,14 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     right: 0,
-    padding: 20,
+    paddingTop: 20,
     borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  footerInner: {
+    paddingHorizontal: 20,
+    maxWidth: 640,
+    width: '100%',
+    alignSelf: 'center',
   },
   footerRow: {
     flexDirection: 'row',

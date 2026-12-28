@@ -21,6 +21,7 @@ import {
   parseCardLimitsConfig,
 } from '../../utils/creditCardCycle';
 import { parseDateKey } from '../../utils/dateKey';
+import { interpolate } from '../../utils/interpolate';
 import {
   computeFinancialHealthScore,
   resolveHealthBandColors,
@@ -41,14 +42,6 @@ export interface FinancialHealthCardProps {
 }
 
 type WebPressableState = PressableStateCallbackType & { hovered?: boolean };
-
-function interpolate(template: string, vars: Record<string, string>): string {
-  let out = template;
-  for (const [k, v] of Object.entries(vars)) {
-    out = out.split(`{${k}}`).join(v);
-  }
-  return out;
-}
 
 function formatPercentValue(value: number, language: Language): string {
   const fixed = value.toFixed(1);

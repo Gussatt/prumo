@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { db, nowIso, type BudgetCategory } from '../src/db/db';
+import { appAlert } from '../src/components/ui/AppAlertHost';
 import { X, Pencil } from 'lucide-react-native';
 import { useAppTheme } from '../src/styles/theme';
 import { useLanguage } from '../src/context/LanguageContext';
@@ -25,6 +26,8 @@ export default function AddBudgetCategoryScreen() {
   const insets = useSafeAreaInsets();
   const [amount, setAmount] = useState(0);
   const [description, setDescription] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+  const busyRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -43,24 +46,40 @@ export default function AddBudgetCategoryScreen() {
     };
   }, [id]);
 
+  const safeBack = () => {
+    if (router.canGoBack()) router.back();
+    else router.replace('/daily-calculation');
+  };
+
   const handleSave = async () => {
+    if (busyRef.current) return;
     const cleanDesc = description.trim();
     if (amount <= 0 || !cleanDesc) return;
 
-    const now = nowIso();
-    if (id) {
-      await db.exec(
-        'UPDATE budget_categories SET name = ?, monthly_amount = ?, updated_at = ?, deleted_at = NULL WHERE id = ?',
-        [cleanDesc, amount, now, id]
-      );
-    } else {
-      const newId = Crypto.randomUUID();
-      await db.exec(
-        'INSERT INTO budget_categories (id, name, monthly_amount, updated_at, deleted_at) VALUES (?, ?, ?, ?, NULL)',
-        [newId, cleanDesc, amount, now]
-      );
+    busyRef.current = true;
+    setIsSaving(true);
+    try {
+      const now = nowIso();
+      if (id) {
+        await db.exec(
+          'UPDATE budget_categories SET name = ?, monthly_amount = ?, updated_at = ?, deleted_at = NULL WHERE id = ?',
+          [cleanDesc, amount, now, id]
+        );
+      } else {
+        const newId = Crypto.randomUUID();
+        await db.exec(
+          'INSERT INTO budget_categories (id, name, monthly_amount, updated_at, deleted_at) VALUES (?, ?, ?, ?, NULL)',
+          [newId, cleanDesc, amount, now]
+        );
+      }
+      safeBack();
+    } catch (error) {
+      console.error('Failed to save budget category:', error);
+      appAlert(t('common.error'), t('tx.save_error'));
+    } finally {
+      busyRef.current = false;
+      setIsSaving(false);
     }
-    router.back();
   };
 
   const handleAmountChange = (text: string) => {
@@ -70,6 +89,7 @@ export default function AddBudgetCategoryScreen() {
   };
 
   const isComplete = amount > 0 && description.trim().length > 0;
+  const submitLabel = id ? t('daily_calc.edit_cta') : t('daily_calc.add_cta');
 
   return (
     <KeyboardAvoidingView
@@ -84,13 +104,23 @@ export default function AddBudgetCategoryScreen() {
             keyboardType="numeric"
             value={formatAmountDigits(amount, language)}
             onChangeText={handleAmountChange}
+            accessibilityLabel={t('daily_calc.monthly_total')}
             style={[
               styles.amountInput,
               { color: amount === 0 ? colors.textSecondary : colors.textPrimary },
+              Platform.OS === 'web'
+                ? ({ outlineStyle: 'none' } as unknown as Record<string, unknown>)
+                : null,
             ]}
           />
         </View>
-        <Pressable onPress={() => router.back()} style={styles.closeBtn} hitSlop={10}>
+        <Pressable
+          onPress={safeBack}
+          style={styles.closeBtn}
+          hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel={t('common.close')}
+        >
           <X size={32} color={colors.textPrimary} />
         </Pressable>
       </View>
@@ -103,6 +133,7 @@ export default function AddBudgetCategoryScreen() {
             placeholderTextColor={colors.textSecondary}
             value={description}
             onChangeText={setDescription}
+            accessibilityLabel={t('form.description')}
             style={[styles.descInput, { color: colors.textPrimary }]}
           />
         </View>
@@ -112,11 +143,19 @@ export default function AddBudgetCategoryScreen() {
 
       <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom + 16, 36) }]}>
         <Pressable
-          onPress={handleSave}
-          disabled={!isComplete}
-          style={[
+          onPress={() => {
+            void handleSave();
+          }}
+          disabled={!isComplete || isSaving}
+          accessibilityRole="button"
+          accessibilityLabel={submitLabel}
+          accessibilityState={{ disabled: !isComplete || isSaving }}
+          style={({ pressed }) => [
             styles.submitBtn,
-            { backgroundColor: isComplete ? colors.textPrimary : colors.surface },
+            {
+              backgroundColor: isComplete ? colors.textPrimary : colors.surface,
+              opacity: pressed && isComplete && !isSaving ? 0.85 : 1,
+            },
           ]}
         >
           <Text
@@ -125,7 +164,7 @@ export default function AddBudgetCategoryScreen() {
               { color: isComplete ? colors.bg : colors.textSecondary },
             ]}
           >
-            {id ? t('daily_calc.edit_cta') : t('daily_calc.add_cta')}
+            {submitLabel}
           </Text>
         </Pressable>
       </View>
@@ -144,9 +183,16 @@ const styles = StyleSheet.create({
     width: '100%',
     alignSelf: 'center',
   },
-  amountRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8, flex: 1 },
+  amountRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8, flex: 1, minWidth: 0 },
   currency: { fontSize: 30, fontWeight: 'bold' },
-  amountInput: { fontSize: 44, fontWeight: 'bold', padding: 0, flex: 1 },
+  amountInput: {
+    fontSize: 44,
+    fontWeight: 'bold',
+    fontVariant: ['tabular-nums'],
+    padding: 0,
+    flex: 1,
+    minWidth: 0,
+  },
   closeBtn: { padding: 4 },
   descContainer: {
     paddingHorizontal: 24,

@@ -44,6 +44,7 @@ import { showToast } from '../src/components/ui/ToastHost';
 import { FadeSlideIn } from '../src/components/ui/Motion';
 import { getDirectionOffset } from '../src/utils/motionConfig';
 import { parseDateKey, toDateKey, toLocalNoonDate } from '../src/utils/dateKey';
+import { interpolate } from '../src/utils/interpolate';
 import { expandRecurringTransactions, type ExpandedTransaction } from '../src/utils/recurrence';
 import {
   extractRealSourceIds,
@@ -63,18 +64,12 @@ import {
 const BATCH_TYPES: BatchTxType[] = ['income', 'expense', 'daily', 'savings', 'credit'];
 const SHIFT_PRESETS = [-30, -7, -1, 1, 7, 30] as const;
 
-function interpolate(template: string, vars: Record<string, string | number>): string {
-  return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) =>
-    Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : match
-  );
-}
-
 export default function TransactionsPage() {
   const { colors, isDark } = useAppTheme();
   const { user, syncNow } = useAuth();
   const { language, t } = useLanguage();
   const { formatMoney } = usePrivacy();
-  const dangerColor = isDark ? colors.redDark : '#BE123C';
+  const dangerColor = isDark ? colors.redDark : colors.red;
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const {
@@ -408,7 +403,7 @@ export default function TransactionsPage() {
               )}
               {tag && (
                 <View style={styles.tagBadge}>
-                  <TagTrapezoid color={tag.color || '#E0E0E0'} size={11} />
+                  <TagTrapezoid color={tag.color || colors.textSecondary} size={11} />
                   <Text style={[styles.txDate, { color: colors.textSecondary }]} numberOfLines={1}>
                     {tag.name}
                   </Text>
@@ -444,18 +439,30 @@ export default function TransactionsPage() {
           onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
           style={styles.backBtn}
           hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel={t('onboarding.back')}
         >
           <ChevronLeft size={24} color={colors.textSecondary} />
         </Pressable>
 
         <View style={styles.dayNav}>
-          <Pressable onPress={() => changeDay(-1)} hitSlop={10}>
+          <Pressable
+            onPress={() => changeDay(-1)}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel={language === 'pt' ? 'Dia anterior' : 'Previous day'}
+          >
             <ChevronLeft size={20} color={colors.textPrimary} />
           </Pressable>
           <Text style={[styles.dayText, styles.tabularNums, { color: colors.textPrimary }]}>
             {format(currentDate, 'dd/MM')}
           </Text>
-          <Pressable onPress={() => changeDay(1)} hitSlop={10}>
+          <Pressable
+            onPress={() => changeDay(1)}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel={language === 'pt' ? 'Próximo dia' : 'Next day'}
+          >
             <ChevronRight size={20} color={colors.textPrimary} />
           </Pressable>
         </View>
@@ -497,6 +504,8 @@ export default function TransactionsPage() {
             }
             style={styles.addBtn}
             hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel={t('tx.new')}
           >
             <Plus size={24} color={colors.textSecondary} />
           </Pressable>
@@ -506,6 +515,8 @@ export default function TransactionsPage() {
       <View style={styles.filterRow}>
         <Pressable
           onPress={() => setIsFilterOpen(true)}
+          accessibilityRole="button"
+          accessibilityLabel={`${t('filter.title')}: ${typeLabel(filter)}`}
           style={[styles.filterChip, { borderColor: colors.border, backgroundColor: colors.cardBg }]}
         >
           <View style={styles.filterChipLeft}>
@@ -809,7 +820,7 @@ export default function TransactionsPage() {
                 },
               ]}
             >
-              <TagTrapezoid color={tag.color || '#E0E0E0'} size={16} />
+              <TagTrapezoid color={tag.color || colors.textSecondary} size={16} />
               <Text style={[styles.modalOptionText, { color: colors.textPrimary }]}>
                 {tag.name}
               </Text>

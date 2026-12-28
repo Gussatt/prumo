@@ -42,6 +42,7 @@ import { showToast } from '../../src/components/ui/ToastHost';
 import { formatMonthShort } from '../../src/utils/format';
 import { expandRecurringTransactions } from '../../src/utils/recurrence';
 import { toDateKey } from '../../src/utils/dateKey';
+import { interpolate } from '../../src/utils/interpolate';
 import { AnimatedProgressBar, FadeSlideIn } from '../../src/components/ui/Motion';
 import { getDirectionOffset, MOTION } from '../../src/utils/motionConfig';
 import {
@@ -66,12 +67,6 @@ import {
 } from '../../src/utils/tagSuggestions';
 
 const DESKTOP_BREAKPOINT = 900;
-
-function interpolate(template: string, vars: Record<string, string>): string {
-  return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) =>
-    Object.prototype.hasOwnProperty.call(vars, key) ? vars[key] : match,
-  );
-}
 
 export default function TagsScreen() {
   const router = useRouter();

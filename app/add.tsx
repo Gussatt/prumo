@@ -148,7 +148,13 @@ export default function AddTransactionScreen() {
   return (
     <View style={[styles.container, { backgroundColor: colors.bg, paddingTop: insets.top }]}>
       <View style={styles.header}>
-        <Pressable onPress={safeBack} style={styles.backBtn} hitSlop={10}>
+        <Pressable
+          onPress={safeBack}
+          style={styles.backBtn}
+          hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel={t('onboarding.back')}
+        >
           <ArrowLeft size={24} color={colors.textPrimary} />
         </Pressable>
         <Text style={[styles.title, { color: colors.textPrimary }]}>

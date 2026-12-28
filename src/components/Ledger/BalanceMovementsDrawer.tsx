@@ -77,7 +77,14 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
   const [entered, setEntered] = useState(() => (IS_WEB ? false : visible));
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const wasVisibleRef = useRef(visible);
+  const dialogRef = useRef<View>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
   const [overlayId] = useState(() => `balance-drawer-${nextDrawerOverlayId++}`);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   const dateMs = date.getTime();
   if (visible !== prevVisible || dateMs !== prevDateMs || initialFilter !== prevInitialFilter) {
@@ -136,21 +143,75 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
   }, [visible]);
 
   useEffect(() => {
-    if (Platform.OS !== 'web' || !visible || typeof window === 'undefined') return;
+    if (!IS_WEB || typeof document === 'undefined' || typeof window === 'undefined') return;
+    if (!visible) {
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev && prev.isConnected && typeof prev.focus === 'function') {
+        prev.focus();
+      }
+      return;
+    }
+
+    const focusableSelector =
+      'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
     const unregister = registerWebModalOverlay(overlayId);
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
+
+    const focusRaf = requestAnimationFrame(() => {
+      if (!isTopWebModalOverlay(overlayId)) return;
+      const dialogEl = dialogRef.current as unknown as HTMLElement | null;
+      if (!dialogEl || dialogEl.contains(document.activeElement)) return;
+      const focusables = Array.from(
+        dialogEl.querySelectorAll<HTMLElement>(focusableSelector),
+      ).filter((el) => el.getAttribute('aria-hidden') !== 'true');
+      if (focusables.length > 0) {
+        focusables[0].focus();
+      } else {
+        dialogEl.focus();
+      }
+    });
+
     const onKey = (e: KeyboardEvent) => {
       if (!isTopWebModalOverlay(overlayId)) return;
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        e.stopImmediatePropagation();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const dialogEl = dialogRef.current as unknown as HTMLElement | null;
+        if (!dialogEl) return;
+        const focusables = Array.from(
+          dialogEl.querySelectorAll<HTMLElement>(focusableSelector),
+        ).filter((el) => el.getAttribute('aria-hidden') !== 'true');
+        if (focusables.length === 0) {
+          e.preventDefault();
+          dialogEl.focus();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey) {
+          if (active === first || !dialogEl.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !dialogEl.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => {
+      cancelAnimationFrame(focusRaf);
       window.removeEventListener('keydown', onKey);
       unregister();
     };
-  }, [visible, onClose, overlayId]);
+  }, [visible, overlayId]);
 
   const allTransactions = useSQL<Transaction>(
     'SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY date ASC',
@@ -203,6 +264,15 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
 
         <View
+          ref={dialogRef}
+          accessibilityViewIsModal
+          {...(IS_WEB
+            ? {
+                role: 'dialog',
+                'aria-modal': true,
+                tabIndex: -1,
+              }
+            : {})}
           style={[
             styles.drawer,
             {

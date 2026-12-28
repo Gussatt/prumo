@@ -93,6 +93,8 @@ export default function DiarioMedioScreen() {
             onPress={() => (router.canGoBack() ? router.back() : router.replace('/performance'))}
             style={styles.iconBtn}
             hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel={t('onboarding.back')}
           >
             <ArrowLeft size={22} color={colors.textPrimary} />
           </Pressable>
@@ -114,11 +116,23 @@ export default function DiarioMedioScreen() {
             { backgroundColor: colors.surface, borderColor: colors.border },
           ]}
         >
-          <Pressable onPress={() => setCurrentYear((y) => y - 1)} style={styles.iconBtn} hitSlop={8}>
+          <Pressable
+            onPress={() => setCurrentYear((y) => y - 1)}
+            style={styles.iconBtn}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={language === 'pt' ? 'Ano anterior' : 'Previous year'}
+          >
             <ChevronLeft size={24} color={colors.textPrimary} />
           </Pressable>
           <Text style={[styles.yearText, { color: colors.textPrimary }]}>{currentYear}</Text>
-          <Pressable onPress={() => setCurrentYear((y) => y + 1)} style={styles.iconBtn} hitSlop={8}>
+          <Pressable
+            onPress={() => setCurrentYear((y) => y + 1)}
+            style={styles.iconBtn}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={language === 'pt' ? 'Próximo ano' : 'Next year'}
+          >
             <ChevronRight size={24} color={colors.textPrimary} />
           </Pressable>
         </View>
@@ -126,7 +140,7 @@ export default function DiarioMedioScreen() {
         <View
           style={[
             styles.summaryCard,
-            { backgroundColor: colors.surface, borderColor: colors.border },
+            { backgroundColor: colors.surface },
           ]}
         >
           <Text style={[styles.summaryLabel, { color: colors.textSecondary }]}>
@@ -153,6 +167,9 @@ export default function DiarioMedioScreen() {
               LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
               setShowExplanation(!showExplanation);
             }}
+            accessibilityRole="button"
+            accessibilityLabel={t('diario_medio.how_title')}
+            accessibilityState={{ expanded: showExplanation }}
             style={[styles.explanationHeader, { marginBottom: showExplanation ? 12 : 0 }]}
           >
             <Text style={[styles.explanationTitle, { color: colors.textSecondary }]}>
@@ -200,7 +217,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     padding: 16,
     borderBottomWidth: 1,
-    maxWidth: 760,
+    maxWidth: 640,
     width: '100%',
     alignSelf: 'center',
   },

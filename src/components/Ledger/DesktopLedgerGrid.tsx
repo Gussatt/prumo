@@ -13,6 +13,7 @@ import {
   Pressable,
   ScrollView,
   Platform,
+  type PressableStateCallbackType,
   type ViewProps,
 } from 'react-native';
 import {
@@ -42,6 +43,7 @@ import { BalanceMovementsDrawer, type DrawerFilterType } from './BalanceMovement
 import { MovementModal } from '../Forms/MovementModal';
 import { ResponsiveModal, isAnyWebModalOpen } from '../ui/ResponsiveModal';
 import { getBalanceSemaphore, type BalanceSemaphore } from '../../utils/balanceStatus';
+import { getContrastOnHex } from '../../utils/color';
 import { formatMonthLong, formatMonthShort } from '../../utils/format';
 import { toDateKey } from '../../utils/dateKey';
 import { AnimatedPop, FadeSlideIn } from '../ui/Motion';
@@ -54,6 +56,10 @@ import { UpcomingBillsStrip } from './UpcomingBillsStrip';
 export type PeriodPreset = 'current_plus_11' | 'prev_plus_11' | 'current_year';
 
 type ThemePalette = ReturnType<typeof useAppTheme>['colors'];
+
+type WebPressableState = PressableStateCallbackType & {
+  hovered?: boolean;
+};
 
 type WebHoverViewProps = Partial<ViewProps> & {
   onMouseEnter?: () => void;
@@ -127,28 +133,37 @@ interface DayCheckCellProps {
   isTodayRow: boolean;
   isWeekendRow: boolean;
   isChecked: boolean;
+  isPt: boolean;
   colors: ThemePalette;
   isDark: boolean;
   onToggleCheckIn: (dateKey: string) => void;
 }
 
 const DayCheckCell = React.memo<DayCheckCellProps>(
-  ({ dayNumber, dateKey, isTodayRow, isWeekendRow, isChecked, colors, isDark, onToggleCheckIn }) => {
+  ({ dayNumber, dateKey, isTodayRow, isWeekendRow, isChecked, isPt, colors, isDark, onToggleCheckIn }) => {
     const initialCheckedRef = useRef(isChecked);
     const shouldPop = isChecked && !initialCheckedRef.current;
+    const checkBg = isDark ? colors.greenDark : colors.green;
+    const checkInk = getContrastOnHex(checkBg);
 
     return (
       <Pressable
         onPress={() => onToggleCheckIn(dateKey)}
-        style={[
+        accessibilityRole="checkbox"
+        accessibilityLabel={isPt ? `Dia ${dayNumber}` : `Day ${dayNumber}`}
+        accessibilityState={{ checked: isChecked }}
+        style={({ pressed, hovered }: WebPressableState) => [
           styles.dayCell,
           {
             borderRightColor: colors.cellBorder,
             backgroundColor: isTodayRow
               ? colors.brand
-              : isWeekendRow
-                ? colors.weekendBg
-                : 'transparent',
+              : hovered
+                ? colors.surface
+                : isWeekendRow
+                  ? colors.weekendBg
+                  : 'transparent',
+            opacity: pressed ? 0.75 : hovered && isTodayRow ? 0.9 : 1,
           },
         ]}
       >
@@ -169,10 +184,10 @@ const DayCheckCell = React.memo<DayCheckCellProps>(
             <View
               style={[
                 styles.checkDot,
-                { backgroundColor: isDark ? colors.greenDark : colors.green },
+                { backgroundColor: checkBg },
               ]}
             >
-              <Check size={9} color={isDark ? colors.bg : '#FFFFFF'} strokeWidth={3} />
+              <Check size={9} color={checkInk} strokeWidth={3} />
             </View>
           </AnimatedPop>
         )}
@@ -219,6 +234,8 @@ const GridTypeCell = React.memo<GridTypeCellProps>(
       return (
         <Pressable
           onPress={() => onOpenDrawer(type, date)}
+          accessibilityRole="button"
+          accessibilityLabel={`${colLabel}, ${formattedValue}`}
           style={[
             styles.collapsedTypeCell,
             { borderRightColor: colors.cellBorder },
@@ -262,6 +279,8 @@ const GridTypeCell = React.memo<GridTypeCellProps>(
       >
         <Pressable
           onPress={() => onOpenDrawer(type, date)}
+          accessibilityRole="button"
+          accessibilityLabel={`${colLabel}, ${formattedValue}`}
           style={({ pressed }) => [
             StyleSheet.absoluteFill,
             { opacity: pressed ? 0.65 : 1 },
@@ -270,6 +289,7 @@ const GridTypeCell = React.memo<GridTypeCellProps>(
 
         {hovered ? (
           <Pressable
+            accessibilityRole="button"
             accessibilityLabel={isPt ? `Adicionar ${colLabel}` : `Add ${colLabel}`}
             onPress={() => onQuickAdd(type, date)}
             hitSlop={6}
@@ -395,6 +415,7 @@ const MonthCard = React.memo<MonthCardProps>(
               return (
                 <Pressable
                   key={col.type}
+                  accessibilityRole="button"
                   accessibilityLabel={
                     isCollapsed
                       ? isPt
@@ -455,6 +476,7 @@ const MonthCard = React.memo<MonthCardProps>(
                     isTodayRow={row.isTodayRow}
                     isWeekendRow={row.isWeekendRow}
                     isChecked={row.isChecked}
+                    isPt={isPt}
                     colors={colors}
                     isDark={isDark}
                     onToggleCheckIn={onToggleCheckIn}
@@ -485,13 +507,16 @@ const MonthCard = React.memo<MonthCardProps>(
 
                   <Pressable
                     onPress={() => onOpenBalanceDrawer(row.date)}
-                    style={[
+                    accessibilityRole="button"
+                    accessibilityLabel={`${balancesHeaderLabel}, ${row.formattedBalance}`}
+                    style={({ pressed, hovered }: WebPressableState) => [
                       styles.balanceCell,
                       {
                         width: colBalW,
                         backgroundColor: row.semaphore.bg,
                         borderLeftWidth: 3,
                         borderLeftColor: row.semaphore.accent,
+                        opacity: pressed ? 0.76 : hovered ? 0.88 : 1,
                       },
                     ]}
                   >
@@ -523,6 +548,7 @@ const MonthCard = React.memo<MonthCardProps>(
                 return (
                   <Pressable
                     key={col.type}
+                    accessibilityRole="button"
                     accessibilityLabel={
                       isPt ? `Expandir coluna ${col.pt}` : `Expand ${col.en} column`
                     }
@@ -539,6 +565,8 @@ const MonthCard = React.memo<MonthCardProps>(
               return (
                 <Pressable
                   key={col.type}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${isPt ? col.pt : col.en}, ${block.formattedColumnSums[col.type]}`}
                   onPress={() => onOpenMonthFooterDrawer(col.type, block.monthDate)}
                   style={[
                     styles.footerTypeCell,
@@ -1065,34 +1093,53 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
     <View style={[styles.root, { backgroundColor: colors.bg }]}>
       {/* Desktop Top Bar (56px) */}
       <View style={[styles.topBar, { borderBottomColor: colors.border }]}>
-        <Text style={[styles.pageTitle, { color: colors.textPrimary }]}>
+        <Text style={[styles.pageTitle, { color: colors.textPrimary }]} numberOfLines={1}>
           {t('tabs.ledger')}
         </Text>
 
         <View style={styles.rangeNav}>
           <Pressable
+            accessibilityRole="button"
             accessibilityLabel={isPt ? 'Ano anterior' : 'Previous year'}
             onPress={() => handleShiftYear(-12)}
-            style={styles.navIconBtn}
+            style={({ pressed, hovered }: WebPressableState) => [
+              styles.navIconBtn,
+              {
+                backgroundColor: pressed || hovered ? colors.surface : 'transparent',
+                opacity: pressed ? 0.78 : 1,
+              },
+            ]}
             hitSlop={8}
           >
             <ChevronsLeft size={17} color={colors.textPrimary} />
           </Pressable>
           <Pressable
+            accessibilityRole="button"
             accessibilityLabel={isPt ? 'Mês anterior' : 'Previous month'}
             onPress={() => handleStepMonth(-1)}
-            style={styles.navCircleBtn}
+            style={({ pressed, hovered }: WebPressableState) => [
+              styles.navCircleBtn,
+              {
+                backgroundColor: pressed || hovered ? colors.surface : 'transparent',
+                opacity: pressed ? 0.78 : 1,
+              },
+            ]}
             hitSlop={6}
           >
             <ChevronLeft size={16} color={colors.textPrimary} />
           </Pressable>
 
           <Pressable
+            accessibilityRole="button"
             accessibilityLabel={isPt ? 'Selecionar período' : 'Select period'}
             onPress={() => setPeriodModalOpen(true)}
-            style={[
+            style={({ pressed, hovered }: WebPressableState) => [
               styles.rangePill,
-              { borderColor: colors.border, backgroundColor: colors.surface },
+              {
+                borderColor: hovered ? colors.textMuted : colors.border,
+                backgroundColor: colors.surface,
+                opacity: pressed ? 0.78 : 1,
+              },
             ]}
           >
             <Text style={[styles.rangePillText, { color: colors.textPrimary }]}>
@@ -1102,17 +1149,31 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
           </Pressable>
 
           <Pressable
+            accessibilityRole="button"
             accessibilityLabel={isPt ? 'Próximo mês' : 'Next month'}
             onPress={() => handleStepMonth(1)}
-            style={styles.navCircleBtn}
+            style={({ pressed, hovered }: WebPressableState) => [
+              styles.navCircleBtn,
+              {
+                backgroundColor: pressed || hovered ? colors.surface : 'transparent',
+                opacity: pressed ? 0.78 : 1,
+              },
+            ]}
             hitSlop={6}
           >
             <ChevronRight size={16} color={colors.textPrimary} />
           </Pressable>
           <Pressable
+            accessibilityRole="button"
             accessibilityLabel={isPt ? 'Próximo ano' : 'Next year'}
             onPress={() => handleShiftYear(12)}
-            style={styles.navIconBtn}
+            style={({ pressed, hovered }: WebPressableState) => [
+              styles.navIconBtn,
+              {
+                backgroundColor: pressed || hovered ? colors.surface : 'transparent',
+                opacity: pressed ? 0.78 : 1,
+              },
+            ]}
             hitSlop={8}
           >
             <ChevronsRight size={17} color={colors.textPrimary} />
@@ -1222,27 +1283,38 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
                 en: 'Current year',
               },
             ] as { key: PeriodPreset; pt: string; en: string }[]
-          ).map((opt) => (
-            <Pressable
-              key={opt.key}
-              onPress={() => handleApplyPreset(opt.key)}
-              style={styles.periodOption}
-            >
-              <Text
-                style={[
-                  styles.periodOptionText,
+          ).map((opt) => {
+            const isSelected = periodPreset === opt.key;
+            const optLabel = isPt ? opt.pt : opt.en;
+            return (
+              <Pressable
+                key={opt.key}
+                onPress={() => handleApplyPreset(opt.key)}
+                accessibilityRole="button"
+                accessibilityLabel={optLabel}
+                accessibilityState={{ selected: isSelected }}
+                style={({ pressed, hovered }: WebPressableState) => [
+                  styles.periodOption,
                   {
-                    color:
-                      periodPreset === opt.key ? colors.brandText : colors.textPrimary,
-                    fontWeight: periodPreset === opt.key ? '700' : '500',
+                    backgroundColor: pressed || hovered ? colors.surface : 'transparent',
                   },
                 ]}
               >
-                {isPt ? opt.pt : opt.en}
-              </Text>
-              {periodPreset === opt.key && <Check size={16} color={colors.brandText} />}
-            </Pressable>
-          ))}
+                <Text
+                  style={[
+                    styles.periodOptionText,
+                    {
+                      color: isSelected ? colors.brandText : colors.textPrimary,
+                      fontWeight: isSelected ? '700' : '500',
+                    },
+                  ]}
+                >
+                  {optLabel}
+                </Text>
+                {isSelected && <Check size={16} color={colors.brandText} />}
+              </Pressable>
+            );
+          })}
         </View>
       </ResponsiveModal>
 
@@ -1323,14 +1395,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
+    gap: 12,
     borderBottomWidth: 1,
   },
-  pageTitle: { fontSize: 20, fontWeight: '700', minWidth: 140 },
-  rangeNav: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  rightSpacer: { width: 140 },
+  pageTitle: { fontSize: 20, fontWeight: '700', flex: 1, minWidth: 0 },
+  rangeNav: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },
+  rightSpacer: { flex: 1, minWidth: 0 },
   navIconBtn: {
     width: 26,
     height: 26,
+    borderRadius: 13,
     alignItems: 'center',
     justifyContent: 'center',
   },
