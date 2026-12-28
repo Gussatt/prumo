@@ -23,8 +23,15 @@ import {
 import type { Tag } from '../../db/db';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
+import { usePrivacy } from '../../context/PrivacyContext';
 import type { Language, TranslationKey } from '../../context/translations';
-import { formatCurrency, getDateLocale } from '../../utils/format';
+import {
+  compositeHex,
+  ensureBadgeTextTone,
+  getSwatchIconColor,
+  hexToRgba,
+} from '../../utils/color';
+import { getDateLocale } from '../../utils/format';
 import { parseDateKey } from '../../utils/dateKey';
 import { interpolate } from '../../utils/interpolate';
 import type {
@@ -56,50 +63,6 @@ export interface StatementTransactionsDrawerProps {
   onClose: () => void;
   onEditTransaction: (sourceId: string) => void;
   tags: Tag[];
-}
-
-function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.replace('#', '');
-  if (clean.length !== 6) return `rgba(128, 128, 128, ${alpha})`;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
-function relativeLuminance(r: number, g: number, b: number): number {
-  const ch = (v: number) => {
-    const s = v / 255;
-    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-  };
-  return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
-}
-
-function ensureBadgeTextTone(hex: string, isDark: boolean): string {
-  const clean = hex.replace('#', '');
-  if (clean.length !== 6) return hex;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  const target = isDark ? 255 : 0;
-  const amt = 0.2;
-  const toHex = (v: number) =>
-    Math.max(0, Math.min(255, Math.round(v)))
-      .toString(16)
-      .padStart(2, '0');
-  return `#${toHex(r + (target - r) * amt)}${toHex(g + (target - g) * amt)}${toHex(b + (target - b) * amt)}`;
-}
-
-function getSwatchIconColor(hex: string): string {
-  const clean = hex.replace('#', '');
-  if (clean.length !== 6) return '#FFFFFF';
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  const lum = relativeLuminance(r, g, b);
-  const darkContrast = (lum + 0.05) / (0.008 + 0.05);
-  const whiteContrast = (1.0 + 0.05) / (lum + 0.05);
-  return darkContrast > whiteContrast ? '#1C1612' : '#FFFFFF';
 }
 
 function formatShortDate(dateKey: string, language: Language): string {
@@ -153,6 +116,7 @@ export const StatementTransactionsDrawer: React.FC<StatementTransactionsDrawerPr
 }) => {
   const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
+  const { formatMoney } = usePrivacy();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const isDesktop = width >= DESKTOP_BREAKPOINT;
@@ -329,9 +293,13 @@ export const StatementTransactionsDrawer: React.FC<StatementTransactionsDrawerPr
   );
 
   const dangerColor = isDark ? colors.redDark : colors.red;
-  const dangerBadgeText = ensureBadgeTextTone(dangerColor, isDark);
   const cardFallbackColor = isDark ? colors.purpleDark : colors.purple;
   const pillAlpha = isDark ? 0.18 : 0.12;
+  const dangerBadgeText = ensureBadgeTextTone(
+    dangerColor,
+    compositeHex(dangerColor, colors.surface, pillAlpha),
+    isDark,
+  );
 
   const getUrgencyStyle = (urgency: CountdownUrgency | null) => {
     if (urgency === 'today') {
@@ -507,7 +475,7 @@ export const StatementTransactionsDrawer: React.FC<StatementTransactionsDrawerPr
                   adjustsFontSizeToFit
                   minimumFontScale={0.75}
                 >
-                  {formatCurrency(statement.total, language)}
+                  {formatMoney(statement.total, language)}
                 </Text>
               </View>
 
@@ -611,7 +579,7 @@ export const StatementTransactionsDrawer: React.FC<StatementTransactionsDrawerPr
                       key={item.id}
                       onPress={() => onEditTransaction(item.sourceId)}
                       accessibilityRole="button"
-                      accessibilityLabel={`${displayDesc}, ${formatCurrency(item.amount, language)}`}
+                      accessibilityLabel={`${displayDesc}, ${formatMoney(item.amount, language)}`}
                       style={({ pressed, hovered }: WebPressableState) => [
                         styles.txRow,
                         {
@@ -636,7 +604,10 @@ export const StatementTransactionsDrawer: React.FC<StatementTransactionsDrawerPr
 
                           {tag && (
                             <View style={styles.metaBadge}>
-                              <TagTrapezoid color={tag.color || '#ADE695'} size={11} />
+                              <TagTrapezoid
+                                color={tag.color || (isDark ? colors.greenDark : colors.green)}
+                                size={11}
+                              />
                               <Text
                                 style={[styles.metaText, { color: colors.textSecondary }]}
                                 numberOfLines={1}
@@ -679,7 +650,7 @@ export const StatementTransactionsDrawer: React.FC<StatementTransactionsDrawerPr
                           style={[styles.txAmount, { color: colors.textPrimary }]}
                           numberOfLines={1}
                         >
-                          {formatCurrency(item.amount, language)}
+                          {formatMoney(item.amount, language)}
                         </Text>
                         <ChevronRight size={14} color={colors.textMuted} />
                       </View>

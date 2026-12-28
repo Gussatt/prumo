@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, Pressable } from 'react-native';
 import { Check } from 'lucide-react-native';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
+import { usePrivacy } from '../../context/PrivacyContext';
 import { getBalanceSemaphore } from '../../utils/balanceStatus';
 import { formatCompactBalance } from '../../utils/format';
 import { AnimatedPop } from '../ui/Motion';
@@ -21,9 +22,19 @@ export const HorizonteCell = React.memo<HorizonteCellProps>(
   ({ day, balance, isTodayCell, isChecked, compact, onToggle, onPressBalance }) => {
     const { colors, isDark, colorScheme } = useAppTheme();
     const { language } = useLanguage();
+    const { maskDisplay } = usePrivacy();
     const initialCheckedRef = useRef(isChecked);
     const shouldPop = Boolean(isChecked) && !initialCheckedRef.current;
     const semaphore = getBalanceSemaphore(balance, isDark, colorScheme);
+    const displayBalance = maskDisplay(formatCompactBalance(balance, language));
+    const checkInA11yLabel =
+      language === 'pt'
+        ? `Dia ${day}, ${isChecked ? 'marcado' : 'não marcado'}`
+        : `Day ${day}, ${isChecked ? 'checked in' : 'not checked in'}`;
+    const balanceA11yLabel =
+      language === 'pt'
+        ? `Dia ${day}, saldo ${displayBalance}`
+        : `Day ${day}, balance ${displayBalance}`;
 
     return (
       <View
@@ -37,6 +48,9 @@ export const HorizonteCell = React.memo<HorizonteCellProps>(
       >
         <Pressable
           onPress={onToggle}
+          accessibilityRole="button"
+          accessibilityLabel={checkInA11yLabel}
+          accessibilityState={{ checked: Boolean(isChecked) }}
           style={[
             styles.dayCol,
             {
@@ -69,6 +83,8 @@ export const HorizonteCell = React.memo<HorizonteCellProps>(
         <Pressable
           onPress={onPressBalance}
           disabled={!onPressBalance}
+          accessibilityRole="button"
+          accessibilityLabel={balanceA11yLabel}
           style={[
             styles.balanceCol,
             {
@@ -81,7 +97,7 @@ export const HorizonteCell = React.memo<HorizonteCellProps>(
             numberOfLines={1}
             adjustsFontSizeToFit
           >
-            {formatCompactBalance(balance, language)}
+            {displayBalance}
           </Text>
         </Pressable>
       </View>

@@ -42,6 +42,7 @@ export const HorizonteGrid: React.FC<Props> = ({
             return (
               <View
                 key={`${month.year}-${month.month}`}
+                accessibilityRole="header"
                 style={[
                   styles.headerCell,
                   {

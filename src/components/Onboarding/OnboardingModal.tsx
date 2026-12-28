@@ -21,11 +21,12 @@ import {
 } from 'lucide-react-native';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
+import { usePrivacy } from '../../context/PrivacyContext';
 import type { BudgetCategory, CreditCard, Transaction } from '../../db/db';
 import { commitOnboardingSetup } from '../../hooks/useOnboardingState';
 import { useAppTheme } from '../../styles/theme';
 import { getBalanceSemaphore } from '../../utils/balanceStatus';
-import { formatAmountDigits, formatCurrency } from '../../utils/format';
+import { formatAmountDigits } from '../../utils/format';
 import { interpolate } from '../../utils/interpolate';
 import {
   buildOnboardingDraftPreview,
@@ -112,6 +113,7 @@ export function OnboardingModal({
 }: OnboardingModalProps) {
   const { colors, isDark, colorScheme } = useAppTheme();
   const { language, t } = useLanguage();
+  const { formatMoney } = usePrivacy();
   const { user } = useAuth();
   const router = useRouter();
 
@@ -875,7 +877,7 @@ export function OnboardingModal({
                       {t('onboarding.preview_daily')}
                     </Text>
                     <Text style={[styles.previewMetricValue, { color: colors.textPrimary }]}>
-                      {formatCurrency(preview.dailyAllowance, language)}{' '}
+                      {formatMoney(preview.dailyAllowance, language)}{' '}
                       <Text style={{ fontSize: 12, fontWeight: '500', color: colors.textSecondary }}>
                         {t('onboarding.per_day_suffix')}
                       </Text>
@@ -895,7 +897,7 @@ export function OnboardingModal({
                       {t('onboarding.preview_today')}
                     </Text>
                     <Text style={[styles.previewBalanceValue, { color: todaySemaphore.text }]}>
-                      {formatCurrency(preview.todayBalance, language)}
+                      {formatMoney(preview.todayBalance, language)}
                     </Text>
                   </View>
 
@@ -912,7 +914,7 @@ export function OnboardingModal({
                       {t('onboarding.preview_eom')}
                     </Text>
                     <Text style={[styles.previewBalanceValue, { color: eomSemaphore.text }]}>
-                      {formatCurrency(preview.endOfMonthBalance, language)}
+                      {formatMoney(preview.endOfMonthBalance, language)}
                     </Text>
                   </View>
                 </View>

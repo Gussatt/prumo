@@ -13,8 +13,9 @@ import Svg, { Line, Path, Rect } from 'react-native-svg';
 import { ChevronRight } from 'lucide-react-native';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
+import { usePrivacy } from '../../context/PrivacyContext';
 import { parseDateKey } from '../../utils/dateKey';
-import { formatCurrency, formatMonthShort } from '../../utils/format';
+import { formatMonthShort } from '../../utils/format';
 import { interpolate } from '../../utils/interpolate';
 import {
   buildStackedBarLayout,
@@ -64,6 +65,7 @@ export const SixMonthComparisonChart: React.FC<SixMonthComparisonChartProps> = (
 }) => {
   const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
+  const { hideBalances, formatMoney } = usePrivacy();
   const { width: windowWidth } = useWindowDimensions();
 
   const [selectedMonthKey, setSelectedMonthKey] = useState<string | null>(null);
@@ -417,8 +419,8 @@ export const SixMonthComparisonChart: React.FC<SixMonthComparisonChartProps> = (
                 </Text>
                 <View style={[styles.netPill, { backgroundColor: colors.cardBg }]}>
                   <Text style={[styles.netPillText, { color: netColor }]}>
-                    {selectedPoint.net > 0 ? '+' : ''}
-                    {formatCurrency(selectedPoint.net, language)}
+                    {!hideBalances && selectedPoint.net > 0 ? '+' : ''}
+                    {formatMoney(selectedPoint.net, language)}
                   </Text>
                 </View>
               </View>
@@ -473,7 +475,7 @@ export const SixMonthComparisonChart: React.FC<SixMonthComparisonChartProps> = (
                       style={[styles.inspectorCellValue, { color: colors.textPrimary }]}
                       numberOfLines={1}
                     >
-                      {formatCurrency(val, language)}
+                      {formatMoney(val, language)}
                     </Text>
                   </View>
                 );
@@ -485,7 +487,7 @@ export const SixMonthComparisonChart: React.FC<SixMonthComparisonChartProps> = (
                 {t('charts.total_spending')}
               </Text>
               <Text style={[styles.inspectorFooterValue, { color: colors.textPrimary }]}>
-                {formatCurrency(selectedPoint.totalSpending, language)}
+                {formatMoney(selectedPoint.totalSpending, language)}
               </Text>
             </View>
           </View>

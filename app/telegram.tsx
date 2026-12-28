@@ -32,12 +32,13 @@ import {
 } from 'lucide-react-native';
 import { useAppTheme } from '../src/styles/theme';
 import { useLanguage } from '../src/context/LanguageContext';
+import { usePrivacy } from '../src/context/PrivacyContext';
 import { useAuth } from '../src/context/AuthContext';
 import { useFinanceData } from '../src/context/FinanceDataContext';
 import { AppIcon, type AppIconName } from '../src/components/AppIcon';
 import { appAlert } from '../src/components/ui/AppAlertHost';
 import { showToast } from '../src/components/ui/ToastHost';
-import { formatCurrency } from '../src/utils/format';
+import { getContrastOnHex } from '../src/utils/color';
 import { toDateKey } from '../src/utils/dateKey';
 import { parsePastedReceiptText } from '../src/utils/receiptTextParser';
 import { createQuickTransaction, softDeleteTransactions } from '../src/hooks/useTransaction';
@@ -51,19 +52,6 @@ import {
   type TelegramLinkInfo,
 } from '../src/services/telegramLink';
 import type { TelegramTransactionType } from '../src/utils/telegramReceipt';
-
-function getContrastOnHex(hex: string): string {
-  const clean = hex.replace('#', '');
-  if (clean.length !== 6) return '#FFFFFF';
-  const toLinear = (c: number) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
-  const r = toLinear(parseInt(clean.slice(0, 2), 16) / 255);
-  const g = toLinear(parseInt(clean.slice(2, 4), 16) / 255);
-  const b = toLinear(parseInt(clean.slice(4, 6), 16) / 255);
-  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  const whiteContrast = 1.05 / (lum + 0.05);
-  const darkContrast = (lum + 0.05) / 0.055605;
-  return whiteContrast >= darkContrast ? '#FFFFFF' : '#111111';
-}
 
 const TYPE_OPTIONS: {
   type: TelegramTransactionType;
@@ -83,6 +71,7 @@ export default function TelegramIntegrationScreen() {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
+  const { formatMoney } = usePrivacy();
   const { user, syncNow, syncState } = useAuth();
   const { tags, tagKeywords, creditCards } = useFinanceData();
   const isPt = language === 'pt';
@@ -323,7 +312,7 @@ export default function TelegramIntegrationScreen() {
       });
       setPasteInput('');
       showToast({
-        message: `${parsedPaste.description} · ${formatCurrency(parsedPaste.amount, language)}`,
+        message: `${parsedPaste.description} · ${formatMoney(parsedPaste.amount, language)}`,
         actionLabel: t('toast.undo'),
         onAction: () => {
           void softDeleteTransactions(createdIds);
@@ -732,7 +721,7 @@ export default function TelegramIntegrationScreen() {
                         <View style={styles.importMetaRow}>
                           {firstItem && (
                             <Text style={[styles.importAmount, { color: colors.textSecondary }]}>
-                              {formatCurrency(firstItem.amount, language)}
+                              {formatMoney(firstItem.amount, language)}
                             </Text>
                           )}
                           {imp.aiProvider && (
@@ -799,7 +788,7 @@ export default function TelegramIntegrationScreen() {
                     { color: colors.textSecondary },
                   ]}
                 >
-                  {formatCurrency(parsedPaste.amount, language)}
+                  {formatMoney(parsedPaste.amount, language)}
                   {parsedPaste.tagName ? ` • ${parsedPaste.tagName}` : ''}
                   {parsedPaste.cardName ? ` • ${parsedPaste.cardName}` : ''}
                   {parsedPaste.installments ? ` • ${parsedPaste.installments}x` : ''}

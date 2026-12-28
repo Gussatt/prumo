@@ -15,7 +15,9 @@ import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
 import { usePrivacy } from '../../context/PrivacyContext';
 import type { Transaction } from '../../db/db';
-import { formatCurrency, formatMonthShort } from '../../utils/format';
+import { darkenHex } from '../../utils/color';
+import { formatMonthShort } from '../../utils/format';
+import { interpolate } from '../../utils/interpolate';
 import { formatCompactAxisValue } from '../../utils/spendingCharts';
 import {
   computeWeekdayAnalytics,
@@ -48,23 +50,6 @@ const HEATMAP_OPACITIES: Record<0 | 1 | 2 | 3 | 4, number> = {
   4: 1,
 };
 
-function darkenHex(hex: string, factor: number): string {
-  const match = /^#([0-9a-fA-F]{6})$/.exec(hex.trim());
-  if (!match) return hex;
-  const raw = match[1];
-  const channel = (offset: number) =>
-    Math.max(0, Math.min(255, Math.round(parseInt(raw.slice(offset, offset + 2), 16) * factor)))
-      .toString(16)
-      .padStart(2, '0');
-  return `#${channel(0)}${channel(2)}${channel(4)}`;
-}
-
-function interpolate(template: string, vars: Record<string, string>): string {
-  return template.replace(/\{(\w+)\}/g, (match, key: string) =>
-    Object.prototype.hasOwnProperty.call(vars, key) ? vars[key] : match,
-  );
-}
-
 function topRoundedRectPath(x: number, y: number, w: number, h: number, radius: number): string {
   if (w <= 0 || h <= 0) return '';
   const r = Math.min(radius, w / 2, h);
@@ -93,7 +78,7 @@ export const WeekdaySpendingChart: React.FC<WeekdaySpendingChartProps> = ({
 }) => {
   const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
-  const { hideBalances } = usePrivacy();
+  const { hideBalances, formatMoney } = usePrivacy();
   const { width: windowWidth } = useWindowDimensions();
 
   const [selectedDay, setSelectedDay] = useState<WeekdayIndex | null>(null);
@@ -174,12 +159,8 @@ export const WeekdaySpendingChart: React.FC<WeekdaySpendingChartProps> = ({
   const weekdayElapsedDays = data.buckets.slice(0, 5).reduce((sum, b) => sum + b.dayCount, 0);
   const weekendElapsedDays = data.buckets.slice(5, 7).reduce((sum, b) => sum + b.dayCount, 0);
 
-  const weekdayAvgText = hideBalances
-    ? '•••'
-    : formatCurrency(data.weekdayAverage, language);
-  const weekendAvgText = hideBalances
-    ? '•••'
-    : formatCurrency(data.weekendAverage, language);
+  const weekdayAvgText = formatMoney(data.weekdayAverage, language);
+  const weekendAvgText = formatMoney(data.weekendAverage, language);
 
   const weekdayMetricText =
     weekdayElapsedDays === 0
@@ -197,12 +178,8 @@ export const WeekdaySpendingChart: React.FC<WeekdaySpendingChartProps> = ({
         })
       : t('weekday.ratio_none');
 
-  const selectedAvgText = hideBalances
-    ? '•••'
-    : formatCurrency(selectedBucket.average, language);
-  const selectedTotalText = hideBalances
-    ? '•••'
-    : formatCurrency(selectedBucket.total, language);
+  const selectedAvgText = formatMoney(selectedBucket.average, language);
+  const selectedTotalText = formatMoney(selectedBucket.total, language);
 
   const shareText = formatSharePercent(selectedBucket.sharePercent, language);
   const dayUnit = selectedBucket.dayCount === 1 ? t('weekday.day_one') : t('weekday.day_other');
@@ -420,8 +397,8 @@ export const WeekdaySpendingChart: React.FC<WeekdaySpendingChartProps> = ({
                     styles.hitColumn,
                     !isSelected &&
                       (hovered || pressed) && {
-                        backgroundColor: colors.surface,
-                        opacity: 0.35,
+                        backgroundColor: colors.brandSoft,
+                        opacity: 0.55,
                       },
                   ]}
                 />

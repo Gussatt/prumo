@@ -16,8 +16,9 @@ import {
 } from 'lucide-react-native';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
+import { usePrivacy } from '../../context/PrivacyContext';
 import type { Language } from '../../context/translations';
-import { formatCurrency, formatMonthShort } from '../../utils/format';
+import { formatMonthShort } from '../../utils/format';
 import { interpolate } from '../../utils/interpolate';
 import type {
   BurnRateStatus,
@@ -51,6 +52,7 @@ export function SpendingInsightsSection({
 }: SpendingInsightsSectionProps) {
   const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
+  const { formatMoney } = usePrivacy();
 
   const { burnRate, monthComparison, spendingMix, topTags, otherTagsCount, otherTagsTotal } =
     insights;
@@ -120,10 +122,10 @@ export function SpendingInsightsSection({
     burnRate.status === 'no_target'
       ? burnRate.dailyBurnRate > 0
         ? interpolate(t('insights.per_day'), {
-            amount: formatCurrency(burnRate.dailyBurnRate, language),
+            amount: formatMoney(burnRate.dailyBurnRate, language),
           })
         : t('insights.status_no_target')
-      : formatCurrency(burnRate.projectedMonthlyDaily, language);
+      : formatMoney(burnRate.projectedMonthlyDaily, language);
 
   const burnProgressPercent =
     burnRate.monthlyDailyTarget > 0
@@ -137,19 +139,19 @@ export function SpendingInsightsSection({
     burnFooterLine1Color = colors.brandText;
   } else if (burnRate.status === 'no_activity') {
     burnFooterLine1 = interpolate(t('insights.target_only'), {
-      target: formatCurrency(burnRate.monthlyDailyTarget, language),
+      target: formatMoney(burnRate.monthlyDailyTarget, language),
     });
   } else if (burnRate.projectedVariance !== null) {
-    const targetFmt = formatCurrency(burnRate.monthlyDailyTarget, language);
+    const targetFmt = formatMoney(burnRate.monthlyDailyTarget, language);
     if (burnRate.projectedVariance < 0) {
       burnFooterLine1 = interpolate(t('insights.target_under'), {
         target: targetFmt,
-        amount: formatCurrency(Math.abs(burnRate.projectedVariance), language),
+        amount: formatMoney(Math.abs(burnRate.projectedVariance), language),
       });
     } else if (burnRate.projectedVariance > 0) {
       burnFooterLine1 = interpolate(t('insights.target_over'), {
         target: targetFmt,
-        amount: formatCurrency(burnRate.projectedVariance, language),
+        amount: formatMoney(burnRate.projectedVariance, language),
       });
     } else {
       burnFooterLine1 = interpolate(t('insights.target_exact'), { target: targetFmt });
@@ -162,7 +164,7 @@ export function SpendingInsightsSection({
     burnFooterLine2 =
       burnRate.realizedDailyTotal > 0
         ? interpolate(t('insights.actual_pace'), {
-            amount: formatCurrency(burnRate.dailyBurnRate, language),
+            amount: formatMoney(burnRate.dailyBurnRate, language),
           })
         : t('insights.no_daily_yet');
   } else if (insights.period === 'current') {
@@ -171,11 +173,11 @@ export function SpendingInsightsSection({
       burnFooterLine2Color = dangerColor;
     } else if (burnRate.safeDailySpend !== null) {
       burnFooterLine2 = interpolate(t('insights.safe_daily'), {
-        amount: formatCurrency(burnRate.safeDailySpend, language),
+        amount: formatMoney(burnRate.safeDailySpend, language),
       });
     } else {
       burnFooterLine2 = interpolate(t('insights.actual_pace'), {
-        amount: formatCurrency(burnRate.dailyBurnRate, language),
+        amount: formatMoney(burnRate.dailyBurnRate, language),
       });
     }
   } else if (insights.period === 'past') {
@@ -183,16 +185,16 @@ export function SpendingInsightsSection({
       burnRate.status === 'no_activity'
         ? t('insights.no_daily_yet')
         : interpolate(t('insights.actual_pace'), {
-            amount: formatCurrency(burnRate.dailyBurnRate, language),
+            amount: formatMoney(burnRate.dailyBurnRate, language),
           });
   } else {
     burnFooterLine2 =
       burnRate.scheduledFutureDailyTotal > 0
         ? interpolate(t('insights.scheduled_daily'), {
-            amount: formatCurrency(burnRate.scheduledFutureDailyTotal, language),
+            amount: formatMoney(burnRate.scheduledFutureDailyTotal, language),
           })
         : interpolate(t('insights.per_day'), {
-            amount: formatCurrency(burnRate.dailyAllowance, language),
+            amount: formatMoney(burnRate.dailyAllowance, language),
           });
   }
 
@@ -221,8 +223,8 @@ export function SpendingInsightsSection({
       ? t('insights.mom_future_hint')
       : monthComparison.available && monthComparison.direction !== 'new'
         ? interpolate(t('insights.mom_compare_line'), {
-            current: formatCurrency(monthComparison.currentAmount, language),
-            previous: formatCurrency(monthComparison.previousAmount, language),
+            current: formatMoney(monthComparison.currentAmount, language),
+            previous: formatMoney(monthComparison.previousAmount, language),
             month: prevMonthLabel,
           })
         : t('insights.mom_no_history');
@@ -230,14 +232,14 @@ export function SpendingInsightsSection({
   const momFooterLine2 =
     insights.period === 'past'
       ? interpolate(t('insights.actual_total'), {
-          amount: formatCurrency(burnRate.projectedTotalSpend, language),
+          amount: formatMoney(burnRate.projectedTotalSpend, language),
         })
       : insights.period === 'future'
         ? interpolate(t('insights.scheduled_total'), {
-            amount: formatCurrency(burnRate.projectedTotalSpend, language),
+            amount: formatMoney(burnRate.projectedTotalSpend, language),
           })
         : interpolate(t('insights.projected_total'), {
-            amount: formatCurrency(burnRate.projectedTotalSpend, language),
+            amount: formatMoney(burnRate.projectedTotalSpend, language),
           });
 
   // --- Card C: Spending Mix slices ---
@@ -267,7 +269,7 @@ export function SpendingInsightsSection({
       ? t('insights.untagged')
       : tag.tagName || t('insights.untagged');
     const barColor = tag.tagColor || colors.textMuted;
-    const formattedAmount = formatCurrency(tag.amount, language);
+    const formattedAmount = formatMoney(tag.amount, language);
     const formattedShare = formatPercent(tag.sharePercent, language);
     const isNavigable = !tag.isUntagged && tag.tagId !== null;
 
@@ -460,14 +462,14 @@ export function SpendingInsightsSection({
             <View style={styles.momHeroRow}>
               {insights.period === 'future' ? (
                 <Text style={[styles.heroValue, { color: momHeroColor }]} numberOfLines={1}>
-                  {formatCurrency(burnRate.projectedTotalSpend, language)}
+                  {formatMoney(burnRate.projectedTotalSpend, language)}
                 </Text>
               ) : !monthComparison.available ? (
                 <Text style={[styles.heroValue, { color: momHeroColor }]}>—</Text>
               ) : monthComparison.direction === 'new' ? (
                 <View style={styles.momNewRow}>
                   <Text style={[styles.heroValue, { color: colors.textPrimary }]} numberOfLines={1}>
-                    {formatCurrency(monthComparison.currentAmount, language)}
+                    {formatMoney(monthComparison.currentAmount, language)}
                   </Text>
                   <View style={[styles.pillBadge, { backgroundColor: colors.brandSoft }]}>
                     <Text style={[styles.pillBadgeText, { color: colors.brandText }]}>
@@ -514,7 +516,7 @@ export function SpendingInsightsSection({
               {t('insights.breakdown_title')}
             </Text>
             <Text style={[styles.breakdownTotal, { color: colors.textPrimary }]}>
-              {formatCurrency(spendingMix.total, language)}
+              {formatMoney(spendingMix.total, language)}
             </Text>
           </View>
 
@@ -561,7 +563,7 @@ export function SpendingInsightsSection({
                   : t('insights.other_tags'),
                 {
                   count: String(otherTagsCount),
-                  amount: formatCurrency(otherTagsTotal, language),
+                  amount: formatMoney(otherTagsTotal, language),
                 },
               )}
             </Text>
@@ -577,7 +579,7 @@ export function SpendingInsightsSection({
                 name:
                   insights.largestOutflow.description.trim() ||
                   t('insights.largest_outflow_fallback'),
-                amount: formatCurrency(insights.largestOutflow.amount, language),
+                amount: formatMoney(insights.largestOutflow.amount, language),
               })}
               style={({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
                 styles.largestRow,
@@ -599,7 +601,7 @@ export function SpendingInsightsSection({
               </Text>
               <View style={styles.largestRight}>
                 <Text style={[styles.largestAmount, { color: colors.textPrimary }]}>
-                  {formatCurrency(insights.largestOutflow.amount, language)}
+                  {formatMoney(insights.largestOutflow.amount, language)}
                 </Text>
                 <ChevronRight size={14} color={colors.textMuted} />
               </View>
