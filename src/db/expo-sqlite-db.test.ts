@@ -1,0 +1,236 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const memoryStorage = new Map<string, string>();
+Object.defineProperty(globalThis, 'localStorage', {
+  value: {
+    getItem: (key: string) => memoryStorage.get(key) ?? null,
+    setItem: (key: string, val: string) => {
+      memoryStorage.set(key, val);
+    },
+    removeItem: (key: string) => {
+      memoryStorage.delete(key);
+    },
+    clear: () => {
+      memoryStorage.clear();
+    },
+  },
+  configurable: true,
+});
+
+vi.mock('react-native', () => ({
+  Platform: { OS: 'web' },
+}));
+
+vi.mock('expo-sqlite', () => ({
+  openDatabaseAsync: vi.fn().mockRejectedValue(new Error('force WebStorageSQLFallback in test')),
+}));
+
+import { db, dbEvents } from './expo-sqlite-db';
+
+describe('SheetingSQLiteDB withTransactionAsync event emission', () => {
+  beforeEach(async () => {
+    await db.clearAllLocalData();
+  });
+
+  it('emits 0 events for a no-op transaction', async () => {
+    const globalListener = vi.fn();
+    const txListener = vi.fn();
+    const subGlobal = dbEvents.subscribe(globalListener);
+    const subTx = dbEvents.subscribe(txListener, ['transactions']);
+
+    try {
+      await db.withTransactionAsync(async () => {
+        await db.query('SELECT * FROM transactions WHERE deleted_at IS NULL');
+      });
+
+      expect(globalListener).not.toHaveBeenCalled();
+      expect(txListener).not.toHaveBeenCalled();
+    } finally {
+      subGlobal.unsubscribe();
+      subTx.unsubscribe();
+    }
+  });
+
+  it('emits scoped changed table set on mutation without notifying unrelated table listeners', async () => {
+    const globalListener = vi.fn();
+    const txListener = vi.fn();
+    const tagsListener = vi.fn();
+    const subGlobal = dbEvents.subscribe(globalListener);
+    const subTx = dbEvents.subscribe(txListener, ['transactions']);
+    const subTags = dbEvents.subscribe(tagsListener, ['tags']);
+
+    try {
+      await db.withTransactionAsync(async () => {
+        await db.exec(
+          'INSERT INTO transactions (id, amount, type, date, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, NULL)',
+          ['tx-test-1', 42, 'expense', '2026-12-27', '2026-12-27T12:00:00.000Z'],
+        );
+      });
+
+      expect(globalListener).toHaveBeenCalledTimes(1);
+      const emitted = globalListener.mock.calls[0][0] as ReadonlySet<string> | undefined;
+      expect(emitted).toBeInstanceOf(Set);
+      expect(Array.from(emitted ?? [])).toEqual(['transactions']);
+
+      expect(txListener).toHaveBeenCalledTimes(1);
+      expect(tagsListener).not.toHaveBeenCalled();
+    } finally {
+      subGlobal.unsubscribe();
+      subTx.unsubscribe();
+      subTags.unsubscribe();
+    }
+  });
+
+  it('emits undefined for global invalidation on clearAllLocalData()', async () => {
+    const globalListener = vi.fn();
+    const txListener = vi.fn();
+    const subGlobal = dbEvents.subscribe(globalListener);
+    const subTx = dbEvents.subscribe(txListener, ['transactions']);
+
+    try {
+      await db.clearAllLocalData();
+
+      expect(globalListener).toHaveBeenCalledTimes(1);
+      expect(globalListener).toHaveBeenCalledWith(undefined);
+      expect(txListener).toHaveBeenCalledTimes(1);
+      expect(txListener).toHaveBeenCalledWith(undefined);
+    } finally {
+      subGlobal.unsubscribe();
+      subTx.unsubscribe();
+    }
+  });
+
+  it('preserves global invalidation (undefined) when an unknown statement runs inside a transaction followed by a known table write', async () => {
+    const globalListener = vi.fn();
+    const txListener = vi.fn();
+    const tagsListener = vi.fn();
+    const subGlobal = dbEvents.subscribe(globalListener);
+    const subTx = dbEvents.subscribe(txListener, ['transactions']);
+    const subTags = dbEvents.subscribe(tagsListener, ['tags']);
+
+    try {
+      await db.withTransactionAsync(async () => {
+        await db.exec('PRAGMA user_version = 1');
+        await db.exec(
+          'INSERT INTO transactions (id, amount, type, date, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, NULL)',
+          ['tx-after-unknown', 15, 'expense', '2026-12-27', '2026-12-27T12:00:00.000Z'],
+        );
+      });
+
+      expect(globalListener).toHaveBeenCalledTimes(1);
+      expect(globalListener).toHaveBeenCalledWith(undefined);
+      expect(txListener).toHaveBeenCalledTimes(1);
+      expect(txListener).toHaveBeenCalledWith(undefined);
+      expect(tagsListener).toHaveBeenCalledTimes(1);
+      expect(tagsListener).toHaveBeenCalledWith(undefined);
+    } finally {
+      subGlobal.unsubscribe();
+      subTx.unsubscribe();
+      subTags.unsubscribe();
+    }
+  });
+
+  it('emits 0 events on a thrown transaction and restores normal emission afterwards', async () => {
+    const globalListener = vi.fn();
+    const txListener = vi.fn();
+    const subGlobal = dbEvents.subscribe(globalListener);
+    const subTx = dbEvents.subscribe(txListener, ['transactions']);
+
+    try {
+      await expect(
+        db.withTransactionAsync(async () => {
+          await db.exec(
+            'INSERT INTO transactions (id, amount, type, date, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, NULL)',
+            ['tx-throw-1', 99, 'expense', '2026-12-27', '2026-12-27T12:00:00.000Z'],
+          );
+          throw new Error('boom');
+        }),
+      ).rejects.toThrow('boom');
+
+      expect(globalListener).not.toHaveBeenCalled();
+      expect(txListener).not.toHaveBeenCalled();
+
+      await db.exec(
+        'INSERT INTO transactions (id, amount, type, date, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, NULL)',
+        ['tx-after-throw', 10, 'expense', '2026-12-27', '2026-12-27T12:00:00.000Z'],
+      );
+      expect(globalListener).toHaveBeenCalledTimes(1);
+      const emitted = globalListener.mock.calls[0][0] as ReadonlySet<string> | undefined;
+      expect(Array.from(emitted ?? [])).toEqual(['transactions']);
+      expect(txListener).toHaveBeenCalledTimes(1);
+    } finally {
+      subGlobal.unsubscribe();
+      subTx.unsubscribe();
+    }
+  });
+
+  it('defers nested withTransactionAsync events until the outermost commit and merges changed tables', async () => {
+    const globalListener = vi.fn();
+    const txListener = vi.fn();
+    const tagsListener = vi.fn();
+    const subGlobal = dbEvents.subscribe(globalListener);
+    const subTx = dbEvents.subscribe(txListener, ['transactions']);
+    const subTags = dbEvents.subscribe(tagsListener, ['tags']);
+
+    try {
+      await db.withTransactionAsync(async () => {
+        await db.exec(
+          'INSERT INTO transactions (id, amount, type, date, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, NULL)',
+          ['tx-outer', 20, 'expense', '2026-12-27', '2026-12-27T12:00:00.000Z'],
+        );
+
+        await db.withTransactionAsync(async () => {
+          await db.exec(
+            'INSERT INTO tags (id, name, color, updated_at, deleted_at) VALUES (?, ?, ?, ?, NULL)',
+            ['tag-inner', 'Food', '#457753', '2026-12-27T12:00:00.000Z'],
+          );
+        });
+
+        // Must NOT have emitted while outer transaction is still open
+        expect(globalListener).not.toHaveBeenCalled();
+        expect(txListener).not.toHaveBeenCalled();
+        expect(tagsListener).not.toHaveBeenCalled();
+      });
+
+      expect(globalListener).toHaveBeenCalledTimes(1);
+      const emitted = globalListener.mock.calls[0][0] as ReadonlySet<string> | undefined;
+      expect(emitted).toBeInstanceOf(Set);
+      expect(Array.from(emitted ?? []).sort()).toEqual(['tags', 'transactions']);
+      expect(txListener).toHaveBeenCalledTimes(1);
+      expect(tagsListener).toHaveBeenCalledTimes(1);
+    } finally {
+      subGlobal.unsubscribe();
+      subTx.unsubscribe();
+      subTags.unsubscribe();
+    }
+  });
+
+  it('defers nested clearAllLocalData() global invalidation until the outermost transaction commits', async () => {
+    const globalListener = vi.fn();
+    const txListener = vi.fn();
+    const subGlobal = dbEvents.subscribe(globalListener);
+    const subTx = dbEvents.subscribe(txListener, ['transactions']);
+
+    try {
+      await db.withTransactionAsync(async () => {
+        await db.clearAllLocalData();
+        expect(globalListener).not.toHaveBeenCalled();
+        expect(txListener).not.toHaveBeenCalled();
+
+        await db.exec(
+          'INSERT INTO transactions (id, amount, type, date, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, NULL)',
+          ['tx-after-nested-clear', 5, 'expense', '2026-12-27', '2026-12-27T12:00:00.000Z'],
+        );
+        expect(globalListener).not.toHaveBeenCalled();
+      });
+
+      expect(globalListener).toHaveBeenCalledTimes(1);
+      expect(globalListener).toHaveBeenCalledWith(undefined);
+      expect(txListener).toHaveBeenCalledTimes(1);
+      expect(txListener).toHaveBeenCalledWith(undefined);
+    } finally {
+      subGlobal.unsubscribe();
+      subTx.unsubscribe();
+    }
+  });
+});

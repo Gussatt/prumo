@@ -34,6 +34,7 @@ import {
 import { useFinanceData } from '../src/context/FinanceDataContext';
 import { useAppTheme } from '../src/styles/theme';
 import { useLanguage } from '../src/context/LanguageContext';
+import { usePrivacy } from '../src/context/PrivacyContext';
 import type { Language, TranslationKey } from '../src/context/translations';
 import { ResponsiveModal } from '../src/components/ui/ResponsiveModal';
 import { appAlert } from '../src/components/ui/AppAlertHost';
@@ -42,7 +43,7 @@ import { MOTION } from '../src/utils/motionConfig';
 import { MovementModal } from '../src/components/Forms/MovementModal';
 import { StatementTransactionsDrawer } from '../src/components/CreditCards/StatementTransactionsDrawer';
 import { InstallmentPayoffSection } from '../src/components/CreditCards/InstallmentPayoffSection';
-import { formatCurrency, getDateLocale } from '../src/utils/format';
+import { getDateLocale } from '../src/utils/format';
 import { parseDateKey, toDateKey } from '../src/utils/dateKey';
 import { interpolate } from '../src/utils/interpolate';
 import {
@@ -167,6 +168,7 @@ export default function CreditCardsScreen() {
   const isUltraNarrow = width < 340;
   const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
+  const { formatMoney } = usePrivacy();
 
   const { saldosTransactions, tags } = useFinanceData();
   const cards = useSQL<CreditCard>(
@@ -521,7 +523,7 @@ export default function CreditCardsScreen() {
                       numberOfLines={1}
                     >
                       {interpolate(t('cards.summary_closed_badge'), {
-                        amount: formatCurrency(overview.totalClosedUnpaid, language),
+                        amount: formatMoney(overview.totalClosedUnpaid, language),
                       })}
                     </Text>
                   </View>
@@ -549,7 +551,7 @@ export default function CreditCardsScreen() {
                     adjustsFontSizeToFit
                     minimumFontScale={0.75}
                   >
-                    {formatCurrency(overview.totalOpen, language)}
+                    {formatMoney(overview.totalOpen, language)}
                   </Text>
                 </View>
 
@@ -568,7 +570,7 @@ export default function CreditCardsScreen() {
                     adjustsFontSizeToFit
                     minimumFontScale={0.75}
                   >
-                    {formatCurrency(overview.totalNext, language)}
+                    {formatMoney(overview.totalNext, language)}
                   </Text>
                 </View>
               </View>
@@ -588,8 +590,8 @@ export default function CreditCardsScreen() {
                         adjustsFontSizeToFit
                         minimumFontScale={0.8}
                       >
-                        {formatCurrency(overview.configuredLimitActiveBalance, language)} /{' '}
-                        {formatCurrency(overview.totalConfiguredLimit, language)}
+                        {formatMoney(overview.configuredLimitActiveBalance, language)} /{' '}
+                        {formatMoney(overview.totalConfiguredLimit, language)}
                       </Text>
                     </View>
                     <View
@@ -839,8 +841,8 @@ export default function CreditCardsScreen() {
                           adjustsFontSizeToFit
                           minimumFontScale={0.8}
                         >
-                          {formatCurrency(utilization.activeBalance, language)} /{' '}
-                          {formatCurrency(utilization.creditLimit, language)}
+                          {formatMoney(utilization.activeBalance, language)} /{' '}
+                          {formatMoney(utilization.creditLimit, language)}
                         </Text>
                       </View>
 
@@ -861,7 +863,7 @@ export default function CreditCardsScreen() {
                             numberOfLines={1}
                           >
                             {interpolate(t('cards.utilization_over'), {
-                              amount: formatCurrency(
+                              amount: formatMoney(
                                 Math.abs(utilization.availableAmount),
                                 language,
                               ),
@@ -874,7 +876,7 @@ export default function CreditCardsScreen() {
                           >
                             {t('cards.utilization_idle')} ·{' '}
                             {interpolate(t('cards.utilization_available'), {
-                              amount: formatCurrency(
+                              amount: formatMoney(
                                 utilization.availableAmount ?? utilization.creditLimit,
                                 language,
                               ),
@@ -886,7 +888,7 @@ export default function CreditCardsScreen() {
                             numberOfLines={1}
                           >
                             {interpolate(t('cards.utilization_available'), {
-                              amount: formatCurrency(
+                              amount: formatMoney(
                                 utilization.availableAmount ?? 0,
                                 language,
                               ),
@@ -987,7 +989,7 @@ export default function CreditCardsScreen() {
                       accessibilityLabel={interpolate(t('cards.a11y_open_statement'), {
                         statement: t('cards.statement_closed'),
                         card: card.name,
-                        amount: formatCurrency(closedStatement.total, language),
+                        amount: formatMoney(closedStatement.total, language),
                       })}
                       style={({ pressed, hovered }: WebPressableState) => [
                         styles.closedBanner,
@@ -1021,7 +1023,7 @@ export default function CreditCardsScreen() {
                           style={[styles.closedBannerAmount, { color: colors.textPrimary }]}
                           numberOfLines={1}
                         >
-                          {formatCurrency(closedStatement.total, language)}
+                          {formatMoney(closedStatement.total, language)}
                         </Text>
                         <ChevronRight size={15} color={closedPalette.text} />
                       </View>
@@ -1055,7 +1057,7 @@ export default function CreditCardsScreen() {
                         accessibilityLabel={interpolate(t('cards.a11y_open_statement'), {
                           statement: label,
                           card: card.name,
-                          amount: formatCurrency(summary.total, language),
+                          amount: formatMoney(summary.total, language),
                         })}
                         style={({ pressed, hovered }: WebPressableState) => [
                           styles.statementTile,
@@ -1090,7 +1092,7 @@ export default function CreditCardsScreen() {
                           adjustsFontSizeToFit
                           minimumFontScale={0.8}
                         >
-                          {formatCurrency(summary.total, language)}
+                          {formatMoney(summary.total, language)}
                         </Text>
 
                         <Text

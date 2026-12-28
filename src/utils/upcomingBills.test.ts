@@ -631,4 +631,258 @@ describe('aggregateUpcomingBills', () => {
       true,
     );
   });
+
+  it('ignores non-finite, non-positive, sub-cent, and unsafe-cent amounts in standalone bills and card rollups while keeping safe totals exact', () => {
+    const cards: CreditCard[] = [
+      makeCard({ id: 'card-safe', name: 'Safe Card', closingDay: null, dueDay: 15 }),
+    ];
+
+    const badAmounts = [NaN, Infinity, -Infinity, 0, -10, 0.001, 1e16, Number.MAX_SAFE_INTEGER];
+
+    const transactions: Transaction[] = [
+      ...badAmounts.map((amount, idx) =>
+        makeTx({
+          id: `bad-rec-${idx}`,
+          date: '2026-12-10',
+          amount,
+          description: `Bad Rec ${idx}`,
+          isRecurring: true,
+          recurringFrequency: 'monthly',
+        }),
+      ),
+      ...badAmounts.map((amount, idx) =>
+        makeTx({
+          id: `bad-inst-${idx}`,
+          date: '2026-12-11',
+          amount,
+          description: `Bad Inst ${idx} (1/3)`,
+          installmentGroupId: `bad-grp-${idx}`,
+          installmentIndex: 1,
+          installmentTotal: 3,
+        }),
+      ),
+      ...badAmounts.map((amount, idx) =>
+        makeTx({
+          id: `bad-card-${idx}`,
+          type: 'credit',
+          cardId: 'card-safe',
+          date: '2026-12-15',
+          amount,
+          description: `Bad Card ${idx}`,
+        }),
+      ),
+      makeTx({
+        id: 'good-rec',
+        date: '2026-12-10',
+        amount: 19.99,
+        description: 'Good Rec',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'good-inst',
+        date: '2026-12-11',
+        amount: 10.01,
+        description: 'Good Inst (1/2)',
+        installmentGroupId: 'good-grp',
+        installmentIndex: 1,
+        installmentTotal: 2,
+      }),
+      makeTx({
+        id: 'good-card-1',
+        type: 'credit',
+        cardId: 'card-safe',
+        date: '2026-12-15',
+        amount: 0.1,
+        description: 'Card Charge 1',
+      }),
+      makeTx({
+        id: 'good-card-2',
+        type: 'credit',
+        cardId: 'card-safe',
+        date: '2026-12-15',
+        amount: 0.2,
+        description: 'Card Charge 2',
+      }),
+    ];
+
+    const summary = aggregateUpcomingBills({
+      transactions,
+      creditCards: cards,
+      today: '2026-12-09',
+    });
+
+    expect(summary.items.map((i) => i.id)).toEqual([
+      'recurring__good-rec',
+      'installment__good-inst',
+      'card_due__card-safe__2026-12-15',
+    ]);
+
+    const cardItem = summary.items.find((i) => i.kind === 'card_due');
+    expect(cardItem?.amount).toBe(0.3);
+    expect(cardItem?.statementChargeCount).toBe(2);
+
+    // 19.99 + 10.01 + 0.30 = 30.30 exact integer cents
+    expect(summary.totalAmount).toBe(30.3);
+    expect(Number.isSafeInteger(Math.round(summary.totalAmount * 100))).toBe(true);
+  });
+
+  it('guards cumulative statementCents, totalCents, and sort comparator against cent overflow', () => {
+    const cards: CreditCard[] = [
+      makeCard({ id: 'card-big', name: 'Big Card', closingDay: null, dueDay: 12 }),
+    ];
+    // 5e13 -> 5e15 cents (individually safe < MAX_SAFE_INTEGER ~9.007e15, but 2x overflows 1e16)
+    const bigSafeAmount = 50_000_000_000_000;
+    const transactions: Transaction[] = [
+      makeTx({
+        id: 'card-big-1',
+        type: 'credit',
+        cardId: 'card-big',
+        date: '2026-12-12',
+        amount: bigSafeAmount,
+        description: 'Big Card 1',
+      }),
+      makeTx({
+        id: 'card-big-2',
+        type: 'credit',
+        cardId: 'card-big',
+        date: '2026-12-12',
+        amount: bigSafeAmount,
+        description: 'Big Card 2',
+      }),
+      makeTx({
+        id: 'rec-big-1',
+        date: '2026-12-10',
+        amount: bigSafeAmount,
+        description: 'Big Rec 1',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'rec-small-1',
+        date: '2026-12-10',
+        amount: 25.5,
+        description: 'Small Rec',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+    ];
+
+    const summary = aggregateUpcomingBills({
+      transactions,
+      creditCards: cards,
+      today: '2026-12-09',
+    });
+
+    const dec10 = summary.items.filter((i) => i.dueDateKey === '2026-12-10');
+    expect(dec10.map((i) => i.sourceId)).toEqual(['rec-big-1', 'rec-small-1']);
+
+    const cardItem = summary.items.find((i) => i.kind === 'card_due');
+    expect(cardItem?.amount).toBe(bigSafeAmount);
+    expect(Number.isSafeInteger(Math.round((cardItem?.amount ?? 0) * 100))).toBe(true);
+    expect(Number.isSafeInteger(Math.round(summary.totalAmount * 100))).toBe(true);
+  });
+
+  it('handles -0, 0.0049 vs 0.005 rounding threshold, MAX_SAFE_INTEGER/100 ceiling, and equal-amount tie-breaks', () => {
+    const maxSafeAmount = Number.MAX_SAFE_INTEGER / 100; // 90071992547409.91 (IEEE-754 rounds to .90, *100 === MAX_SAFE_INTEGER)
+    const oneCentOverSafe = maxSafeAmount + 0.01; // *100 === MAX_SAFE_INTEGER + 1 (unsafe)
+
+    const cards: CreditCard[] = [
+      makeCard({ id: 'card-empty', name: 'Empty Card', closingDay: null, dueDay: 12 }),
+      makeCard({ id: 'card-tie', name: 'Tie Card', closingDay: null, dueDay: 10 }),
+    ];
+
+    const transactions: Transaction[] = [
+      makeTx({
+        id: 'neg-zero',
+        date: '2026-12-12',
+        amount: -0,
+        description: 'Negative Zero',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'sub-half-cent',
+        date: '2026-12-12',
+        amount: 0.0049,
+        description: 'Rounds to Zero',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'over-safe-ceiling',
+        date: '2026-12-12',
+        amount: oneCentOverSafe,
+        description: 'Unsafe Ceiling',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'at-half-cent',
+        date: '2026-12-12',
+        amount: 0.005,
+        description: 'Rounds to One Cent',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'at-safe-ceiling',
+        date: '2026-12-13',
+        amount: maxSafeAmount,
+        description: 'Safe Ceiling',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'tie-rec',
+        date: '2026-12-10',
+        amount: 50,
+        description: 'Alpha',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'tie-inst',
+        date: '2026-12-10',
+        amount: 50,
+        description: 'Beta (1/2)',
+        installmentGroupId: 'tie-grp',
+        installmentIndex: 1,
+        installmentTotal: 2,
+      }),
+      makeTx({
+        id: 'tie-card-charge',
+        type: 'credit',
+        cardId: 'card-tie',
+        date: '2026-12-10',
+        amount: 50,
+        description: 'Gamma',
+      }),
+    ];
+
+    const summary = aggregateUpcomingBills({
+      transactions,
+      creditCards: cards,
+      today: '2026-12-09',
+    });
+
+    // Equal 50.00 items on Dec 10 sort by KIND_PRIORITY: card_due -> installment -> recurring
+    const dec10 = summary.items.filter((i) => i.dueDateKey === '2026-12-10');
+    expect(dec10.map((i) => i.kind)).toEqual(['card_due', 'installment', 'recurring']);
+
+    // Dec 12: 0.005 rounds to 0.01 and sorts ahead of empty card_due (0.00); -0, 0.0049, over-safe dropped
+    const dec12 = summary.items.filter((i) => i.dueDateKey === '2026-12-12');
+    expect(dec12.map((i) => i.id)).toEqual([
+      'recurring__at-half-cent',
+      'card_due__card-empty__2026-12-12',
+    ]);
+    expect(dec12[0].amount).toBe(0.01);
+    expect(dec12[1].amount).toBe(0);
+
+    // Dec 13: exact MAX_SAFE_INTEGER / 100 survives
+    const dec13 = summary.items.filter((i) => i.dueDateKey === '2026-12-13');
+    expect(dec13.map((i) => i.sourceId)).toEqual(['at-safe-ceiling']);
+    expect(dec13[0].amount).toBe(maxSafeAmount);
+    expect(Number.isSafeInteger(Math.round(summary.totalAmount * 100))).toBe(true);
+  });
 });

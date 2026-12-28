@@ -128,11 +128,12 @@ interface DayCheckCellProps {
   isWeekendRow: boolean;
   isChecked: boolean;
   colors: ThemePalette;
+  isDark: boolean;
   onToggleCheckIn: (dateKey: string) => void;
 }
 
 const DayCheckCell = React.memo<DayCheckCellProps>(
-  ({ dayNumber, dateKey, isTodayRow, isWeekendRow, isChecked, colors, onToggleCheckIn }) => {
+  ({ dayNumber, dateKey, isTodayRow, isWeekendRow, isChecked, colors, isDark, onToggleCheckIn }) => {
     const initialCheckedRef = useRef(isChecked);
     const shouldPop = isChecked && !initialCheckedRef.current;
 
@@ -165,8 +166,13 @@ const DayCheckCell = React.memo<DayCheckCellProps>(
             triggerKey={isChecked}
             style={styles.checkRibbon}
           >
-            <View style={[styles.checkDot, { backgroundColor: colors.green }]}>
-              <Check size={9} color="#FFFFFF" strokeWidth={3} />
+            <View
+              style={[
+                styles.checkDot,
+                { backgroundColor: isDark ? colors.greenDark : colors.green },
+              ]}
+            >
+              <Check size={9} color={isDark ? colors.bg : '#FFFFFF'} strokeWidth={3} />
             </View>
           </AnimatedPop>
         )}
@@ -186,6 +192,7 @@ interface GridTypeCellProps {
   date: Date;
   formattedValue: string;
   colors: ThemePalette;
+  isDark: boolean;
   onOpenDrawer: (type: TransactionType, date: Date) => void;
   onQuickAdd: (type: TransactionType, date: Date) => void;
 }
@@ -202,6 +209,7 @@ const GridTypeCell = React.memo<GridTypeCellProps>(
     date,
     formattedValue,
     colors,
+    isDark,
     onOpenDrawer,
     onQuickAdd,
   }) => {
@@ -295,7 +303,9 @@ const GridTypeCell = React.memo<GridTypeCellProps>(
               color: isZero
                 ? colors.textGhost
                 : type === 'income' && val > 0
-                  ? colors.green
+                  ? isDark
+                    ? colors.greenDark
+                    : colors.green
                   : colors.textPrimary,
             },
           ]}
@@ -316,6 +326,7 @@ interface MonthCardProps {
   colBalW: number;
   collapsedCols: Set<TransactionType>;
   colors: ThemePalette;
+  isDark: boolean;
   isPt: boolean;
   dayHeaderLabel: string;
   balancesHeaderLabel: string;
@@ -337,6 +348,7 @@ const MonthCard = React.memo<MonthCardProps>(
     colBalW,
     collapsedCols,
     colors,
+    isDark,
     isPt,
     dayHeaderLabel,
     balancesHeaderLabel,
@@ -444,6 +456,7 @@ const MonthCard = React.memo<MonthCardProps>(
                     isWeekendRow={row.isWeekendRow}
                     isChecked={row.isChecked}
                     colors={colors}
+                    isDark={isDark}
                     onToggleCheckIn={onToggleCheckIn}
                   />
 
@@ -463,6 +476,7 @@ const MonthCard = React.memo<MonthCardProps>(
                         date={row.date}
                         formattedValue={row.formattedTotals[col.type]}
                         colors={colors}
+                        isDark={isDark}
                         onOpenDrawer={onOpenCellDrawer}
                         onQuickAdd={onQuickAdd}
                       />
@@ -1162,6 +1176,7 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
                 colBalW={colBalW}
                 collapsedCols={collapsedCols}
                 colors={colors}
+                isDark={isDark}
                 isPt={isPt}
                 dayHeaderLabel={dayHeaderLabel}
                 balancesHeaderLabel={balancesHeaderLabel}

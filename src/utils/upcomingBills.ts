@@ -71,7 +71,8 @@ const KIND_PRIORITY: Record<UpcomingBillKind, number> = {
 function toPositiveCents(value: number): number {
   const num = Number(value);
   if (!Number.isFinite(num) || num <= 0) return 0;
-  return Math.round(num * 100);
+  const cents = Math.round(num * 100);
+  return Number.isSafeInteger(cents) && cents > 0 ? cents : 0;
 }
 
 function centsToAmount(cents: number): number {
@@ -221,7 +222,9 @@ export function aggregateUpcomingBills(
         const cents = toPositiveCents(tx.amount);
         if (cents <= 0) continue;
 
-        statementCents += cents;
+        if (Number.isSafeInteger(statementCents + cents)) {
+          statementCents += cents;
+        }
         statementChargeCount += 1;
         rolledIntoStatementIds.add(tx.id);
       }
@@ -335,8 +338,7 @@ export function aggregateUpcomingBills(
     const dateCmp = a.dueDateKey.localeCompare(b.dueDateKey);
     if (dateCmp !== 0) return dateCmp;
 
-    const amountDiff = Math.round(b.amount * 100) - Math.round(a.amount * 100);
-    if (amountDiff !== 0) return amountDiff;
+    if (b.amount !== a.amount) return b.amount - a.amount;
 
     const kindDiff = KIND_PRIORITY[a.kind] - KIND_PRIORITY[b.kind];
     if (kindDiff !== 0) return kindDiff;
@@ -357,7 +359,10 @@ export function aggregateUpcomingBills(
   };
 
   for (const item of items) {
-    totalCents += Math.round(item.amount * 100);
+    const itemCents = toPositiveCents(item.amount);
+    if (Number.isSafeInteger(totalCents + itemCents)) {
+      totalCents += itemCents;
+    }
     if (item.urgency === 'today') dueTodayCount += 1;
     else if (item.urgency === 'soon') dueSoonCount += 1;
 

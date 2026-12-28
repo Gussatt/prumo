@@ -88,6 +88,7 @@ import {
   type DigestExportResult,
   type DigestFormat,
 } from '../../src/components/Menu/MonthlyDigestModal';
+import { toDateKey } from '../../src/utils/dateKey';
 
 type SettingIconProps = { size?: number; color?: string };
 
@@ -349,7 +350,7 @@ export default function MenuScreen() {
       });
 
       if (Platform.OS === 'web') {
-        const filename = `prumo-backup-${new Date().toISOString().slice(0, 10)}.json`;
+        const filename = `prumo-backup-${toDateKey(new Date())}.json`;
         downloadTextFileOnWeb(filename, json, 'application/json;charset=utf-8');
         appAlert(t('common.success'), filename);
       } else {
@@ -372,7 +373,7 @@ export default function MenuScreen() {
       ]);
       const csv = transactionsToCsv(transactions, tags);
       if (Platform.OS === 'web') {
-        const filename = `prumo-transactions-${new Date().toISOString().slice(0, 10)}.csv`;
+        const filename = `prumo-transactions-${toDateKey(new Date())}.csv`;
         downloadTextFileOnWeb(filename, csv, 'text/csv;charset=utf-8');
         appAlert(t('common.success'), filename);
       } else {
