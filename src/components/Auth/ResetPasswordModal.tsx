@@ -14,27 +14,41 @@ import { appAlert } from '../ui/AppAlertHost';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useAppTheme, type AppColors } from '../../styles/theme';
+import { getBalanceSemaphore } from '../../utils/balanceStatus';
 import { validatePassword } from '../../utils/authValidation';
 import { MOTION } from '../../utils/motionConfig';
 
-const RulePill = ({ ok, label, colors }: { ok: boolean; label: string; colors: AppColors }) => (
-  <View
-    style={[
-      styles.rulePill,
-      { borderColor: ok ? colors.green : colors.border },
-    ]}
-  >
-    {ok && <Check size={11} color={colors.green} />}
-    <Text style={{ fontSize: 11, fontWeight: '600', color: ok ? colors.green : colors.textSecondary }}>
-      {label}
-    </Text>
-  </View>
-);
+const RulePill = ({
+  ok,
+  label,
+  colors,
+  isDark,
+}: {
+  ok: boolean;
+  label: string;
+  colors: AppColors;
+  isDark: boolean;
+}) => {
+  const greenColor = isDark ? colors.greenDark : colors.green;
+  return (
+    <View
+      style={[
+        styles.rulePill,
+        { borderColor: ok ? greenColor : colors.border },
+      ]}
+    >
+      {ok && <Check size={11} color={greenColor} />}
+      <Text style={{ fontSize: 11, fontWeight: '600', color: ok ? greenColor : colors.textSecondary }}>
+        {label}
+      </Text>
+    </View>
+  );
+};
 
 export const ResetPasswordModal: React.FC = () => {
   const { isPasswordRecovery, updatePassword, dismissPasswordRecovery } = useAuth();
   const { t } = useLanguage();
-  const { colors, isDark } = useAppTheme();
+  const { colors, isDark, colorScheme } = useAppTheme();
 
   const [prevVisible, setPrevVisible] = useState(isPasswordRecovery);
   const [newPassword, setNewPassword] = useState('');
@@ -56,6 +70,13 @@ export const ResetPasswordModal: React.FC = () => {
   }
 
   useEffect(() => {
+    if (isPasswordRecovery && alertHandoffTimerRef.current) {
+      clearTimeout(alertHandoffTimerRef.current);
+      alertHandoffTimerRef.current = null;
+    }
+  }, [isPasswordRecovery]);
+
+  useEffect(() => {
     return () => {
       if (alertHandoffTimerRef.current) {
         clearTimeout(alertHandoffTimerRef.current);
@@ -63,9 +84,15 @@ export const ResetPasswordModal: React.FC = () => {
     };
   }, []);
 
+  const errorColor = isDark ? colors.redDark : colors.red;
+  const greenColor = isDark ? colors.greenDark : colors.green;
+  const errorSem = getBalanceSemaphore(-1000, isDark, colorScheme);
+  const warningSem = getBalanceSemaphore(500, isDark, colorScheme);
+  const warningColor = isDark ? warningSem.accent : warningSem.text;
+
   const pwCheck = useMemo(() => validatePassword(newPassword), [newPassword]);
   const strengthColor =
-    pwCheck.score <= 1 ? colors.red : pwCheck.score <= 2 ? colors.yellow : colors.green;
+    pwCheck.score <= 1 ? errorColor : pwCheck.score <= 2 ? warningColor : greenColor;
 
   const resolveError = (code?: string): string => {
     if (!code) return t('auth.generic_error');
@@ -145,8 +172,13 @@ export const ResetPasswordModal: React.FC = () => {
         </Text>
 
         {Boolean(errorMsg) && (
-          <View style={[styles.errorBox, { borderColor: colors.red }]}>
-            <Text style={[styles.errorText, { color: colors.red }]}>{errorMsg}</Text>
+          <View
+            style={[
+              styles.errorBox,
+              { backgroundColor: errorSem.bg, borderLeftColor: errorSem.accent },
+            ]}
+          >
+            <Text style={[styles.errorText, { color: errorSem.text }]}>{errorMsg}</Text>
           </View>
         )}
 
@@ -171,7 +203,7 @@ export const ResetPasswordModal: React.FC = () => {
             />
             <Pressable
               onPress={() => setShowPassword((prev) => !prev)}
-              hitSlop={8}
+              hitSlop={13}
               accessibilityRole="button"
               accessibilityLabel={t('auth.a11y_toggle_password')}
             >
@@ -200,10 +232,10 @@ export const ResetPasswordModal: React.FC = () => {
                 ))}
               </View>
               <View style={styles.rulesRow}>
-                <RulePill ok={pwCheck.hasMinLength} label="8+" colors={colors} />
-                <RulePill ok={pwCheck.hasUpper} label="A-Z" colors={colors} />
-                <RulePill ok={pwCheck.hasLower} label="a-z" colors={colors} />
-                <RulePill ok={pwCheck.hasNumber} label="0-9" colors={colors} />
+                <RulePill ok={pwCheck.hasMinLength} label="8+" colors={colors} isDark={isDark} />
+                <RulePill ok={pwCheck.hasUpper} label="A-Z" colors={colors} isDark={isDark} />
+                <RulePill ok={pwCheck.hasLower} label="a-z" colors={colors} isDark={isDark} />
+                <RulePill ok={pwCheck.hasNumber} label="0-9" colors={colors} isDark={isDark} />
               </View>
             </View>
           )}
@@ -242,9 +274,9 @@ export const ResetPasswordModal: React.FC = () => {
             ]}
           >
             {submitting ? (
-              <ActivityIndicator color={isDark ? '#000' : '#fff'} />
+              <ActivityIndicator color={colors.bg} />
             ) : (
-              <Text style={[styles.primaryBtnText, { color: isDark ? '#000' : '#fff' }]}>
+              <Text style={[styles.primaryBtnText, { color: colors.bg }]}>
                 {t('auth.update_password_cta')}
               </Text>
             )}
@@ -283,13 +315,14 @@ const styles = StyleSheet.create({
   },
   errorBox: {
     padding: 12,
-    borderRadius: 12,
-    borderWidth: 1,
+    borderRadius: 10,
+    borderLeftWidth: 3,
     marginBottom: 14,
   },
   errorText: {
     fontSize: 14,
     fontWeight: '500',
+    fontVariant: ['tabular-nums'],
   },
   form: {
     gap: 14,
@@ -299,7 +332,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
     borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: 12,
     paddingHorizontal: 14,
     height: 52,
   },
@@ -330,18 +363,18 @@ const styles = StyleSheet.create({
     gap: 3,
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: 10,
+    borderRadius: 6,
     borderWidth: 1,
   },
   primaryBtn: {
     height: 52,
-    borderRadius: 26,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 4,
   },
   primaryBtnText: {
     fontSize: 16,
-    fontWeight: '700',
+    fontWeight: '600',
   },
 });
