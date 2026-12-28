@@ -2,11 +2,17 @@ import { differenceInCalendarDays } from 'date-fns';
 import type { Transaction } from '../db/db';
 import { getDateKey, parseDateKey } from './dateKey';
 
+export const IGNORED_DUPLICATES_CONFIG_KEY = 'ignored_duplicates_v1';
+
+const FORBIDDEN_CONFIG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export interface DuplicateDetectionOptions {
   /** Maximum difference in integer cents to consider amounts matching. Default: 1 (R$0.01). */
   amountToleranceCents?: number;
   /** Maximum difference in calendar days to consider dates matching. Default: 1 (±1 day). */
   maxDayDiff?: number;
+  /** Unordered transaction pair keys (from `makeDuplicatePairKey`) to exclude from clustering together. */
+  ignoredPairKeys?: Iterable<string>;
 }
 
 export interface DuplicateCluster {
@@ -40,6 +46,94 @@ interface WorkingCluster {
   members: CandidateEntry[];
 }
 
+export function makeDuplicatePairKey(idA: string, idB: string): string {
+  const encA = encodeURIComponent(idA);
+  const encB = encodeURIComponent(idB);
+  return encA <= encB ? `${encA}::${encB}` : `${encB}::${encA}`;
+}
+
+function canonicalizeDuplicatePairKey(rawKey: unknown): string | null {
+  if (typeof rawKey !== 'string') return null;
+  const trimmed = rawKey.trim();
+  if (!trimmed || FORBIDDEN_CONFIG_KEYS.has(trimmed)) return null;
+  const parts = trimmed.split('::');
+  if (parts.length !== 2) return null;
+  const [rawA, rawB] = parts;
+  if (!rawA || !rawB) return null;
+  if (FORBIDDEN_CONFIG_KEYS.has(rawA) || FORBIDDEN_CONFIG_KEYS.has(rawB)) return null;
+
+  let decA: string;
+  let decB: string;
+  try {
+    decA = decodeURIComponent(rawA);
+    decB = decodeURIComponent(rawB);
+  } catch {
+    return null;
+  }
+
+  if (!decA.trim() || !decB.trim()) return null;
+  if (decA === decB) return null;
+  if (FORBIDDEN_CONFIG_KEYS.has(decA) || FORBIDDEN_CONFIG_KEYS.has(decB)) return null;
+
+  return makeDuplicatePairKey(decA, decB);
+}
+
+export function getClusterPairKeys(
+  cluster: Pick<DuplicateCluster, 'keep' | 'duplicates'>,
+): string[] {
+  const ids = Array.from(
+    new Set([cluster.keep.id, ...cluster.duplicates.map((dup) => dup.id)].filter(Boolean)),
+  );
+  const keys = new Set<string>();
+  for (let i = 0; i < ids.length; i += 1) {
+    for (let j = i + 1; j < ids.length; j += 1) {
+      keys.add(makeDuplicatePairKey(ids[i], ids[j]));
+    }
+  }
+  return Array.from(keys).sort();
+}
+
+export function getClusterMemberKey(
+  cluster: Pick<DuplicateCluster, 'keep' | 'duplicates'>,
+): string {
+  const encodedIds = Array.from(
+    new Set([cluster.keep.id, ...cluster.duplicates.map((dup) => dup.id)].filter(Boolean)),
+  )
+    .map((id) => encodeURIComponent(id))
+    .sort();
+  return encodedIds.join('::');
+}
+
+export function parseIgnoredDuplicatesConfig(raw: string | null | undefined): string[] {
+  if (!raw || typeof raw !== 'string') return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const valid = new Set<string>();
+    for (const item of parsed) {
+      const canonical = canonicalizeDuplicatePairKey(item);
+      if (canonical) {
+        valid.add(canonical);
+      }
+    }
+    return Array.from(valid).sort();
+  } catch {
+    return [];
+  }
+}
+
+export function serializeIgnoredDuplicatesConfig(keys: Iterable<string>): string {
+  if (!keys || typeof keys[Symbol.iterator] !== 'function') return '[]';
+  const valid = new Set<string>();
+  for (const key of keys) {
+    const canonical = canonicalizeDuplicatePairKey(key);
+    if (canonical) {
+      valid.add(canonical);
+    }
+  }
+  return JSON.stringify(Array.from(valid).sort());
+}
+
 export function normalizeDuplicateDescription(raw: string | null | undefined): string {
   if (typeof raw !== 'string') return '';
   return raw
@@ -56,6 +150,11 @@ function tokenizeNormalized(normalized: string): Set<string> {
   return new Set(normalized.split(' ').filter(Boolean));
 }
 
+function containsWholePhrase(haystack: string, needle: string): boolean {
+  if (!needle || needle.length > haystack.length) return false;
+  return ` ${haystack} `.includes(` ${needle} `);
+}
+
 function areDescriptionsSimilar(
   descA: string,
   tokensA: Set<string>,
@@ -66,7 +165,10 @@ function areDescriptionsSimilar(
   if (descA === descB) return true;
 
   const shorterLen = Math.min(descA.length, descB.length);
-  if (shorterLen >= 5 && (descA.includes(descB) || descB.includes(descA))) {
+  if (
+    shorterLen >= 5 &&
+    (containsWholePhrase(descA, descB) || containsWholePhrase(descB, descA))
+  ) {
     return true;
   }
 
@@ -148,6 +250,16 @@ export function detectDuplicateTransactions(
 
   const rawMaxDayDiff = options?.maxDayDiff ?? 1;
   const maxDayDiff = Number.isFinite(rawMaxDayDiff) ? Math.max(0, Math.floor(rawMaxDayDiff)) : 1;
+
+  const ignoredSet = new Set<string>();
+  if (options?.ignoredPairKeys && typeof options.ignoredPairKeys[Symbol.iterator] === 'function') {
+    for (const rawKey of options.ignoredPairKeys) {
+      const canonical = canonicalizeDuplicatePairKey(rawKey);
+      if (canonical) {
+        ignoredSet.add(canonical);
+      }
+    }
+  }
 
   const candidates: CandidateEntry[] = [];
 
@@ -233,6 +345,16 @@ export function detectDuplicateTransactions(
           cluster.anchor.tokens,
         )
       ) {
+        if (ignoredSet.size > 0) {
+          let hasIgnoredPair = false;
+          for (const member of cluster.members) {
+            if (ignoredSet.has(makeDuplicatePairKey(candidate.tx.id, member.tx.id))) {
+              hasIgnoredPair = true;
+              break;
+            }
+          }
+          if (hasIgnoredPair) continue;
+        }
         matchedCluster = cluster;
       }
     }

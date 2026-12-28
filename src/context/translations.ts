@@ -979,6 +979,17 @@ export const translations = {
     'dupes.restored_toast': 'Lançamento(s) restaurado(s).',
     'dupes.empty_title': 'Tudo limpo!',
     'dupes.empty_subtitle': 'Não encontramos lançamentos acidentalmente duplicados na sua base.',
+    // Duplicate Transaction Detector v2
+    'dupes_v2.ignore_cluster': 'Não é duplicada',
+    'dupes_v2.ignore_cluster_a11y': 'Marcar {description} como não duplicada',
+    'dupes_v2.ignored_toast': 'Marcada como não duplicada.',
+    'dupes_v2.ignore_restored_toast': 'Grupo reexibido nas duplicadas.',
+    'dupes_v2.reset_ignored': 'Reexibir ignoradas ({count})',
+    'dupes_v2.reset_ignored_toast': 'Duplicadas ignoradas reexibidas.',
+    'dupes_v2.swap_keep_a11y': 'Manter {description} em vez da atual',
+    'dupes_v2.clean_all_confirm_title': 'Limpar todas as duplicadas?',
+    'dupes_v2.clean_all_confirm_body': 'Remover {count} lançamento(s) duplicado(s) somando {amount}? Você poderá desfazer em seguida.',
+    'dupes_v2.clean_all_confirm_cta': 'Remover duplicadas',
   },
   en: {
     // Tabs
@@ -1956,6 +1967,17 @@ export const translations = {
     'dupes.restored_toast': 'Transaction(s) restored.',
     'dupes.empty_title': 'All clean!',
     'dupes.empty_subtitle': 'No accidental duplicate transactions were found in your ledger.',
+    // Duplicate Transaction Detector v2
+    'dupes_v2.ignore_cluster': 'Not a duplicate',
+    'dupes_v2.ignore_cluster_a11y': 'Mark {description} as not a duplicate',
+    'dupes_v2.ignored_toast': 'Marked as not a duplicate.',
+    'dupes_v2.ignore_restored_toast': 'Duplicate group restored.',
+    'dupes_v2.reset_ignored': 'Reset ignored ({count})',
+    'dupes_v2.reset_ignored_toast': 'Ignored duplicates reset.',
+    'dupes_v2.swap_keep_a11y': 'Keep {description} instead',
+    'dupes_v2.clean_all_confirm_title': 'Clean all duplicates?',
+    'dupes_v2.clean_all_confirm_body': 'Remove {count} duplicate transaction(s) totaling {amount}? You can undo this right after.',
+    'dupes_v2.clean_all_confirm_cta': 'Remove duplicates',
   },
 } as const;
 

@@ -1,8 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Transaction } from '../db/db';
+import { WebStorageSQLFallback } from '../db/webStorageFallback';
 import {
   detectDuplicateTransactions,
+  getClusterMemberKey,
+  getClusterPairKeys,
+  IGNORED_DUPLICATES_CONFIG_KEY,
+  makeDuplicatePairKey,
   normalizeDuplicateDescription,
+  parseIgnoredDuplicatesConfig,
+  serializeIgnoredDuplicatesConfig,
 } from './duplicateDetector';
 
 const makeTx = (overrides: Partial<Transaction> = {}): Transaction => ({
@@ -395,5 +402,376 @@ describe('detectDuplicateTransactions', () => {
       { amountToleranceCents: Number.NaN, maxDayDiff: Number.POSITIVE_INFINITY },
     );
     expect(fallback.duplicateCount).toBe(1);
+  });
+
+  it('uses whole-phrase containment to prevent partial-word false positives', () => {
+    // 'pix ana' must NOT match 'pix anabela'
+    const pixAna = detectDuplicateTransactions([
+      makeTx({ id: 'pa-1', description: 'Pix Ana' }),
+      makeTx({ id: 'pa-2', description: 'Pix Anabela' }),
+    ]);
+    expect(pixAna.clusters).toHaveLength(0);
+    expect(pixAna.duplicateCount).toBe(0);
+
+    // 'uber trip' must NOT match 'uber triplex'
+    const uberTrip = detectDuplicateTransactions([
+      makeTx({ id: 'ut-1', description: 'Uber Trip' }),
+      makeTx({ id: 'ut-2', description: 'Uber Triplex' }),
+    ]);
+    expect(uberTrip.clusters).toHaveLength(0);
+    expect(uberTrip.duplicateCount).toBe(0);
+
+    // Whole-phrase matches >= 5 chars still match
+    expect(
+      detectDuplicateTransactions([
+        makeTx({ id: 'cf-1', description: 'Cafes' }),
+        makeTx({ id: 'cf-2', description: 'Cafes Central' }),
+      ]).duplicateCount,
+    ).toBe(1);
+
+    expect(
+      detectDuplicateTransactions([
+        makeTx({ id: 'ml-1', description: 'Mercado Livre' }),
+        makeTx({ id: 'ml-2', description: 'Compra Mercado Livre SP' }),
+      ]).duplicateCount,
+    ).toBe(1);
+
+    // Short (< 5 chars) whole phrase still does not match when Jaccard < 0.6
+    expect(
+      detectDuplicateTransactions([
+        makeTx({ id: 'c4-1', description: 'Cafe' }),
+        makeTx({ id: 'c4-2', description: 'Cafe Central' }),
+      ]).duplicateCount,
+    ).toBe(0);
+
+    // Accented words & plural boundaries
+    expect(
+      detectDuplicateTransactions([
+        makeTx({ id: 'ac-1', description: 'café' }),
+        makeTx({ id: 'ac-2', description: 'cafés' }),
+      ]).duplicateCount,
+    ).toBe(0);
+    expect(
+      detectDuplicateTransactions([
+        makeTx({ id: 'ac-3', description: 'Café!' }),
+        makeTx({ id: 'ac-4', description: 'Café Central' }),
+      ]).duplicateCount,
+    ).toBe(0);
+    expect(
+      detectDuplicateTransactions([
+        makeTx({ id: 'ac-5', description: 'Cafés!' }),
+        makeTx({ id: 'ac-6', description: 'Cafés Central' }),
+      ]).duplicateCount,
+    ).toBe(1);
+    expect(
+      detectDuplicateTransactions([
+        makeTx({ id: 'ac-7', description: 'cafe\u0301' }),
+        makeTx({ id: 'ac-8', description: 'café' }),
+      ]).duplicateCount,
+    ).toBe(1);
+    expect(
+      detectDuplicateTransactions([
+        makeTx({ id: 'ac-9', description: 'Padaria' }),
+        makeTx({ id: 'ac-10', description: 'Padarias' }),
+      ]).duplicateCount,
+    ).toBe(0);
+
+    // Punctuation-separated partial words & prefix/suffix word boundaries
+    expect(
+      detectDuplicateTransactions([
+        makeTx({ id: 'pp-1', description: 'Uber*Trip' }),
+        makeTx({ id: 'pp-2', description: 'Uber*Triplex' }),
+      ]).duplicateCount,
+    ).toBe(0);
+    expect(
+      detectDuplicateTransactions([
+        makeTx({ id: 'pp-3', description: 'PIX: Ana!' }),
+        makeTx({ id: 'pp-4', description: 'PIX: Anabela!' }),
+      ]).duplicateCount,
+    ).toBe(0);
+    expect(
+      detectDuplicateTransactions([
+        makeTx({ id: 'bd-1', description: 'abcde' }),
+        makeTx({ id: 'bd-2', description: 'xabcde' }),
+      ]).duplicateCount,
+    ).toBe(0);
+    expect(
+      detectDuplicateTransactions([
+        makeTx({ id: 'bd-3', description: 'abcde' }),
+        makeTx({ id: 'bd-4', description: 'abcdex' }),
+      ]).duplicateCount,
+    ).toBe(0);
+    expect(
+      detectDuplicateTransactions([
+        makeTx({ id: 'bd-5', description: 'abcde' }),
+        makeTx({ id: 'bd-6', description: 'foo abcde bar' }),
+      ]).duplicateCount,
+    ).toBe(1);
+  });
+
+  it('suppresses ignored pairs {A,B} while allowing new transaction C to match A and preserving cluster.id', () => {
+    const txA = makeTx({ id: 'tx-a', date: '2026-06-10', amount: 50, description: 'Padaria Central' });
+    const txB = makeTx({ id: 'tx-b', date: '2026-06-10', amount: 50, description: 'Padaria Central' });
+    const txC = makeTx({ id: 'tx-c', date: '2026-06-10', amount: 50, description: 'Padaria Central' });
+
+    const ignoredPairKeys = [makeDuplicatePairKey(txA.id, txB.id)];
+
+    // Only {A, B} -> completely suppressed
+    const suppressedAB = detectDuplicateTransactions([txA, txB], { ignoredPairKeys });
+    expect(suppressedAB.clusters).toHaveLength(0);
+    expect(suppressedAB.duplicateCount).toBe(0);
+
+    // {A, B, C} -> A and C still cluster together; cluster.id stays dupe-${keep.id}
+    const withC = detectDuplicateTransactions([txA, txB, txC], { ignoredPairKeys });
+    expect(withC.clusters).toHaveLength(1);
+    expect(withC.duplicateCount).toBe(1);
+    expect(withC.clusters[0].keep.id).toBe('tx-a');
+    expect(withC.clusters[0].id).toBe('dupe-tx-a');
+    expect(withC.clusters[0].duplicates.map((d) => d.id)).toEqual(['tx-c']);
+
+    // Input order [txA, txC, txB] also prevents B from joining {A, C}
+    const reordered = detectDuplicateTransactions([txA, txC, txB], { ignoredPairKeys });
+    expect(reordered.clusters).toHaveLength(1);
+    expect(reordered.clusters[0].keep.id).toBe('tx-a');
+    expect(reordered.clusters[0].duplicates.map((d) => d.id)).toEqual(['tx-c']);
+
+    // Set iterable with reversed un-canonicalized key also suppresses {A, B} deterministically regardless of input order
+    const reversedSet = new Set(['tx-b::tx-a']);
+    const withSet = detectDuplicateTransactions([txB, txC, txA], { ignoredPairKeys: reversedSet });
+    expect(withSet.clusters).toHaveLength(1);
+    expect([withSet.clusters[0].keep.id, ...withSet.clusters[0].duplicates.map((d) => d.id)]).toEqual([
+      'tx-a',
+      'tx-c',
+    ]);
+
+    // Ignoring a 3-way cluster {A, B, C} suppresses all 3 pairs while letting new D match A
+    const txD = makeTx({ id: 'tx-d', date: '2026-06-10', amount: 50, description: 'Padaria Central' });
+    const fullThree = detectDuplicateTransactions([txA, txB, txC]);
+    const threePairKeys = getClusterPairKeys(fullThree.clusters[0]);
+    expect(threePairKeys).toHaveLength(3);
+    expect(detectDuplicateTransactions([txA, txB, txC], { ignoredPairKeys: threePairKeys }).clusters).toHaveLength(0);
+
+    const withD = detectDuplicateTransactions([txA, txB, txC, txD], { ignoredPairKeys: threePairKeys });
+    expect(withD.clusters).toHaveLength(1);
+    expect(withD.clusters[0].id).toBe('dupe-tx-a');
+    expect(withD.clusters[0].keep.id).toBe('tx-a');
+    expect(withD.clusters[0].duplicates.map((d) => d.id)).toEqual(['tx-d']);
+  });
+});
+
+describe('duplicate pair keys and ignored config persistence helpers', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('builds symmetric and colon/percent/unicode-safe pair keys without collisions', () => {
+    expect(makeDuplicatePairKey('tx-b', 'tx-a')).toBe(makeDuplicatePairKey('tx-a', 'tx-b'));
+    expect(makeDuplicatePairKey('tx-a', 'tx-b')).toBe('tx-a::tx-b');
+
+    const colonKey = makeDuplicatePairKey('acct:1::row', 'acct:2');
+    expect(colonKey).toBe(makeDuplicatePairKey('acct:2', 'acct:1::row'));
+    expect(colonKey.split('::')).toHaveLength(2);
+    expect(parseIgnoredDuplicatesConfig(JSON.stringify([colonKey]))).toEqual([colonKey]);
+
+    // No collision between ('a:b', 'c') and ('a', 'b:c')
+    expect(makeDuplicatePairKey('a:b', 'c')).not.toBe(makeDuplicatePairKey('a', 'b:c'));
+
+    // Literal percent sequences round-trip without double-decoding
+    const pctKey = makeDuplicatePairKey('a%25b', 'c%100');
+    expect(pctKey).toBe(makeDuplicatePairKey('c%100', 'a%25b'));
+    expect(parseIgnoredDuplicatesConfig(JSON.stringify([pctKey]))).toEqual([pctKey]);
+
+    // Unicode and emoji IDs round-trip symmetrically
+    const unicodeKey = makeDuplicatePairKey('tx-café-1', 'tx-🚀-2');
+    expect(unicodeKey).toBe(makeDuplicatePairKey('tx-🚀-2', 'tx-café-1'));
+    expect(parseIgnoredDuplicatesConfig(JSON.stringify([unicodeKey]))).toEqual([unicodeKey]);
+
+    // Non-canonical percent-encoding is canonicalized
+    expect(parseIgnoredDuplicatesConfig(JSON.stringify(['%74x-a::tx-b']))).toEqual(['tx-a::tx-b']);
+  });
+
+  it('generates all C(n, 2) pair keys and swap-invariant member key for a cluster', () => {
+    const txA = makeTx({ id: 'tx-1' });
+    const txB = makeTx({ id: 'tx-2' });
+    const txC = makeTx({ id: 'tx-3' });
+    const txD = makeTx({ id: 'tx-4' });
+
+    const cluster = {
+      id: 'dupe-tx-1',
+      keep: txA,
+      duplicates: [txB, txC],
+      type: txA.type,
+      amount: txA.amount,
+      dateKey: '2026-06-10',
+      totalWastedAmount: 90,
+    };
+
+    expect(getClusterPairKeys(cluster)).toEqual([
+      'tx-1::tx-2',
+      'tx-1::tx-3',
+      'tx-2::tx-3',
+    ]);
+
+    const swapped = {
+      ...cluster,
+      keep: txC,
+      duplicates: [txA, txB],
+    };
+
+    expect(getClusterMemberKey(cluster)).toBe('tx-1::tx-2::tx-3');
+    expect(getClusterMemberKey(swapped)).toBe(getClusterMemberKey(cluster));
+    expect(getClusterPairKeys(swapped)).toEqual(getClusterPairKeys(cluster));
+
+    // 4-way cluster -> C(4, 2) = 6 unique pair keys; 1-row degenerate -> []
+    const fourWay = { ...cluster, duplicates: [txB, txC, txD] };
+    expect(getClusterPairKeys(fourWay)).toHaveLength(6);
+    expect(getClusterMemberKey({ ...fourWay, keep: txD, duplicates: [txC, txA, txB] })).toBe(
+      getClusterMemberKey(fourWay),
+    );
+    expect(getClusterPairKeys({ keep: txA, duplicates: [] })).toEqual([]);
+  });
+
+  it('sanitizes malformed inputs, self-pairs, prototype-pollution keys, duplicates, and order in parse/serialize', () => {
+    expect(parseIgnoredDuplicatesConfig(null)).toEqual([]);
+    expect(parseIgnoredDuplicatesConfig(undefined)).toEqual([]);
+    expect(parseIgnoredDuplicatesConfig('')).toEqual([]);
+    expect(parseIgnoredDuplicatesConfig('not-json')).toEqual([]);
+    expect(parseIgnoredDuplicatesConfig('{"a":"b"}')).toEqual([]);
+    expect(parseIgnoredDuplicatesConfig('123')).toEqual([]);
+    expect(parseIgnoredDuplicatesConfig('null')).toEqual([]);
+
+    const dirtyRaw = JSON.stringify([
+      'tx-b::tx-a',
+      'tx-a::tx-b',
+      'tx-2::tx-1',
+      'tx-1::tx-1',
+      '%74x-1::tx-1',
+      '',
+      '   ',
+      '%20::tx-1',
+      'single-id',
+      'a::b::c',
+      '::missing-left',
+      'missing-right::',
+      'bad%ZZ::tx-1',
+      '__proto__',
+      '__proto__::tx-1',
+      'tx-1::constructor',
+      'prototype::tx-2',
+      '%5F%5Fproto%5F%5F::tx-3',
+      'tx-3::%63onstructor',
+      '%70rototype::tx-3',
+      123,
+      null,
+    ]);
+
+    expect(parseIgnoredDuplicatesConfig(dirtyRaw)).toEqual([
+      'tx-1::tx-2',
+      'tx-a::tx-b',
+    ]);
+
+    const serialized = serializeIgnoredDuplicatesConfig([
+      'tx-b::tx-a',
+      'tx-a::tx-b',
+      'tx-self::tx-self',
+      '__proto__::tx-1',
+      'malformed',
+      'tx-z::tx-m',
+    ]);
+    expect(serialized).toBe('["tx-a::tx-b","tx-m::tx-z"]');
+    expect(parseIgnoredDuplicatesConfig(serialized)).toEqual([
+      'tx-a::tx-b',
+      'tx-m::tx-z',
+    ]);
+  });
+
+  it('performs atomic config read-modify-write round-trip through WebStorageSQLFallback', async () => {
+    const storageMap = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storageMap.get(key) ?? null,
+      setItem: (key: string, val: string) => {
+        storageMap.set(key, val);
+      },
+      removeItem: (key: string) => {
+        storageMap.delete(key);
+      },
+      clear: () => {
+        storageMap.clear();
+      },
+    });
+
+    const store = new WebStorageSQLFallback();
+    const txA = makeTx({ id: 'w:café%1', description: 'Mercado Bom', amount: 40 });
+    const txB = makeTx({ id: 'w:🚀%2', description: 'Mercado Bom', amount: 40 });
+    const initial = detectDuplicateTransactions([txA, txB]);
+    expect(initial.clusters).toHaveLength(1);
+
+    const upsertConfigSql = `INSERT INTO config (key, user_id, value, updated_at, deleted_at)
+      VALUES (?, ?, ?, ?, NULL)
+      ON CONFLICT(key) DO UPDATE SET
+        value = excluded.value,
+        user_id = COALESCE(excluded.user_id, config.user_id),
+        updated_at = excluded.updated_at,
+        deleted_at = NULL`;
+
+    // Seed corrupt config with an existing user_id to verify recovery + COALESCE user_id preservation
+    store.exec(upsertConfigSql, [
+      IGNORED_DUPLICATES_CONFIG_KEY,
+      'user-42',
+      '{corrupt-json',
+      '2026-06-10T11:59:00.000Z',
+    ]);
+
+    await store.withTransaction(async () => {
+      const existing = store.query(
+        'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
+        [IGNORED_DUPLICATES_CONFIG_KEY],
+      );
+      const nextSet = new Set(
+        parseIgnoredDuplicatesConfig(existing[0]?.value as string | undefined),
+      );
+      for (const pairKey of getClusterPairKeys(initial.clusters[0])) {
+        nextSet.add(pairKey);
+      }
+      store.exec(upsertConfigSql, [
+        IGNORED_DUPLICATES_CONFIG_KEY,
+        null,
+        serializeIgnoredDuplicatesConfig(nextSet),
+        '2026-06-10T12:00:00.000Z',
+      ]);
+    });
+
+    // Simulate reload from localStorage in a fresh WebStorageSQLFallback instance
+    const reloaded = new WebStorageSQLFallback();
+    const rows = reloaded.query(
+      'SELECT value, user_id FROM config WHERE key = ? AND deleted_at IS NULL',
+      [IGNORED_DUPLICATES_CONFIG_KEY],
+    );
+    const ignoredPairKeys = parseIgnoredDuplicatesConfig(rows[0]?.value as string | undefined);
+    const expectedKey = makeDuplicatePairKey(txA.id, txB.id);
+    expect(ignoredPairKeys).toEqual([expectedKey]);
+    expect(rows[0]?.user_id).toBe('user-42');
+
+    const afterIgnore = detectDuplicateTransactions([txA, txB], { ignoredPairKeys });
+    expect(afterIgnore.clusters).toHaveLength(0);
+    expect(afterIgnore.duplicateCount).toBe(0);
+
+    // Atomic reset back to empty array restores detection while keeping user_id
+    await reloaded.withTransaction(async () => {
+      reloaded.exec(upsertConfigSql, [
+        IGNORED_DUPLICATES_CONFIG_KEY,
+        null,
+        serializeIgnoredDuplicatesConfig([]),
+        '2026-06-10T12:05:00.000Z',
+      ]);
+    });
+    const afterResetRows = reloaded.query(
+      'SELECT value, user_id FROM config WHERE key = ? AND deleted_at IS NULL',
+      [IGNORED_DUPLICATES_CONFIG_KEY],
+    );
+    const resetKeys = parseIgnoredDuplicatesConfig(afterResetRows[0]?.value as string | undefined);
+    expect(resetKeys).toEqual([]);
+    expect(afterResetRows[0]?.user_id).toBe('user-42');
+    expect(detectDuplicateTransactions([txA, txB], { ignoredPairKeys: resetKeys }).duplicateCount).toBe(1);
   });
 });
