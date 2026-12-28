@@ -40,6 +40,7 @@ import {
   Palette,
   Bot,
   CalendarRange,
+  Repeat,
 } from 'lucide-react-native';
 import { ThemeSchemePicker } from '../../src/components/ui/ThemeSchemePicker';
 import { emitOpenOnboarding, emitResetOnboarding } from '../../src/utils/onboardingSchedule';
@@ -684,6 +685,13 @@ export default function MenuScreen() {
               label={t('menu.annual_report')}
               value={t('menu.annual_report_sub')}
               onClick={() => router.push('/annual-report')}
+            />
+            <SettingItem
+              icon={Repeat}
+              label={t('bills_cal.menu_label')}
+              value={t('bills_cal.menu_sub')}
+              color={colors.brandText}
+              onClick={() => router.push('/recurring')}
             />
             <SettingItem
               icon={isDark ? Moon : Sun}
