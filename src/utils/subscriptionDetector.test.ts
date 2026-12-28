@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { Transaction } from '../db/db';
 import {
+  DISMISSED_SUBSCRIPTIONS_CONFIG_KEY,
   detectUnflaggedSubscriptions,
   normalizeSubscriptionDescription,
+  parseDismissedSubscriptionsConfig,
+  serializeDismissedSubscriptionsConfig,
 } from './subscriptionDetector';
 
 function makeTx(overrides: Partial<Transaction> & { id: string }): Transaction {
@@ -20,7 +23,7 @@ function makeTx(overrides: Partial<Transaction> & { id: string }): Transaction {
 describe('subscriptionDetector', () => {
   it('normalizes merchant descriptions across accents, punctuation, whitespace, and installment suffixes', () => {
     expect(normalizeSubscriptionDescription('  Café  São  Paulo! ')).toBe('cafe sao paulo');
-    expect(normalizeSubscriptionDescription('Netflix.com (2/6)')).toBe('netflix com');
+    expect(normalizeSubscriptionDescription('Netflix.com (2/6)')).toBe('netflix');
     expect(normalizeSubscriptionDescription('SPOTIFY *BRASIL')).toBe('spotify brasil');
     expect(normalizeSubscriptionDescription('--- !!! ---')).toBe('');
   });
@@ -76,9 +79,23 @@ describe('subscriptionDetector', () => {
     ];
 
     const result = detectUnflaggedSubscriptions(txs, { todayYmd: '2026-12-27' });
-    expect(result.candidates).toHaveLength(1); // Netflix.com -> 'netflix com' vs 'netflix'
-    // Wait: Netflix (2) and Netflix.com (1) have distinct normalized tokens; let's verify Spotify IS detected and check latest promotion
+    expect(result.candidates).toHaveLength(2);
     expect(result.candidates[0]).toMatchObject({
+      key: 'netflix',
+      label: 'NETFLIX.COM',
+      type: 'credit',
+      tagId: 'tag-ent',
+      cardId: 'card-1',
+      monthlyAmount: 55.9,
+      annualizedAmount: 670.8,
+      averageAmount: 55.9,
+      monthKeys: ['2026-09', '2026-10', '2026-11'],
+      occurrenceCount: 3,
+      latestTxId: 'nf-nov',
+      latestDateKey: '2026-11-15',
+      futureManualDuplicates: [],
+    });
+    expect(result.candidates[1]).toMatchObject({
       key: 'spotify',
       label: 'Spotify',
       type: 'expense',
@@ -97,9 +114,11 @@ describe('subscriptionDetector', () => {
         recurringIndefinite: true,
         recurringCount: null,
       },
+      futureManualDuplicates: [],
     });
-    expect(result.totalMonthly).toBe(22.4);
-    expect(result.totalAnnualized).toBe(268.8);
+    expect(result.totalMonthly).toBe(78.3);
+    expect(result.totalAnnualized).toBe(939.6);
+    expect(result.dismissedCount).toBe(0);
   });
 
   it('always promotes the latest transaction regardless of input array order', () => {
@@ -659,5 +678,396 @@ describe('subscriptionDetector', () => {
     const deletedRow = store.query('SELECT * FROM transactions WHERE id = ?', ['tb-del'])[0];
     expect(deletedRow.deleted_at).toBe('2026-12-20T00:00:00.000Z');
     expect(deletedRow.is_recurring).toBe(0);
+  });
+
+  it('normalizes gateway prefixes, domain TLDs, hashes, trailing BR, and preserves short numbers and brand words', () => {
+    // Domain TLDs (longest first, non-alnum boundary)
+    expect(normalizeSubscriptionDescription('Netflix.com.br')).toBe('netflix');
+    expect(normalizeSubscriptionDescription('Netflix.com/bill')).toBe('netflix bill');
+    expect(normalizeSubscriptionDescription('Battle.net')).toBe('battle');
+    expect(normalizeSubscriptionDescription('Fly.io')).toBe('fly');
+    expect(normalizeSubscriptionDescription('Linear.app')).toBe('linear');
+
+    // Gateway prefixes (repeatedly stripped, fallback if empty)
+    expect(normalizeSubscriptionDescription('PagSeguro *Netflix')).toBe('netflix');
+    expect(normalizeSubscriptionDescription('PayPal * Spotify.com')).toBe('spotify');
+    expect(normalizeSubscriptionDescription('PAG*iCloud')).toBe('icloud');
+    expect(normalizeSubscriptionDescription('MP*Meli+')).toBe('meli');
+    expect(normalizeSubscriptionDescription('PG *Amazon Prime')).toBe('amazon prime');
+    expect(normalizeSubscriptionDescription('PIX MP* Netflix.com.br')).toBe('netflix');
+    expect(normalizeSubscriptionDescription('Pag*')).toBe('pag');
+
+    // Long numbers (>= 4 digits) & alphanumeric hashes (>= 6 chars with digits) stripped
+    expect(normalizeSubscriptionDescription('Netflix 2026 a1b2c3 998877')).toBe('netflix');
+    expect(normalizeSubscriptionDescription('Spotify tx99ab12 1234')).toBe('spotify');
+    // Fallback to pre-hash tokens when all tokens would be stripped
+    expect(normalizeSubscriptionDescription('123456')).toBe('123456');
+    expect(normalizeSubscriptionDescription('a1b2c3')).toBe('a1b2c3');
+
+    // Short meaningful numbers preserved
+    expect(normalizeSubscriptionDescription('Microsoft 365')).toBe('microsoft 365');
+    expect(normalizeSubscriptionDescription('99 Pop')).toBe('99 pop');
+    expect(normalizeSubscriptionDescription('F1 TV')).toBe('f1 tv');
+
+    // Trailing 'br' stripped only when >= 2 tokens exist
+    expect(normalizeSubscriptionDescription('NETFLIX.COM BR')).toBe('netflix');
+    expect(normalizeSubscriptionDescription('BR')).toBe('br');
+
+    // Brand words & non-trailing words kept intact
+    expect(normalizeSubscriptionDescription('apple')).toBe('apple');
+    expect(normalizeSubscriptionDescription('comercio')).toBe('comercio');
+    expect(normalizeSubscriptionDescription('SPOTIFY *BRASIL')).toBe('spotify brasil');
+  });
+
+  it('suppresses fuzzy manual variants when a canonical recurring rule exists', () => {
+    const txs: Transaction[] = [
+      makeTx({
+        id: 'rec-nf',
+        description: 'Netflix',
+        amount: 55.9,
+        date: '2026-08-15T12:00:00.000Z',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({ id: 'man-1', description: 'NETFLIX.COM BR', amount: 55.9, date: '2026-10-15T12:00:00.000Z' }),
+      makeTx({ id: 'man-2', description: 'PagSeguro *Netflix', amount: 55.9, date: '2026-11-15T12:00:00.000Z' }),
+      makeTx({ id: 'man-3', description: 'PIX Netflix.com.br 2026', amount: 55.9, date: '2026-12-15T12:00:00.000Z' }),
+    ];
+
+    const result = detectUnflaggedSubscriptions(txs, { todayYmd: '2026-12-27' });
+    expect(result.candidates).toEqual([]);
+    expect(result.dismissedCount).toBe(0);
+  });
+
+  it('parses and serializes dismissed subscription keys safely', () => {
+    expect(parseDismissedSubscriptionsConfig(undefined)).toEqual([]);
+    expect(parseDismissedSubscriptionsConfig(null)).toEqual([]);
+    expect(parseDismissedSubscriptionsConfig('')).toEqual([]);
+    expect(parseDismissedSubscriptionsConfig('not-json')).toEqual([]);
+    expect(parseDismissedSubscriptionsConfig('{"key":"netflix"}')).toEqual([]);
+    expect(parseDismissedSubscriptionsConfig('"netflix"')).toEqual([]);
+    expect(parseDismissedSubscriptionsConfig('123')).toEqual([]);
+
+    const raw = JSON.stringify([
+      '  Spotify  ',
+      'NETFLIX',
+      'spotify',
+      '',
+      '   ',
+      123,
+      null,
+      '__proto__',
+      'Constructor',
+      'PROTOTYPE',
+      'amazon prime',
+    ]);
+    expect(parseDismissedSubscriptionsConfig(raw)).toEqual(['amazon prime', 'netflix', 'spotify']);
+
+    const serialized = serializeDismissedSubscriptionsConfig([
+      '  Spotify ',
+      '__proto__',
+      'constructor',
+      'prototype',
+      'netflix',
+      'NETFLIX',
+      '',
+    ]);
+    expect(serialized).toBe('["netflix","spotify"]');
+  });
+
+  it('filters dismissedKeys and tracks dismissedCount accurately', () => {
+    const txs: Transaction[] = [
+      makeTx({ id: 'nf-1', description: 'Netflix', amount: 55.9, date: '2026-10-15T12:00:00.000Z' }),
+      makeTx({ id: 'nf-2', description: 'Netflix', amount: 55.9, date: '2026-11-15T12:00:00.000Z' }),
+      makeTx({ id: 'nf-3', description: 'Netflix', amount: 55.9, date: '2026-12-15T12:00:00.000Z' }),
+      makeTx({ id: 'sp-1', description: 'Spotify', amount: 21.9, date: '2026-10-05T12:00:00.000Z' }),
+      makeTx({ id: 'sp-2', description: 'Spotify', amount: 21.9, date: '2026-11-05T12:00:00.000Z' }),
+      makeTx({ id: 'sp-3', description: 'Spotify', amount: 21.9, date: '2026-12-05T12:00:00.000Z' }),
+    ];
+
+    const result = detectUnflaggedSubscriptions(txs, {
+      todayYmd: '2026-12-27',
+      dismissedKeys: ['  NETFLIX ', 'nonexistent'],
+    });
+    expect(result.candidates.map((c) => c.key)).toEqual(['spotify']);
+    expect(result.dismissedCount).toBe(1);
+    expect(result.totalMonthly).toBe(21.9);
+    expect(result.totalAnnualized).toBe(262.8);
+  });
+
+  it('collects futureManualDuplicates sorted deterministically without leaking into historical window metrics', () => {
+    const txs: Transaction[] = [
+      makeTx({ id: 'nf-1', description: 'Netflix', amount: 55.9, date: '2026-10-15T12:00:00.000Z' }),
+      makeTx({ id: 'nf-2', description: 'Netflix', amount: 55.9, date: '2026-11-15T12:00:00.000Z' }),
+      makeTx({ id: 'nf-3', description: 'Netflix', amount: 55.9, date: '2026-12-15T12:00:00.000Z' }),
+      // Eligible future manual duplicates (different order to verify dateKey asc, id asc sorting)
+      makeTx({ id: 'fut-b', description: 'NETFLIX.COM BR', amount: 59.9, date: '2027-01-15T12:00:00.000Z' }),
+      makeTx({ id: 'fut-a', description: 'PagSeguro *Netflix', amount: 55.9, date: '2027-01-15T12:00:00.000Z' }),
+      makeTx({ id: 'fut-c', description: 'Netflix', amount: 64.9, date: '2027-02-15T12:00:00.000Z' }),
+      // Ineligible future rows (must be ignored)
+      makeTx({ id: 'fut-del', description: 'Netflix', amount: 55.9, date: '2027-01-20T12:00:00.000Z', deletedAt: '2026-12-26T00:00:00.000Z' }),
+      makeTx({ id: 'virtual-fut', description: 'Netflix', amount: 55.9, date: '2027-01-20T12:00:00.000Z' }),
+      makeTx({ id: 'fut__occ_2027-01-20', description: 'Netflix', amount: 55.9, date: '2027-01-20T12:00:00.000Z' }),
+      Object.assign(makeTx({ id: 'fut-occ', description: 'Netflix', amount: 55.9, date: '2027-01-20T12:00:00.000Z' }), { isOccurrence: true }),
+      makeTx({ id: 'fut-inst', description: 'Netflix', amount: 55.9, date: '2027-01-20T12:00:00.000Z', installmentGroupId: 'grp-f' }),
+      makeTx({ id: 'fut-inc', description: 'Netflix', type: 'income', amount: 55.9, date: '2027-01-20T12:00:00.000Z' }),
+      // Unsafe amount must be ignored cleanly
+      makeTx({ id: 'unsafe-amt', description: 'Netflix', amount: 1e20, date: '2027-03-15T12:00:00.000Z' }),
+      // Only 2 past months + 1 future month -> must NOT become a candidate
+      makeTx({ id: 'two-1', description: 'OnlyTwoPast', amount: 30, date: '2026-11-10T12:00:00.000Z' }),
+      makeTx({ id: 'two-2', description: 'OnlyTwoPast', amount: 30, date: '2026-12-10T12:00:00.000Z' }),
+      makeTx({ id: 'two-fut', description: 'OnlyTwoPast', amount: 30, date: '2027-01-10T12:00:00.000Z' }),
+    ];
+
+    const result = detectUnflaggedSubscriptions(txs, { todayYmd: '2026-12-27' });
+    expect(result.candidates).toHaveLength(1);
+    expect(result.candidates[0]).toMatchObject({
+      key: 'netflix',
+      monthlyAmount: 55.9,
+      occurrenceCount: 3,
+      monthKeys: ['2026-10', '2026-11', '2026-12'],
+      latestTxId: 'nf-3',
+      latestDateKey: '2026-12-15',
+      futureManualDuplicates: [
+        { id: 'fut-a', dateKey: '2027-01-15', amount: 55.9 },
+        { id: 'fut-b', dateKey: '2027-01-15', amount: 59.9 },
+        { id: 'fut-c', dateKey: '2027-02-15', amount: 64.9 },
+      ],
+    });
+  });
+
+  it('persists, updates, and resets dismissed keys atomically via config table in WebStorageSQLFallback', async () => {
+    const { WebStorageSQLFallback } = await import('../db/webStorageFallback');
+
+    const store = new WebStorageSQLFallback();
+    const upsertConfigSql = `INSERT INTO config (key, user_id, value, updated_at, deleted_at)
+       VALUES (?, ?, ?, ?, NULL)
+       ON CONFLICT(key) DO UPDATE SET
+         value = excluded.value,
+         user_id = COALESCE(excluded.user_id, config.user_id),
+         updated_at = excluded.updated_at,
+         deleted_at = NULL`;
+
+    const txs: Transaction[] = [
+      makeTx({ id: 'n1', description: 'Netflix', amount: 55.9, date: '2026-10-15T12:00:00.000Z' }),
+      makeTx({ id: 'n2', description: 'Netflix', amount: 55.9, date: '2026-11-15T12:00:00.000Z' }),
+      makeTx({ id: 'n3', description: 'Netflix', amount: 55.9, date: '2026-12-15T12:00:00.000Z' }),
+      makeTx({ id: 's1', description: 'Spotify', amount: 21.9, date: '2026-10-05T12:00:00.000Z' }),
+      makeTx({ id: 's2', description: 'Spotify', amount: 21.9, date: '2026-11-05T12:00:00.000Z' }),
+      makeTx({ id: 's3', description: 'Spotify', amount: 21.9, date: '2026-12-05T12:00:00.000Z' }),
+    ];
+
+    const readDismissed = (): string[] => {
+      const rows = store.query(
+        'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
+        [DISMISSED_SUBSCRIPTIONS_CONFIG_KEY],
+      );
+      return parseDismissedSubscriptionsConfig(rows[0]?.value as string | undefined);
+    };
+
+    // Atomic dismiss of 'netflix'
+    await store.withTransaction(async () => {
+      const current = new Set(readDismissed());
+      current.add('netflix');
+      store.exec(upsertConfigSql, [
+        DISMISSED_SUBSCRIPTIONS_CONFIG_KEY,
+        'user-1',
+        serializeDismissedSubscriptionsConfig(current),
+        '2026-12-27T10:00:00.000Z',
+      ]);
+    });
+
+    const afterDismissKeys = readDismissed();
+    expect(afterDismissKeys).toEqual(['netflix']);
+    const afterDismissAudit = detectUnflaggedSubscriptions(txs, {
+      todayYmd: '2026-12-27',
+      dismissedKeys: afterDismissKeys,
+    });
+    expect(afterDismissAudit.candidates.map((c) => c.key)).toEqual(['spotify']);
+    expect(afterDismissAudit.dismissedCount).toBe(1);
+
+    // Atomic dismiss of 'spotify', then undo of 'netflix'
+    await store.withTransaction(async () => {
+      const current = new Set(readDismissed());
+      current.add('spotify');
+      store.exec(upsertConfigSql, [
+        DISMISSED_SUBSCRIPTIONS_CONFIG_KEY,
+        'user-1',
+        serializeDismissedSubscriptionsConfig(current),
+        '2026-12-27T10:00:01.000Z',
+      ]);
+    });
+    expect(readDismissed()).toEqual(['netflix', 'spotify']);
+
+    await store.withTransaction(async () => {
+      const current = new Set(readDismissed());
+      current.delete('netflix');
+      store.exec(upsertConfigSql, [
+        DISMISSED_SUBSCRIPTIONS_CONFIG_KEY,
+        null,
+        serializeDismissedSubscriptionsConfig(current),
+        '2026-12-27T10:00:02.000Z',
+      ]);
+    });
+    expect(readDismissed()).toEqual(['spotify']);
+    const rowAfterNullUser = store.query('SELECT * FROM config WHERE key = ?', [
+      DISMISSED_SUBSCRIPTIONS_CONFIG_KEY,
+    ])[0];
+    expect(rowAfterNullUser.user_id).toBe('user-1');
+
+    // Reset all dismissed
+    await store.withTransaction(async () => {
+      store.exec(upsertConfigSql, [
+        DISMISSED_SUBSCRIPTIONS_CONFIG_KEY,
+        null,
+        '[]',
+        '2026-12-27T10:00:03.000Z',
+      ]);
+    });
+    expect(readDismissed()).toEqual([]);
+    const afterResetAudit = detectUnflaggedSubscriptions(txs, {
+      todayYmd: '2026-12-27',
+      dismissedKeys: readDismissed(),
+    });
+    expect(afterResetAudit.candidates.map((c) => c.key)).toEqual(['netflix', 'spotify']);
+    expect(afterResetAudit.dismissedCount).toBe(0);
+  });
+
+  it('preserves brand tokens containing digits while still stripping hashes and handling empty/nullish inputs', () => {
+    // Explicit requested cases & nested/PIX* gateway prefixes
+    expect(normalizeSubscriptionDescription('Netflix')).toBe('netflix');
+    expect(normalizeSubscriptionDescription('NETFLIX.COM')).toBe('netflix');
+    expect(normalizeSubscriptionDescription('NETFLIX.COM BR')).toBe('netflix');
+    expect(normalizeSubscriptionDescription('Netflix.com.br')).toBe('netflix');
+    expect(normalizeSubscriptionDescription('MP*Spotify.com')).toBe('spotify');
+    expect(normalizeSubscriptionDescription('PAG*Spotify.app')).toBe('spotify');
+    expect(normalizeSubscriptionDescription('PG*Spotify.net')).toBe('spotify');
+    expect(normalizeSubscriptionDescription('PAYPAL*Spotify.io')).toBe('spotify');
+    expect(normalizeSubscriptionDescription('PIX Academia SmartFit')).toBe('academia smartfit');
+    expect(normalizeSubscriptionDescription('PIX*Netflix.com.br')).toBe('netflix');
+    expect(normalizeSubscriptionDescription('MP* PAG* Netflix.com')).toBe('netflix');
+    expect(normalizeSubscriptionDescription('Netflix 482910')).toBe('netflix');
+    expect(normalizeSubscriptionDescription('Spotify AB12CD34')).toBe('spotify');
+    expect(normalizeSubscriptionDescription('Office 365')).toBe('office 365');
+    expect(normalizeSubscriptionDescription('BR')).toBe('br');
+    expect(normalizeSubscriptionDescription('apple')).toBe('apple');
+    expect(normalizeSubscriptionDescription('comercio')).toBe('comercio');
+    expect(normalizeSubscriptionDescription('SPOTIFY *BRASIL')).toBe('spotify brasil');
+    expect(normalizeSubscriptionDescription('Disney+')).toBe('disney');
+    expect(normalizeSubscriptionDescription('99 POP')).toBe('99 pop');
+
+    // Empty, nullish, and symbols-only inputs
+    expect(normalizeSubscriptionDescription('')).toBe('');
+    expect(normalizeSubscriptionDescription('   ')).toBe('');
+    expect(normalizeSubscriptionDescription(null as unknown as string)).toBe('');
+    expect(normalizeSubscriptionDescription(undefined as unknown as string)).toBe('');
+    expect(normalizeSubscriptionDescription('*** ... ///')).toBe('');
+
+    // Real brand tokens with digits must NOT be over-stripped when paired with other words
+    expect(normalizeSubscriptionDescription('1Password')).toBe('1password');
+    expect(normalizeSubscriptionDescription('1Password Family')).toBe('1password family');
+    expect(normalizeSubscriptionDescription('1Password 2026')).toBe('1password');
+    expect(normalizeSubscriptionDescription('Office365 Personal')).toBe('office365 personal');
+    expect(normalizeSubscriptionDescription('99Food Entrega')).toBe('99food entrega');
+    expect(normalizeSubscriptionDescription('123Milhas Clube')).toBe('123milhas clube');
+    expect(normalizeSubscriptionDescription('4Shared Pro')).toBe('4shared pro');
+    expect(normalizeSubscriptionDescription('PlayStation5 Plus')).toBe('playstation5 plus');
+    expect(normalizeSubscriptionDescription('C6Bank Plano')).toBe('c6bank plano');
+    expect(normalizeSubscriptionDescription('iCloud2TB')).toBe('icloud2tb');
+
+    // Hash-like alphanumeric tokens still stripped (long digit run, hex+digit, 3+ alternations)
+    expect(normalizeSubscriptionDescription('Netflix inv12345 dead01 q9w8e7')).toBe('netflix');
+    expect(normalizeSubscriptionDescription('Spotify ab12cd tx9912')).toBe('spotify');
+    // Known trade-off: leading 4-digit year token matches /^\d{4,}$/ rule
+    expect(normalizeSubscriptionDescription('2026 Club')).toBe('club');
+  });
+
+  it('does not count dismissed merchants that are outside lookback or already active recurring', () => {
+    const txs: Transaction[] = [
+      // Inside window -> counts toward dismissedCount
+      makeTx({ id: 'in-1', description: 'Netflix', amount: 55.9, date: '2026-10-15T12:00:00.000Z' }),
+      makeTx({ id: 'in-2', description: 'Netflix', amount: 55.9, date: '2026-11-15T12:00:00.000Z' }),
+      makeTx({ id: 'in-3', description: 'Netflix', amount: 55.9, date: '2026-12-15T12:00:00.000Z' }),
+      // Outside 6-month lookback (before 2026-06-27) -> must NOT count toward dismissedCount
+      makeTx({ id: 'old-1', description: 'OldGym', amount: 90, date: '2026-01-10T12:00:00.000Z' }),
+      makeTx({ id: 'old-2', description: 'OldGym', amount: 90, date: '2026-02-10T12:00:00.000Z' }),
+      makeTx({ id: 'old-3', description: 'OldGym', amount: 90, date: '2026-03-10T12:00:00.000Z' }),
+      // Already active recurring -> suppressed by activeRecurringKeys before dismissed check
+      makeTx({ id: 'rec-sp', description: 'Spotify', amount: 21.9, date: '2026-08-05T12:00:00.000Z', isRecurring: true, recurringFrequency: 'monthly' }),
+      makeTx({ id: 'sp-1', description: 'Spotify', amount: 21.9, date: '2026-10-05T12:00:00.000Z' }),
+      makeTx({ id: 'sp-2', description: 'Spotify', amount: 21.9, date: '2026-11-05T12:00:00.000Z' }),
+      makeTx({ id: 'sp-3', description: 'Spotify', amount: 21.9, date: '2026-12-05T12:00:00.000Z' }),
+    ];
+
+    const result = detectUnflaggedSubscriptions(txs, {
+      todayYmd: '2026-12-27',
+      lookbackMonths: 6,
+      dismissedKeys: ['netflix', 'oldgym', 'spotify'],
+    });
+    expect(result.candidates).toEqual([]);
+    expect(result.dismissedCount).toBe(1);
+  });
+
+  it('handles local Date timezone boundaries, fuzzy future duplicates, malformed future recurring, and legacy null recurringIndefinite', () => {
+    const txs: Transaction[] = [
+      // Past 3 months (including Dec 27 late evening local Date which is Dec 28 UTC in America/Sao_Paulo)
+      makeTx({ id: 'nf-1', description: 'Netflix', amount: 55.9, date: '2026-10-27T12:00:00.000Z' }),
+      makeTx({ id: 'nf-2', description: 'Netflix', amount: 55.9, date: '2026-11-27T12:00:00.000Z' }),
+      makeTx({
+        id: 'nf-3',
+        description: 'Netflix',
+        amount: 55.9,
+        date: new Date(2026, 11, 27, 23, 30, 0),
+        recurringIndefinite: null as unknown as boolean,
+      }),
+      // Local Dec 28 00:15 -> strictly future (dateKey '2026-12-28' > '2026-12-27')
+      makeTx({
+        id: 'fut-local',
+        description: 'PIX*NETFLIX.COM BR',
+        amount: 55.9,
+        type: 'expense',
+        date: new Date(2026, 11, 28, 0, 15, 0),
+      }),
+      // Future malformed recurring (isRecurring=true, missing frequency) must NOT enter futureManualDuplicates
+      makeTx({
+        id: 'fut-rec-malformed',
+        description: 'Netflix',
+        amount: 55.9,
+        date: '2027-01-10T12:00:00.000Z',
+        isRecurring: true,
+      }),
+    ];
+
+    const result = detectUnflaggedSubscriptions(txs, { todayYmd: '2026-12-27' });
+    expect(result.candidates).toHaveLength(1);
+    expect(result.candidates[0]).toMatchObject({
+      key: 'netflix',
+      monthlyAmount: 55.9,
+      averageAmount: 55.9,
+      occurrenceCount: 3,
+      monthKeys: ['2026-10', '2026-11', '2026-12'],
+      latestTxId: 'nf-3',
+      latestDateKey: '2026-12-27',
+      previousState: {
+        isRecurring: false,
+        recurringFrequency: null,
+        recurringIndefinite: null,
+        recurringCount: null,
+      },
+      futureManualDuplicates: [
+        { id: 'fut-local', dateKey: '2026-12-28', amount: 55.9 },
+      ],
+    });
+  });
+
+  it('rejects additional non-array JSON primitives and whitespace-only strings in config parser', () => {
+    expect(parseDismissedSubscriptionsConfig('   \n\t  ')).toEqual([]);
+    expect(parseDismissedSubscriptionsConfig('null')).toEqual([]);
+    expect(parseDismissedSubscriptionsConfig('true')).toEqual([]);
+    expect(parseDismissedSubscriptionsConfig('false')).toEqual([]);
+    expect(parseDismissedSubscriptionsConfig('["a",')).toEqual([]);
+    expect(parseDismissedSubscriptionsConfig(JSON.stringify([{}, [], true, '  ', 'HBO Max', 'hbo max']))).toEqual([
+      'hbo max',
+    ]);
   });
 });
