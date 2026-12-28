@@ -11,7 +11,6 @@ import {
   ChevronRight,
   Flame,
   Minus,
-  Sparkles,
   TrendingDown,
   TrendingUp,
 } from 'lucide-react-native';
@@ -84,24 +83,14 @@ export function SpendingInsightsSection({
         <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>
           {t('insights.section_title')}
         </Text>
-        <View
-          style={[
-            styles.emptyCard,
-            { backgroundColor: colors.cardBg, borderColor: colors.border },
-          ]}
-        >
-          <View style={styles.emptyHeader}>
-            <View style={[styles.emptyIconBadge, { backgroundColor: colors.brandSoft }]}>
-              <Sparkles size={16} color={colors.brandText} />
-            </View>
-            <View style={styles.emptyTextCol}>
-              <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
-                {t('insights.empty_title')}
-              </Text>
-              <Text style={[styles.emptyBody, { color: colors.textSecondary }]}>
-                {t('insights.empty_body')}
-              </Text>
-            </View>
+        <View style={[styles.emptyCard, { backgroundColor: colors.cardBg }]}>
+          <View style={styles.emptyTextCol}>
+            <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
+              {t('insights.empty_title')}
+            </Text>
+            <Text style={[styles.emptyBody, { color: colors.textSecondary }]}>
+              {t('insights.empty_body')}
+            </Text>
           </View>
           <Pressable
             onPress={onPressDailyTarget}
@@ -381,7 +370,6 @@ export function SpendingInsightsSection({
             styles.bentoCard,
             {
               backgroundColor: hovered || pressed ? colors.surface : colors.cardBg,
-              borderColor: colors.border,
             },
           ]}
         >
@@ -446,12 +434,7 @@ export function SpendingInsightsSection({
         </Pressable>
 
         {/* Card B: Month-over-Month Trend */}
-        <View
-          style={[
-            styles.bentoCard,
-            { backgroundColor: colors.cardBg, borderColor: colors.border },
-          ]}
-        >
+        <View style={[styles.bentoCard, { backgroundColor: colors.cardBg }]}>
           <View style={styles.cardHeaderRow}>
             <View style={styles.cardTitleGroup}>
               {insights.period === 'future' ? (
@@ -529,12 +512,7 @@ export function SpendingInsightsSection({
 
       {/* Card C: Spending Breakdown & Mix (only when spending exists) */}
       {insights.hasSpendingActivity && (
-        <View
-          style={[
-            styles.breakdownCard,
-            { backgroundColor: colors.cardBg, borderColor: colors.border },
-          ]}
-        >
+        <View style={[styles.breakdownCard, { backgroundColor: colors.cardBg }]}>
           <View style={styles.breakdownHeader}>
             <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
               {t('insights.breakdown_title')}
@@ -650,21 +628,7 @@ const styles = StyleSheet.create({
     padding: 16,
     gap: 12,
   },
-  emptyHeader: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 12,
-  },
-  emptyIconBadge: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
   emptyTextCol: {
-    flex: 1,
     gap: 3,
   },
   emptyTitle: {
@@ -682,7 +646,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 12,
     paddingVertical: 7,
-    borderRadius: 999,
+    borderRadius: 8,
   },
   emptyCtaText: {
     fontSize: 13,
@@ -723,7 +687,7 @@ const styles = StyleSheet.create({
   pillBadge: {
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: 999,
+    borderRadius: 8,
     flexShrink: 0,
   },
   pillBadgeText: {
@@ -735,7 +699,7 @@ const styles = StyleSheet.create({
   },
   heroValue: {
     fontSize: 22,
-    fontWeight: '800',
+    fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
   burnProgressTrack: {
@@ -772,8 +736,7 @@ const styles = StyleSheet.create({
   },
   breakdownCard: {
     marginTop: 16,
-    borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: 16,
     padding: 18,
     gap: 14,
   },
@@ -786,6 +749,7 @@ const styles = StyleSheet.create({
   breakdownTotal: {
     fontSize: 15,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   mixContainer: {
     gap: 8,
@@ -865,10 +829,12 @@ const styles = StyleSheet.create({
   tagRowShare: {
     fontSize: 12,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   tagRowAmount: {
     fontSize: 14,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   chevronSpacer: {
     width: 14,
@@ -892,7 +858,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingBottom: 2,
     marginHorizontal: -6,
-    borderTopWidth: 1,
+    borderTopWidth: StyleSheet.hairlineWidth,
     borderRadius: 8,
     flexDirection: 'row',
     alignItems: 'center',
@@ -913,5 +879,6 @@ const styles = StyleSheet.create({
   largestAmount: {
     fontSize: 13,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
 });

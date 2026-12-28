@@ -8,7 +8,7 @@ import {
   View,
 } from 'react-native';
 import * as Crypto from 'expo-crypto';
-import { PiggyBank, Plus, Trash2, X } from 'lucide-react-native';
+import { Plus, Trash2, X } from 'lucide-react-native';
 import { setConfigValue, useConfigValue } from '../../db/db';
 import { useFinanceData } from '../../context/FinanceDataContext';
 import { useAppTheme } from '../../styles/theme';
@@ -26,6 +26,25 @@ import {
   serializeSavingsGoals,
   type SavingsGoal,
 } from '../../utils/savingsGoals';
+
+function parseHexLuminance(hex: string): number | null {
+  const clean = hex.trim().replace('#', '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return null;
+  const channels = [0, 2, 4].map((offset) => {
+    const c = parseInt(clean.slice(offset, offset + 2), 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+
+function hasWcagContrast(fgHex: string, bgHex: string): boolean {
+  const fgLum = parseHexLuminance(fgHex);
+  const bgLum = parseHexLuminance(bgHex);
+  if (fgLum === null || bgLum === null) return false;
+  const lighter = Math.max(fgLum, bgLum);
+  const darker = Math.min(fgLum, bgLum);
+  return (lighter + 0.05) / (darker + 0.05) >= 4.5;
+}
 
 export const SavingsGoalsSection: React.FC = () => {
   const { colors, isDark } = useAppTheme();
@@ -132,6 +151,7 @@ export const SavingsGoalsSection: React.FC = () => {
         </Text>
         <Pressable
           onPress={openCreate}
+          hitSlop={8}
           accessibilityRole="button"
           accessibilityLabel={t('goals.add_cta')}
           style={({ pressed }) => [
@@ -145,23 +165,13 @@ export const SavingsGoalsSection: React.FC = () => {
       </View>
 
       {progressList.length === 0 ? (
-        <View
-          style={[
-            styles.emptyCard,
-            { backgroundColor: colors.cardBg, borderColor: colors.border },
-          ]}
-        >
-          <View style={[styles.iconBadge, { backgroundColor: colors.brandSoft }]}>
-            <PiggyBank size={18} color={colors.brandText} />
-          </View>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
-              {t('goals.empty_title')}
-            </Text>
-            <Text style={[styles.emptyBody, { color: colors.textSecondary }]}>
-              {t('goals.empty_body')}
-            </Text>
-          </View>
+        <View style={[styles.emptyCard, { backgroundColor: colors.cardBg }]}>
+          <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
+            {t('goals.empty_title')}
+          </Text>
+          <Text style={[styles.emptyBody, { color: colors.textSecondary }]}>
+            {t('goals.empty_body')}
+          </Text>
         </View>
       ) : (
         <View style={styles.goalsList}>
@@ -171,6 +181,15 @@ export const SavingsGoalsSection: React.FC = () => {
               : undefined;
             const barColor =
               item.goal.color || (idx % 2 === 0 ? colors.brand : isDark ? colors.pinkDark : colors.pink);
+            const fallbackTextColor =
+              idx % 2 === 0 ? colors.brandText : isDark ? colors.pinkDark : colors.pink;
+            const percentTextColor = item.completed
+              ? accentColor
+              : item.goal.color
+                ? hasWcagContrast(item.goal.color, colors.bg)
+                  ? item.goal.color
+                  : colors.brandText
+                : fallbackTextColor;
             return (
               <Pressable
                 key={item.goal.id}
@@ -200,7 +219,7 @@ export const SavingsGoalsSection: React.FC = () => {
                   <Text
                     style={[
                       styles.percentPillText,
-                      { color: item.completed ? accentColor : barColor, fontSize: 15 },
+                      { color: percentTextColor, fontSize: 15 },
                     ]}
                   >
                     {item.progressPercent}%
@@ -374,10 +393,8 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   sectionHeader: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
-    textTransform: 'uppercase',
-    letterSpacing: 0.6,
   },
   addBtn: {
     flexDirection: 'row',
@@ -385,26 +402,16 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 999,
+    borderRadius: 8,
   },
   addBtnText: { fontSize: 12, fontWeight: '700' },
   emptyCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    padding: 14,
+    padding: 16,
     borderRadius: 16,
-    borderWidth: 1,
-  },
-  iconBadge: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
+    gap: 2,
   },
   emptyTitle: { fontSize: 14, fontWeight: '700' },
-  emptyBody: { fontSize: 12.5, lineHeight: 18, marginTop: 2 },
+  emptyBody: { fontSize: 12.5, lineHeight: 18 },
   goalsList: { gap: 0 },
   goalCard: {
     paddingVertical: 14,
@@ -419,12 +426,7 @@ const styles = StyleSheet.create({
   },
   goalName: { fontSize: 15, fontWeight: '700' },
   goalAmounts: { fontSize: 12.5, marginTop: 2, fontVariant: ['tabular-nums'] },
-  percentPill: {
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 999,
-  },
-  percentPillText: { fontSize: 12, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  percentPillText: { fontSize: 12, fontWeight: '700', fontVariant: ['tabular-nums'] },
   track: {
     height: 8,
     borderRadius: 999,
@@ -432,7 +434,7 @@ const styles = StyleSheet.create({
   },
   fill: { height: '100%', borderRadius: 999 },
   goalMetaRow: { flexDirection: 'row', alignItems: 'center' },
-  goalMetaText: { fontSize: 12 },
+  goalMetaText: { fontSize: 12, fontVariant: ['tabular-nums'] },
   modalBody: { padding: 20, gap: 10 },
   modalHeader: {
     flexDirection: 'row',
@@ -458,7 +460,7 @@ const styles = StyleSheet.create({
   tagChip: {
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 999,
+    borderRadius: 8,
     borderWidth: 1,
   },
   tagChipText: { fontSize: 12, fontWeight: '600' },

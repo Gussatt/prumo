@@ -10,7 +10,7 @@ import {
   type PressableStateCallbackType,
 } from 'react-native';
 import Svg, { Line, Path, Rect } from 'react-native-svg';
-import { BarChart3, ChevronRight } from 'lucide-react-native';
+import { ChevronRight } from 'lucide-react-native';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
 import { parseDateKey } from '../../utils/dateKey';
@@ -148,24 +148,14 @@ export const SixMonthComparisonChart: React.FC<SixMonthComparisonChartProps> = (
         <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>
           {t('charts.six_month_title')}
         </Text>
-        <View
-          style={[
-            styles.emptyCard,
-            { backgroundColor: colors.cardBg, borderColor: colors.border },
-          ]}
-        >
-          <View style={styles.emptyHeader}>
-            <View style={[styles.emptyIconBadge, { backgroundColor: colors.brandSoft }]}>
-              <BarChart3 size={16} color={colors.brandText} />
-            </View>
-            <View style={styles.emptyTextCol}>
-              <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
-                {t('charts.empty_title')}
-              </Text>
-              <Text style={[styles.emptyBody, { color: colors.textSecondary }]}>
-                {t('charts.empty_body')}
-              </Text>
-            </View>
+        <View style={[styles.emptyCard, { backgroundColor: colors.cardBg }]}>
+          <View style={styles.emptyTextCol}>
+            <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
+              {t('charts.empty_title')}
+            </Text>
+            <Text style={[styles.emptyBody, { color: colors.textSecondary }]}>
+              {t('charts.empty_body')}
+            </Text>
           </View>
         </View>
       </View>
@@ -184,12 +174,7 @@ export const SixMonthComparisonChart: React.FC<SixMonthComparisonChartProps> = (
         {t('charts.six_month_title')}
       </Text>
 
-      <View
-        style={[
-          styles.chartCard,
-          { backgroundColor: colors.cardBg, borderColor: colors.border },
-        ]}
-      >
+      <View style={[styles.chartCard, { backgroundColor: colors.cardBg }]}>
         {/* Header Row */}
         <View style={styles.cardHeaderRow}>
           <Text style={[styles.cardTitle, { color: colors.textPrimary }]} numberOfLines={1}>
@@ -212,6 +197,7 @@ export const SixMonthComparisonChart: React.FC<SixMonthComparisonChartProps> = (
               <Pressable
                 key={item.key}
                 onPress={() => handleToggleSeries(item.key)}
+                hitSlop={4}
                 accessibilityRole="checkbox"
                 accessibilityState={{ checked: isVisible }}
                 accessibilityLabel={interpolate(t('charts.a11y_toggle_series'), {
@@ -283,7 +269,7 @@ export const SixMonthComparisonChart: React.FC<SixMonthComparisonChartProps> = (
                       key={tick}
                       x1={0}
                       y1={isBaseline ? PLOT_HEIGHT - 0.5 : yPos}
-                      x2={plotWidth}
+                      x2={effectivePlotWidth}
                       y2={isBaseline ? PLOT_HEIGHT - 0.5 : yPos}
                       stroke={isBaseline ? colors.border : colors.cellBorder}
                       strokeWidth={1}
@@ -421,7 +407,7 @@ export const SixMonthComparisonChart: React.FC<SixMonthComparisonChartProps> = (
           <View
             style={[
               styles.inspectorBox,
-              { backgroundColor: colors.surface, borderColor: colors.border },
+              { backgroundColor: colors.surface, borderTopColor: colors.border },
             ]}
           >
             <View style={styles.inspectorHeader}>
@@ -429,12 +415,7 @@ export const SixMonthComparisonChart: React.FC<SixMonthComparisonChartProps> = (
                 <Text style={[styles.inspectorMonth, { color: colors.textPrimary }]}>
                   {formatMonthTitle(selectedPoint.startDateKey, language)}
                 </Text>
-                <View
-                  style={[
-                    styles.netPill,
-                    { backgroundColor: colors.cardBg, borderColor: colors.border },
-                  ]}
-                >
+                <View style={[styles.netPill, { backgroundColor: colors.cardBg }]}>
                   <Text style={[styles.netPillText, { color: netColor }]}>
                     {selectedPoint.net > 0 ? '+' : ''}
                     {formatCurrency(selectedPoint.net, language)}
@@ -523,25 +504,10 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   emptyCard: {
-    borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: 16,
     padding: 16,
   },
-  emptyHeader: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 12,
-  },
-  emptyIconBadge: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
   emptyTextCol: {
-    flex: 1,
     gap: 3,
   },
   emptyTitle: {
@@ -553,9 +519,10 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   chartCard: {
-    borderRadius: 18,
+    borderRadius: 16,
     padding: 16,
     gap: 14,
+    overflow: 'hidden',
   },
   cardHeaderRow: {
     flexDirection: 'row',
@@ -571,7 +538,7 @@ const styles = StyleSheet.create({
   rangePill: {
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: 999,
+    borderRadius: 8,
     flexShrink: 0,
   },
   rangePillText: {
@@ -587,9 +554,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    minHeight: 32,
     paddingHorizontal: 9,
     paddingVertical: 4,
-    borderRadius: 999,
+    borderRadius: 8,
     borderWidth: 1,
   },
   legendDot: {
@@ -615,10 +583,10 @@ const styles = StyleSheet.create({
   yAxisLabel: {
     position: 'absolute',
     right: 0,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '600',
     textAlign: 'right',
-    lineHeight: 12,
+    lineHeight: 13,
   },
   canvasColumn: {
     flex: 1,
@@ -654,8 +622,10 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   inspectorBox: {
-    borderRadius: 14,
-    padding: 12,
+    marginHorizontal: -16,
+    marginBottom: -16,
+    padding: 16,
+    borderTopWidth: StyleSheet.hairlineWidth,
     gap: 10,
   },
   inspectorHeader: {
@@ -676,7 +646,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   netPill: {
-    borderRadius: 999,
+    borderRadius: 8,
     paddingHorizontal: 9,
     paddingVertical: 3,
   },
@@ -691,7 +661,7 @@ const styles = StyleSheet.create({
     gap: 3,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 999,
+    borderRadius: 8,
   },
   jumpMonthText: {
     fontSize: 12,
@@ -719,9 +689,10 @@ const styles = StyleSheet.create({
   inspectorCellValue: {
     fontSize: 13,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   inspectorFooter: {
-    borderTopWidth: 1,
+    borderTopWidth: StyleSheet.hairlineWidth,
     paddingTop: 8,
     flexDirection: 'row',
     alignItems: 'center',
@@ -734,5 +705,6 @@ const styles = StyleSheet.create({
   inspectorFooterValue: {
     fontSize: 13,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
 });
