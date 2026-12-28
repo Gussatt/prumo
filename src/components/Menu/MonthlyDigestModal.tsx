@@ -5,6 +5,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { Check, Copy, Download, EyeOff, Share2, X } from 'lucide-react-native';
@@ -43,12 +44,16 @@ export interface MonthlyDigestModalProps {
   }) => Promise<DigestExportResult>;
 }
 
+const COMPACT_KPI_BREAKPOINT = 460;
+
 export const MonthlyDigestModal: React.FC<MonthlyDigestModalProps> = ({
   visible,
   onClose,
   isExporting = false,
   onExportDigest,
 }) => {
+  const { width } = useWindowDimensions();
+  const isCompactKpi = width < COMPACT_KPI_BREAKPOINT;
   const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
   const { hideBalances, formatMoney } = usePrivacy();
@@ -66,6 +71,7 @@ export const MonthlyDigestModal: React.FC<MonthlyDigestModalProps> = ({
   const [prevVisible, setPrevVisible] = useState(visible);
 
   const isMountedRef = useRef(true);
+  const visibleRef = useRef(visible);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clearFeedbackTimer = useCallback(() => {
@@ -88,6 +94,7 @@ export const MonthlyDigestModal: React.FC<MonthlyDigestModalProps> = ({
   }
 
   useEffect(() => {
+    visibleRef.current = visible;
     if (!visible) {
       clearFeedbackTimer();
     }
@@ -104,7 +111,7 @@ export const MonthlyDigestModal: React.FC<MonthlyDigestModalProps> = ({
   const showInlineFeedback = useCallback(
     (message: string) => {
       clearFeedbackTimer();
-      if (!isMountedRef.current) return;
+      if (!isMountedRef.current || !visibleRef.current) return;
       setInlineFeedback(message);
       feedbackTimerRef.current = setTimeout(() => {
         feedbackTimerRef.current = null;
@@ -119,6 +126,7 @@ export const MonthlyDigestModal: React.FC<MonthlyDigestModalProps> = ({
   const activeMonthKey = monthOptions.includes(selectedMonthKey)
     ? selectedMonthKey
     : defaultMonthKey;
+  const effectivePendingMode = hideBalances ? pendingMode : null;
 
   const digest = useMemo(
     () =>
@@ -161,7 +169,7 @@ export const MonthlyDigestModal: React.FC<MonthlyDigestModalProps> = ({
         content: previewContent,
         mode,
       });
-      if (!isMountedRef.current) return;
+      if (!isMountedRef.current || !visibleRef.current) return;
       if ((result.status === 'copied' || result.status === 'downloaded') && result.message) {
         showInlineFeedback(result.message);
       }
@@ -173,6 +181,7 @@ export const MonthlyDigestModal: React.FC<MonthlyDigestModalProps> = ({
     (mode: DigestExportMode) => {
       if (isExporting) return;
       if (hideBalances) {
+        setInlineFeedback(null);
         setPendingMode(mode);
         return;
       }
@@ -193,6 +202,33 @@ export const MonthlyDigestModal: React.FC<MonthlyDigestModalProps> = ({
         : colors.textPrimary;
 
   const extLabel = format === 'markdown' ? '.md' : '.txt';
+
+  const kpiItems = [
+    {
+      key: 'income',
+      label: t('sd_v2.kpi_income'),
+      value: formatMoney(digest.income, language),
+      color: colors.textPrimary,
+    },
+    {
+      key: 'spending',
+      label: t('sd_v2.kpi_spending'),
+      value: formatMoney(digest.totalSpending, language),
+      color: colors.textPrimary,
+    },
+    {
+      key: 'saved',
+      label: t('sd_v2.kpi_saved'),
+      value: formatMoney(digest.saved, language),
+      color: colors.textPrimary,
+    },
+    {
+      key: 'net',
+      label: t('sd_v2.kpi_net'),
+      value: formatMoney(digest.netResult, language),
+      color: hideBalances ? colors.textPrimary : netColor,
+    },
+  ];
 
   return (
     <ResponsiveModal visible={visible} onClose={handleClose} maxWidth={560}>
@@ -223,232 +259,272 @@ export const MonthlyDigestModal: React.FC<MonthlyDigestModalProps> = ({
         </View>
 
         <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.monthStripContent}
+          style={styles.bodyScroll}
+          contentContainerStyle={styles.bodyScrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
         >
-          {monthOptions.map((mk) => {
-            const parsed = parseDateKey(`${mk}-01`);
-            const monthName = Number.isNaN(parsed.getTime())
-              ? mk
-              : formatMonthLong(parsed, language);
-            const year = mk.slice(0, 4);
-            const label = year !== currentYear ? `${monthName} ${year}` : monthName;
-            const isSelected = mk === activeMonthKey;
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.monthStripContent}
+          >
+            {monthOptions.map((mk) => {
+              const parsed = parseDateKey(`${mk}-01`);
+              const monthName = Number.isNaN(parsed.getTime())
+                ? mk
+                : formatMonthLong(parsed, language);
+              const year = mk.slice(0, 4);
+              const label = year !== currentYear ? `${monthName} ${year}` : monthName;
+              const isSelected = mk === activeMonthKey;
 
-            return (
-              <Pressable
-                key={mk}
-                onPress={() => {
-                  setSelectedMonthKey(mk);
-                  setPendingMode(null);
-                  setInlineFeedback(null);
-                }}
-                accessibilityRole="button"
-                accessibilityState={{ selected: isSelected }}
-                accessibilityLabel={interpolate(t('sd_v2.a11y_month_chip'), { month: `${monthName} ${year}` })}
-                style={({ pressed }) => [
-                  styles.monthChip,
-                  {
-                    backgroundColor: isSelected ? colors.brandSoft : colors.surface,
-                    opacity: pressed ? 0.75 : 1,
-                  },
-                ]}
-              >
-                <Text
-                  numberOfLines={1}
-                  style={[
-                    styles.monthChipText,
+              return (
+                <Pressable
+                  key={mk}
+                  onPress={() => {
+                    setSelectedMonthKey(mk);
+                    setPendingMode(null);
+                    setInlineFeedback(null);
+                  }}
+                  disabled={isExporting}
+                  hitSlop={{ top: 5, bottom: 5, left: 2, right: 2 }}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isSelected, disabled: isExporting }}
+                  accessibilityLabel={interpolate(t('sd_v2.a11y_month_chip'), {
+                    month: `${monthName} ${year}`,
+                  })}
+                  style={({ pressed }) => [
+                    styles.monthChip,
                     {
-                      color: isSelected ? colors.brandText : colors.textSecondary,
-                      fontWeight: isSelected ? '600' : '500',
+                      backgroundColor: isSelected ? colors.brandSoft : colors.surface,
+                      opacity: isExporting ? 0.6 : pressed ? 0.75 : 1,
                     },
                   ]}
                 >
-                  {label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      styles.monthChipText,
+                      {
+                        color: isSelected ? colors.brandText : colors.textSecondary,
+                        fontWeight: isSelected ? '600' : '500',
+                      },
+                    ]}
+                  >
+                    {label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
 
-        <View style={[styles.segmentedControl, { backgroundColor: colors.surface }]}>
-          {(
-            [
-              { id: 'markdown', label: t('sd_v2.format_markdown') },
-              { id: 'plain', label: t('sd_v2.format_plain') },
-            ] as const
-          ).map((option) => {
-            const isSelected = format === option.id;
-            return (
-              <Pressable
-                key={option.id}
-                onPress={() => {
-                  setFormat(option.id);
-                  setPendingMode(null);
-                  setInlineFeedback(null);
-                }}
-                accessibilityRole="button"
-                accessibilityState={{ selected: isSelected }}
-                accessibilityLabel={interpolate(t('sd_v2.a11y_format_toggle'), {
-                  format: option.label,
-                })}
-                style={({ pressed }) => [
-                  styles.segmentBtn,
-                  {
-                    backgroundColor: isSelected ? colors.brandSoft : 'transparent',
-                    opacity: pressed ? 0.75 : 1,
-                  },
-                ]}
-              >
-                <Text
-                  numberOfLines={1}
-                  style={[
-                    styles.segmentBtnText,
+          <View style={[styles.segmentedControl, { backgroundColor: colors.surface }]}>
+            {(
+              [
+                { id: 'markdown', label: t('sd_v2.format_markdown') },
+                { id: 'plain', label: t('sd_v2.format_plain') },
+              ] as const
+            ).map((option) => {
+              const isSelected = format === option.id;
+              return (
+                <Pressable
+                  key={option.id}
+                  onPress={() => {
+                    setFormat(option.id);
+                    setPendingMode(null);
+                    setInlineFeedback(null);
+                  }}
+                  disabled={isExporting}
+                  hitSlop={{ top: 4, bottom: 4, left: 0, right: 0 }}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isSelected, disabled: isExporting }}
+                  accessibilityLabel={interpolate(t('sd_v2.a11y_format_toggle'), {
+                    format: option.label,
+                  })}
+                  style={({ pressed }) => [
+                    styles.segmentBtn,
                     {
-                      color: isSelected ? colors.brandText : colors.textSecondary,
-                      fontWeight: isSelected ? '600' : '500',
+                      backgroundColor: isSelected ? colors.brandSoft : 'transparent',
+                      opacity: isExporting ? 0.6 : pressed ? 0.75 : 1,
                     },
                   ]}
                 >
-                  {option.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-
-        <View style={[styles.kpiStrip, { backgroundColor: colors.surface }]}>
-          <View style={styles.kpiCell}>
-            <Text style={[styles.kpiLabel, { color: colors.textMuted }]} numberOfLines={1}>
-              {t('sd_v2.kpi_income')}
-            </Text>
-            <Text style={[styles.kpiValue, { color: colors.textPrimary }]} numberOfLines={1}>
-              {formatMoney(digest.income, language)}
-            </Text>
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      styles.segmentBtnText,
+                      {
+                        color: isSelected ? colors.brandText : colors.textSecondary,
+                        fontWeight: isSelected ? '600' : '500',
+                      },
+                    ]}
+                  >
+                    {option.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
           </View>
-          <View style={[styles.kpiDivider, { backgroundColor: colors.border }]} />
-          <View style={styles.kpiCell}>
-            <Text style={[styles.kpiLabel, { color: colors.textMuted }]} numberOfLines={1}>
-              {t('sd_v2.kpi_spending')}
-            </Text>
-            <Text style={[styles.kpiValue, { color: colors.textPrimary }]} numberOfLines={1}>
-              {formatMoney(digest.totalSpending, language)}
-            </Text>
-          </View>
-          <View style={[styles.kpiDivider, { backgroundColor: colors.border }]} />
-          <View style={styles.kpiCell}>
-            <Text style={[styles.kpiLabel, { color: colors.textMuted }]} numberOfLines={1}>
-              {t('sd_v2.kpi_saved')}
-            </Text>
-            <Text style={[styles.kpiValue, { color: colors.textPrimary }]} numberOfLines={1}>
-              {formatMoney(digest.saved, language)}
-            </Text>
-          </View>
-          <View style={[styles.kpiDivider, { backgroundColor: colors.border }]} />
-          <View style={styles.kpiCell}>
-            <Text style={[styles.kpiLabel, { color: colors.textMuted }]} numberOfLines={1}>
-              {t('sd_v2.kpi_net')}
-            </Text>
-            <Text
-              style={[styles.kpiValue, { color: hideBalances ? colors.textPrimary : netColor }]}
-              numberOfLines={1}
-            >
-              {formatMoney(digest.netResult, language)}
-            </Text>
-          </View>
-        </View>
 
-        <View style={[styles.hairline, { backgroundColor: colors.border }]} />
-
-        <View style={styles.previewSection}>
-          <Text style={[styles.previewHeading, { color: colors.textSecondary }]}>
-            {t('sd_v2.preview_label')}
-          </Text>
-
-          {hideBalances ? (
-            <View style={[styles.discreetBox, { backgroundColor: colors.surface }]}>
-              <View style={[styles.discreetIconBadge, { backgroundColor: colors.brandSoft }]}>
-                <EyeOff size={18} color={colors.brandText} />
+          {isCompactKpi ? (
+            <View style={[styles.kpiGrid, { backgroundColor: colors.surface }]}>
+              <View style={styles.kpiGridRow}>
+                <View style={styles.kpiCell}>
+                  <Text style={[styles.kpiLabel, { color: colors.textMuted }]} numberOfLines={1}>
+                    {kpiItems[0].label}
+                  </Text>
+                  <Text style={[styles.kpiValue, { color: kpiItems[0].color }]} numberOfLines={1}>
+                    {kpiItems[0].value}
+                  </Text>
+                </View>
+                <View style={[styles.kpiDivider, { backgroundColor: colors.border }]} />
+                <View style={styles.kpiCell}>
+                  <Text style={[styles.kpiLabel, { color: colors.textMuted }]} numberOfLines={1}>
+                    {kpiItems[1].label}
+                  </Text>
+                  <Text style={[styles.kpiValue, { color: kpiItems[1].color }]} numberOfLines={1}>
+                    {kpiItems[1].value}
+                  </Text>
+                </View>
               </View>
-              <Text style={[styles.discreetTitle, { color: colors.textPrimary }]}>
-                {t('sd_v2.privacy_preview_title')}
-              </Text>
-              <Text style={[styles.discreetBody, { color: colors.textSecondary }]}>
-                {t('sd_v2.privacy_preview_body')}
-              </Text>
+              <View style={[styles.kpiRowDivider, { backgroundColor: colors.border }]} />
+              <View style={styles.kpiGridRow}>
+                <View style={styles.kpiCell}>
+                  <Text style={[styles.kpiLabel, { color: colors.textMuted }]} numberOfLines={1}>
+                    {kpiItems[2].label}
+                  </Text>
+                  <Text style={[styles.kpiValue, { color: kpiItems[2].color }]} numberOfLines={1}>
+                    {kpiItems[2].value}
+                  </Text>
+                </View>
+                <View style={[styles.kpiDivider, { backgroundColor: colors.border }]} />
+                <View style={styles.kpiCell}>
+                  <Text style={[styles.kpiLabel, { color: colors.textMuted }]} numberOfLines={1}>
+                    {kpiItems[3].label}
+                  </Text>
+                  <Text style={[styles.kpiValue, { color: kpiItems[3].color }]} numberOfLines={1}>
+                    {kpiItems[3].value}
+                  </Text>
+                </View>
+              </View>
             </View>
           ) : (
-            <ScrollView
-              style={[styles.previewScroll, { backgroundColor: colors.surface }]}
-              contentContainerStyle={styles.previewScrollContent}
-              showsVerticalScrollIndicator
-            >
-              <Text selectable style={[styles.previewText, { color: colors.textPrimary }]}>
-                {previewContent}
-              </Text>
-            </ScrollView>
-          )}
-        </View>
-
-        {inlineFeedback && (
-          <View
-            accessible
-            accessibilityRole="alert"
-            accessibilityLiveRegion="polite"
-            style={[styles.feedbackBanner, { backgroundColor: colors.brandSoft }]}
-          >
-            <Check size={15} color={colors.brandText} strokeWidth={2.3} />
-            <Text style={[styles.feedbackText, { color: colors.brandText }]} numberOfLines={2}>
-              {inlineFeedback}
-            </Text>
-          </View>
-        )}
-
-        {pendingMode !== null && (
-          <View
-            accessible
-            accessibilityRole="alert"
-            style={[styles.confirmBox, { backgroundColor: colors.brandSoft }]}
-          >
-            <Text style={[styles.confirmTitle, { color: colors.brandText }]}>
-              {t('digest.privacy_confirm_title')}
-            </Text>
-            <Text style={[styles.confirmBody, { color: colors.textPrimary }]}>
-              {t('digest.privacy_confirm_body')}
-            </Text>
-            <View style={styles.confirmActions}>
-              <Pressable
-                onPress={() => setPendingMode(null)}
-                disabled={isExporting}
-                accessibilityRole="button"
-                style={({ pressed }) => [
-                  styles.confirmCancelBtn,
-                  { backgroundColor: colors.cardBg, opacity: pressed ? 0.75 : 1 },
-                ]}
-              >
-                <Text style={[styles.actionBtnText, { color: colors.textPrimary }]}>
-                  {t('common.cancel')}
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={() => {
-                  void runExport(pendingMode);
-                }}
-                disabled={isExporting}
-                accessibilityRole="button"
-                style={({ pressed }) => [
-                  styles.confirmContinueBtn,
-                  { backgroundColor: colors.brand, opacity: isExporting ? 0.55 : pressed ? 0.8 : 1 },
-                ]}
-              >
-                <Text style={[styles.actionBtnText, { color: colors.brandOn }]}>
-                  {t('digest.privacy_confirm_cta')}
-                </Text>
-              </Pressable>
+            <View style={[styles.kpiStrip, { backgroundColor: colors.surface }]}>
+              {kpiItems.map((item, idx) => (
+                <React.Fragment key={item.key}>
+                  {idx > 0 && (
+                    <View style={[styles.kpiDivider, { backgroundColor: colors.border }]} />
+                  )}
+                  <View style={styles.kpiCell}>
+                    <Text style={[styles.kpiLabel, { color: colors.textMuted }]} numberOfLines={1}>
+                      {item.label}
+                    </Text>
+                    <Text style={[styles.kpiValue, { color: item.color }]} numberOfLines={1}>
+                      {item.value}
+                    </Text>
+                  </View>
+                </React.Fragment>
+              ))}
             </View>
+          )}
+
+          <View style={[styles.hairline, { backgroundColor: colors.border }]} />
+
+          <View style={styles.previewSection}>
+            <Text style={[styles.previewHeading, { color: colors.textSecondary }]}>
+              {t('sd_v2.preview_label')}
+            </Text>
+
+            {hideBalances ? (
+              <View style={[styles.discreetBox, { backgroundColor: colors.surface }]}>
+                <View style={[styles.discreetIconBadge, { backgroundColor: colors.brandSoft }]}>
+                  <EyeOff size={18} color={colors.brandText} />
+                </View>
+                <Text style={[styles.discreetTitle, { color: colors.textPrimary }]}>
+                  {t('sd_v2.privacy_preview_title')}
+                </Text>
+                <Text style={[styles.discreetBody, { color: colors.textSecondary }]}>
+                  {t('sd_v2.privacy_preview_body')}
+                </Text>
+              </View>
+            ) : (
+              <ScrollView
+                nestedScrollEnabled
+                style={[styles.previewScroll, { backgroundColor: colors.surface }]}
+                contentContainerStyle={styles.previewScrollContent}
+                showsVerticalScrollIndicator
+              >
+                <Text selectable style={[styles.previewText, { color: colors.textPrimary }]}>
+                  {previewContent}
+                </Text>
+              </ScrollView>
+            )}
           </View>
-        )}
+
+          {inlineFeedback && (
+            <View
+              accessible
+              accessibilityRole="alert"
+              accessibilityLiveRegion="polite"
+              style={[styles.feedbackBanner, { backgroundColor: colors.brandSoft }]}
+            >
+              <Check size={15} color={colors.brandText} strokeWidth={2.3} />
+              <Text style={[styles.feedbackText, { color: colors.brandText }]} numberOfLines={2}>
+                {inlineFeedback}
+              </Text>
+            </View>
+          )}
+
+          {effectivePendingMode !== null && (
+            <View
+              accessible
+              accessibilityRole="alert"
+              style={[styles.confirmBox, { backgroundColor: colors.brandSoft }]}
+            >
+              <Text style={[styles.confirmTitle, { color: colors.brandText }]}>
+                {t('digest.privacy_confirm_title')}
+              </Text>
+              <Text style={[styles.confirmBody, { color: colors.textPrimary }]}>
+                {t('digest.privacy_confirm_body')}
+              </Text>
+              <View style={styles.confirmActions}>
+                <Pressable
+                  onPress={() => setPendingMode(null)}
+                  disabled={isExporting}
+                  hitSlop={{ top: 2, bottom: 2 }}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [
+                    styles.confirmCancelBtn,
+                    { backgroundColor: colors.cardBg, opacity: pressed ? 0.75 : 1 },
+                  ]}
+                >
+                  <Text style={[styles.actionBtnText, { color: colors.textPrimary }]} numberOfLines={1}>
+                    {t('common.cancel')}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    void runExport(effectivePendingMode);
+                  }}
+                  disabled={isExporting}
+                  hitSlop={{ top: 2, bottom: 2 }}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [
+                    styles.confirmContinueBtn,
+                    {
+                      backgroundColor: colors.brand,
+                      opacity: isExporting ? 0.55 : pressed ? 0.8 : 1,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.actionBtnText, { color: colors.brandOn }]} numberOfLines={1}>
+                    {t('digest.privacy_confirm_cta')}
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          )}
+        </ScrollView>
 
         <View style={styles.footerActions}>
           {Platform.OS === 'web' ? (
@@ -467,7 +543,10 @@ export const MonthlyDigestModal: React.FC<MonthlyDigestModalProps> = ({
                 ]}
               >
                 <Download size={16} color={colors.textPrimary} />
-                <Text style={[styles.actionBtnText, { color: colors.textPrimary }]}>
+                <Text
+                  style={[styles.actionBtnText, { color: colors.textPrimary }]}
+                  numberOfLines={1}
+                >
                   {interpolate(t('sd_v2.download_btn'), { ext: extLabel })}
                 </Text>
               </Pressable>
@@ -485,7 +564,10 @@ export const MonthlyDigestModal: React.FC<MonthlyDigestModalProps> = ({
                 ]}
               >
                 <Copy size={16} color={colors.brandOn} />
-                <Text style={[styles.actionBtnText, { color: colors.brandOn }]}>
+                <Text
+                  style={[styles.actionBtnText, { color: colors.brandOn }]}
+                  numberOfLines={1}
+                >
                   {t('sd_v2.copy_btn')}
                 </Text>
               </Pressable>
@@ -505,7 +587,7 @@ export const MonthlyDigestModal: React.FC<MonthlyDigestModalProps> = ({
               ]}
             >
               <Share2 size={16} color={colors.brandOn} />
-              <Text style={[styles.actionBtnText, { color: colors.brandOn }]}>
+              <Text style={[styles.actionBtnText, { color: colors.brandOn }]} numberOfLines={1}>
                 {t('sd_v2.share_btn')}
               </Text>
             </Pressable>
@@ -548,6 +630,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  bodyScroll: {
+    flexShrink: 1,
+  },
+  bodyScrollContent: {
+    gap: 12,
+  },
   monthStripContent: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -555,9 +643,11 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   monthChip: {
+    minHeight: 34,
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: 8,
+    justifyContent: 'center',
   },
   monthChipText: {
     fontSize: 13,
@@ -571,6 +661,7 @@ const styles = StyleSheet.create({
   },
   segmentBtn: {
     flex: 1,
+    minHeight: 36,
     paddingVertical: 8,
     paddingHorizontal: 10,
     borderRadius: 8,
@@ -587,23 +678,37 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     paddingHorizontal: 8,
   },
+  kpiGrid: {
+    borderRadius: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  kpiGridRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 8,
+  },
+  kpiRowDivider: {
+    height: StyleSheet.hairlineWidth,
+    marginHorizontal: 6,
+  },
   kpiCell: {
     flex: 1,
     minWidth: 0,
     alignItems: 'center',
     gap: 2,
-    paddingHorizontal: 4,
+    paddingHorizontal: 6,
   },
   kpiDivider: {
     width: StyleSheet.hairlineWidth,
-    height: 26,
+    height: 28,
   },
   kpiLabel: {
     fontSize: 11,
     fontWeight: '500',
   },
   kpiValue: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
   },
@@ -612,7 +717,6 @@ const styles = StyleSheet.create({
   },
   previewSection: {
     gap: 6,
-    flexShrink: 1,
   },
   previewHeading: {
     fontSize: 12.5,
@@ -632,7 +736,7 @@ const styles = StyleSheet.create({
   },
   discreetBox: {
     borderRadius: 10,
-    paddingVertical: 22,
+    paddingVertical: 20,
     paddingHorizontal: 16,
     alignItems: 'center',
     gap: 8,
@@ -687,14 +791,18 @@ const styles = StyleSheet.create({
   },
   confirmCancelBtn: {
     flex: 1,
+    minHeight: 42,
     paddingVertical: 9,
+    paddingHorizontal: 10,
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
   confirmContinueBtn: {
     flex: 1,
+    minHeight: 42,
     paddingVertical: 9,
+    paddingHorizontal: 10,
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
@@ -706,6 +814,7 @@ const styles = StyleSheet.create({
   },
   secondaryBtn: {
     flex: 1,
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -715,13 +824,14 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   primaryBtn: {
-    flex: 1.3,
+    flex: 1,
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 7,
     paddingVertical: 11,
-    paddingHorizontal: 14,
+    paddingHorizontal: 12,
     borderRadius: 10,
   },
   actionBtnText: {

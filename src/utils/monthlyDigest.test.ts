@@ -1051,6 +1051,12 @@ describe('buildDigestMonthOptions', () => {
       '2025-10',
     ]);
 
+    expect(buildDigestMonthOptions('2026-01-15', 3)).toEqual([
+      '2026-01',
+      '2025-12',
+      '2025-11',
+    ]);
+
     expect(buildDigestMonthOptions(new Date(2026, 11, 31, 12, 0, 0), 3)).toEqual([
       '2026-12',
       '2026-11',
@@ -1058,12 +1064,26 @@ describe('buildDigestMonthOptions', () => {
     ]);
   });
 
-  it('handles UTC boundary timestamps, count=0, and invalid today fallbacks cleanly', () => {
+  it('handles UTC boundary timestamps, count<=0/non-finite/fractional, 0100->0099 padding, and invalid today fallbacks cleanly', () => {
     expect(buildDigestMonthOptions('2026-05-01T00:00:00.000Z', 2)).toEqual([
       '2026-05',
       '2026-04',
     ]);
+    expect(buildDigestMonthOptions('2026-04-30T23:59:59-03:00', 2)).toEqual([
+      '2026-04',
+      '2026-03',
+    ]);
     expect(buildDigestMonthOptions('2026-05-15', 0)).toEqual([]);
+    expect(buildDigestMonthOptions('2026-05-15', -4)).toEqual([]);
+    expect(buildDigestMonthOptions('2026-05-15', 0.9)).toEqual([]);
+    expect(buildDigestMonthOptions('2026-05-15', 2.8)).toEqual(['2026-05', '2026-04']);
+    expect(buildDigestMonthOptions('2026-05-15', Number.NaN)).toHaveLength(12);
+    expect(buildDigestMonthOptions('0100-02-15', 4)).toEqual([
+      '0100-02',
+      '0100-01',
+      '0099-12',
+      '0099-11',
+    ]);
 
     const fallback = buildDigestMonthOptions('not-a-date', 3);
     expect(fallback).toHaveLength(3);

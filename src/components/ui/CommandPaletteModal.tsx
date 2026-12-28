@@ -318,7 +318,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const tagSuggestions = useMemo(() => {
     if (!visible || !trailingTag) return [];
     const partial = trailingTag.partial;
-    const activeTags = tags.filter((tag) => tag.deletedAt == null && tag.name.trim().length > 0);
+    const activeTags = tags.filter((tag) => !tag.deletedAt && tag.name.trim().length > 0);
     const filtered = partial
       ? activeTags
           .filter((tag) => normalizeSearchText(tag.name).includes(partial))
@@ -646,9 +646,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                     })}
                     style={({ pressed }) => [
                       styles.filterChip,
+                      styles.tagSuggestionChip,
                       {
-                        backgroundColor: colors.cardBg,
-                        borderColor: colors.border,
+                        backgroundColor: colors.surface,
                         opacity: pressed ? 0.72 : 1,
                       },
                     ]}
@@ -1155,6 +1155,9 @@ const styles = StyleSheet.create({
   },
   tagSuggestionsRow: {
     paddingBottom: 2,
+  },
+  tagSuggestionChip: {
+    borderWidth: 0,
   },
   filterChip: {
     flexDirection: 'row',
