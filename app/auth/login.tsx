@@ -17,6 +17,7 @@ import { ArrowLeft, Eye, EyeOff, Lock, Mail, ShieldCheck } from 'lucide-react-na
 import { useAppTheme } from '../../src/styles/theme';
 import { useLanguage } from '../../src/context/LanguageContext';
 import { useAuth } from '../../src/context/AuthContext';
+import { getBalanceSemaphore } from '../../src/utils/balanceStatus';
 import {
   AUTH_RATE_LIMIT_STORAGE_KEY,
   getSharedAuthRateLimiter,
@@ -27,7 +28,7 @@ const SHOW_OAUTH = process.env.EXPO_PUBLIC_ENABLE_OAUTH === 'true';
 export default function LoginScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { colors, isDark } = useAppTheme();
+  const { colors, isDark, colorScheme } = useAppTheme();
   const { t } = useLanguage();
   const { signInWithEmail, signInWithOAuth, sendPasswordReset, isConfigured } = useAuth();
 
@@ -116,7 +117,7 @@ export default function LoginScreen() {
     appAlert(t('common.success'), t('auth.reset_sent'));
   };
 
-  const errorColor = isDark ? colors.redDark : colors.red;
+  const errorSem = getBalanceSemaphore(-1000, isDark, colorScheme);
   const greenColor = isDark ? colors.greenDark : colors.green;
 
   return (
@@ -128,6 +129,8 @@ export default function LoginScreen() {
         <Pressable
           onPress={() => (router.canGoBack() ? router.back() : router.replace('/menu'))}
           hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel={t('onboarding.back')}
           style={styles.backBtn}
         >
           <ArrowLeft size={24} color={colors.textPrimary} />
@@ -144,7 +147,7 @@ export default function LoginScreen() {
         </Text>
 
         {!isConfigured && (
-          <View style={[styles.banner, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <View style={[styles.banner, { backgroundColor: colors.surface }]}>
             <Text style={[styles.bannerText, { color: colors.textSecondary }]}>
               {t('auth.not_configured')}
             </Text>
@@ -152,8 +155,13 @@ export default function LoginScreen() {
         )}
 
         {(lockoutSecs > 0 || errorMsg) && (
-          <View style={[styles.errorBox, { borderColor: errorColor }]}>
-            <Text style={[styles.errorText, { color: errorColor }]}>
+          <View
+            style={[
+              styles.errorBox,
+              { backgroundColor: errorSem.bg, borderLeftColor: errorSem.accent },
+            ]}
+          >
+            <Text style={[styles.errorText, { color: errorSem.text }]}>
               {lockoutSecs > 0 ? resolveError(`rate_limit:${lockoutSecs}`) : errorMsg}
             </Text>
           </View>
@@ -188,7 +196,12 @@ export default function LoginScreen() {
               textContentType="password"
               style={[styles.input, { color: colors.textPrimary }]}
             />
-            <Pressable onPress={() => setShowPassword((prev) => !prev)} hitSlop={8}>
+            <Pressable
+              onPress={() => setShowPassword((prev) => !prev)}
+              hitSlop={13}
+              accessibilityRole="button"
+              accessibilityLabel={t('auth.a11y_toggle_password')}
+            >
               {showPassword ? (
                 <EyeOff size={18} color={colors.textSecondary} />
               ) : (
@@ -197,7 +210,12 @@ export default function LoginScreen() {
             </Pressable>
           </View>
 
-          <Pressable onPress={handleForgotPassword} style={styles.forgotBtn}>
+          <Pressable
+            onPress={handleForgotPassword}
+            hitSlop={10}
+            accessibilityRole="button"
+            style={styles.forgotBtn}
+          >
             <Text style={[styles.forgotText, { color: colors.textSecondary }]}>
               {t('auth.forgot_password')}
             </Text>
@@ -206,6 +224,7 @@ export default function LoginScreen() {
           <Pressable
             onPress={handleLogin}
             disabled={submitting || lockoutSecs > 0}
+            accessibilityRole="button"
             style={({ pressed }) => [
               styles.primaryBtn,
               {
@@ -215,9 +234,9 @@ export default function LoginScreen() {
             ]}
           >
             {submitting ? (
-              <ActivityIndicator color={isDark ? colors.bg : '#FFFFFF'} />
+              <ActivityIndicator color={colors.bg} />
             ) : (
-              <Text style={[styles.primaryBtnText, { color: isDark ? colors.bg : '#FFFFFF' }]}>
+              <Text style={[styles.primaryBtnText, { color: colors.bg }]}>
                 {t('auth.login_cta')}
               </Text>
             )}
@@ -259,14 +278,23 @@ export default function LoginScreen() {
 
         <View style={styles.footerLink}>
           <Text style={{ color: colors.textSecondary }}>{t('auth.no_account')} </Text>
-          <Pressable onPress={() => router.replace('/auth/signup')} hitSlop={8}>
+          <Pressable
+            onPress={() => router.replace('/auth/signup')}
+            hitSlop={{ top: 12, bottom: 12, left: 8, right: 8 }}
+            accessibilityRole="button"
+          >
             <Text style={{ color: colors.textPrimary, fontWeight: '700' }}>
               {t('auth.signup_cta')}
             </Text>
           </Pressable>
         </View>
 
-        <Pressable onPress={() => router.replace('/')} style={styles.offlineBtn}>
+        <Pressable
+          onPress={() => router.replace('/')}
+          hitSlop={4}
+          accessibilityRole="button"
+          style={styles.offlineBtn}
+        >
           <ShieldCheck size={16} color={greenColor} />
           <Text style={[styles.offlineText, { color: colors.textSecondary }]}>
             {t('auth.continue_local')}
@@ -284,10 +312,10 @@ const styles = StyleSheet.create({
   scrollContent: { paddingHorizontal: 24, paddingBottom: 48, maxWidth: 460, width: '100%', alignSelf: 'center' },
   title: { fontSize: 30, fontWeight: '700', marginTop: 8 },
   subtitle: { fontSize: 15, marginTop: 8, marginBottom: 24, lineHeight: 22 },
-  banner: { padding: 12, borderRadius: 12, borderWidth: 1, marginBottom: 16 },
+  banner: { padding: 12, borderRadius: 12, marginBottom: 16 },
   bannerText: { fontSize: 13, lineHeight: 18 },
-  errorBox: { padding: 12, borderRadius: 12, borderWidth: 1, marginBottom: 16 },
-  errorText: { fontSize: 14, fontWeight: '500' },
+  errorBox: { padding: 12, borderRadius: 10, borderLeftWidth: 3, marginBottom: 16 },
+  errorText: { fontSize: 14, fontWeight: '500', fontVariant: ['tabular-nums'] },
   form: { gap: 14 },
   inputGroup: {
     flexDirection: 'row',
@@ -321,7 +349,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   oauthText: { fontSize: 15, fontWeight: '600' },
-  footerLink: { flexDirection: 'row', justifyContent: 'center', marginTop: 28 },
+  footerLink: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 28,
+  },
   offlineBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -330,5 +364,5 @@ const styles = StyleSheet.create({
     marginTop: 20,
     paddingVertical: 10,
   },
-  offlineText: { fontSize: 13, fontWeight: '500' },
+  offlineText: { fontSize: 13, fontWeight: '500', flexShrink: 1, textAlign: 'center' },
 });

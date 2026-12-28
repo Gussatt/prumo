@@ -14,6 +14,7 @@ import { appAlert } from '../ui/AppAlertHost';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useAppTheme, type AppColors } from '../../styles/theme';
+import { getBalanceSemaphore } from '../../utils/balanceStatus';
 import { validatePassword } from '../../utils/authValidation';
 import { MOTION } from '../../utils/motionConfig';
 
@@ -47,7 +48,7 @@ const RulePill = ({
 export const ResetPasswordModal: React.FC = () => {
   const { isPasswordRecovery, updatePassword, dismissPasswordRecovery } = useAuth();
   const { t } = useLanguage();
-  const { colors, isDark } = useAppTheme();
+  const { colors, isDark, colorScheme } = useAppTheme();
 
   const [prevVisible, setPrevVisible] = useState(isPasswordRecovery);
   const [newPassword, setNewPassword] = useState('');
@@ -69,6 +70,13 @@ export const ResetPasswordModal: React.FC = () => {
   }
 
   useEffect(() => {
+    if (isPasswordRecovery && alertHandoffTimerRef.current) {
+      clearTimeout(alertHandoffTimerRef.current);
+      alertHandoffTimerRef.current = null;
+    }
+  }, [isPasswordRecovery]);
+
+  useEffect(() => {
     return () => {
       if (alertHandoffTimerRef.current) {
         clearTimeout(alertHandoffTimerRef.current);
@@ -78,7 +86,9 @@ export const ResetPasswordModal: React.FC = () => {
 
   const errorColor = isDark ? colors.redDark : colors.red;
   const greenColor = isDark ? colors.greenDark : colors.green;
-  const warningColor = isDark ? colors.amber : colors.brandText;
+  const errorSem = getBalanceSemaphore(-1000, isDark, colorScheme);
+  const warningSem = getBalanceSemaphore(500, isDark, colorScheme);
+  const warningColor = isDark ? warningSem.accent : warningSem.text;
 
   const pwCheck = useMemo(() => validatePassword(newPassword), [newPassword]);
   const strengthColor =
@@ -162,8 +172,13 @@ export const ResetPasswordModal: React.FC = () => {
         </Text>
 
         {Boolean(errorMsg) && (
-          <View style={[styles.errorBox, { borderColor: errorColor }]}>
-            <Text style={[styles.errorText, { color: errorColor }]}>{errorMsg}</Text>
+          <View
+            style={[
+              styles.errorBox,
+              { backgroundColor: errorSem.bg, borderLeftColor: errorSem.accent },
+            ]}
+          >
+            <Text style={[styles.errorText, { color: errorSem.text }]}>{errorMsg}</Text>
           </View>
         )}
 
@@ -188,7 +203,7 @@ export const ResetPasswordModal: React.FC = () => {
             />
             <Pressable
               onPress={() => setShowPassword((prev) => !prev)}
-              hitSlop={8}
+              hitSlop={13}
               accessibilityRole="button"
               accessibilityLabel={t('auth.a11y_toggle_password')}
             >
@@ -259,9 +274,9 @@ export const ResetPasswordModal: React.FC = () => {
             ]}
           >
             {submitting ? (
-              <ActivityIndicator color={isDark ? colors.bg : '#FFFFFF'} />
+              <ActivityIndicator color={colors.bg} />
             ) : (
-              <Text style={[styles.primaryBtnText, { color: isDark ? colors.bg : '#FFFFFF' }]}>
+              <Text style={[styles.primaryBtnText, { color: colors.bg }]}>
                 {t('auth.update_password_cta')}
               </Text>
             )}
@@ -300,13 +315,14 @@ const styles = StyleSheet.create({
   },
   errorBox: {
     padding: 12,
-    borderRadius: 12,
-    borderWidth: 1,
+    borderRadius: 10,
+    borderLeftWidth: 3,
     marginBottom: 14,
   },
   errorText: {
     fontSize: 14,
     fontWeight: '500',
+    fontVariant: ['tabular-nums'],
   },
   form: {
     gap: 14,
@@ -347,7 +363,7 @@ const styles = StyleSheet.create({
     gap: 3,
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: 10,
+    borderRadius: 6,
     borderWidth: 1,
   },
   primaryBtn: {

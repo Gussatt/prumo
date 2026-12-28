@@ -285,7 +285,7 @@ export function OnboardingModal({
                 <Pressable
                   key={idx}
                   onPress={() => setStep(idx)}
-                  hitSlop={12}
+                  hitSlop={{ top: 19, bottom: 19, left: 5, right: 5 }}
                   accessibilityRole="button"
                   accessibilityState={{ selected: idx === step }}
                   accessibilityLabel={interpolate(t('onboarding.a11y_step_dot'), {
@@ -295,7 +295,7 @@ export function OnboardingModal({
                   style={[
                     styles.dot,
                     {
-                      backgroundColor: idx <= step ? colors.brand : colors.border,
+                      backgroundColor: idx <= step ? colors.brandText : colors.border,
                       width: idx === step ? 24 : 10,
                     },
                   ]}
@@ -305,7 +305,12 @@ export function OnboardingModal({
           </View>
 
           <View style={styles.headerRight}>
-            <Pressable onPress={onClose} style={styles.skipBtn} hitSlop={8}>
+            <Pressable
+              onPress={onClose}
+              style={styles.skipBtn}
+              hitSlop={10}
+              accessibilityRole="button"
+            >
               <Text style={[styles.skipText, { color: colors.textSecondary }]}>
                 {t('onboarding.skip')}
               </Text>
@@ -313,6 +318,7 @@ export function OnboardingModal({
             <Pressable
               onPress={onClose}
               hitSlop={8}
+              accessibilityRole="button"
               accessibilityLabel={t('common.close')}
               style={styles.closeIconBtn}
             >
@@ -344,8 +350,8 @@ export function OnboardingModal({
                   style={[
                     styles.keepExistingRow,
                     {
-                      backgroundColor: keepCurrentBalance ? `${colors.brand}18` : colors.bg,
-                      borderColor: keepCurrentBalance ? colors.brand : colors.border,
+                      backgroundColor: keepCurrentBalance ? colors.brandSoft : colors.bg,
+                      borderColor: keepCurrentBalance ? colors.brandText : colors.border,
                     },
                   ]}
                 >
@@ -381,6 +387,9 @@ export function OnboardingModal({
                       setIsNegativeBalance(false);
                       setKeepCurrentBalance(false);
                     }}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: !isNegativeBalance }}
                     style={[
                       styles.signPill,
                       {
@@ -404,6 +413,9 @@ export function OnboardingModal({
                       setIsNegativeBalance(true);
                       setKeepCurrentBalance(false);
                     }}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: isNegativeBalance }}
                     style={[
                       styles.signPill,
                       {
@@ -430,7 +442,7 @@ export function OnboardingModal({
                       { color: isNegativeBalance ? negativeChip.text : colors.textSecondary },
                     ]}
                   >
-                    {isNegativeBalance ? '-R$' : 'R$'}
+                    {isNegativeBalance ? '−R$' : 'R$'}
                   </Text>
                   <TextInput
                     keyboardType="numeric"
@@ -453,7 +465,12 @@ export function OnboardingModal({
               </View>
 
               {!user && (
-                <Pressable onPress={handleSignInPress} style={styles.signInBtn}>
+                <Pressable
+                  onPress={handleSignInPress}
+                  hitSlop={4}
+                  accessibilityRole="button"
+                  style={styles.signInBtn}
+                >
                   <LogIn size={16} color={colors.brandText} />
                   <Text style={[styles.signInText, { color: colors.brandText }]}>
                     {t('onboarding.sign_in_prompt')}
@@ -580,7 +597,7 @@ export function OnboardingModal({
 
                         <Pressable
                           onPress={() => removeFixedRow(row.id)}
-                          hitSlop={8}
+                          hitSlop={10}
                           accessibilityRole="button"
                           accessibilityLabel={
                             row.description.trim()
@@ -660,11 +677,14 @@ export function OnboardingModal({
                           onPress={() =>
                             updateFixedRow(row.id, { forceToday: !row.forceToday })
                           }
+                          hitSlop={6}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: Boolean(row.forceToday) }}
                           style={[
                             styles.sameDayChip,
                             {
-                              backgroundColor: row.forceToday ? `${colors.brand}22` : colors.bg,
-                              borderColor: row.forceToday ? colors.brand : colors.border,
+                              backgroundColor: row.forceToday ? colors.brandSoft : colors.bg,
+                              borderColor: row.forceToday ? colors.brandText : colors.border,
                             },
                           ]}
                         >
@@ -721,7 +741,7 @@ export function OnboardingModal({
                   onPress={() => addBudgetRow('')}
                   style={[
                     styles.presetChip,
-                    { backgroundColor: `${colors.brand}18`, borderColor: colors.brand },
+                    { backgroundColor: colors.brandSoft, borderColor: colors.brandText },
                   ]}
                 >
                   <Plus size={13} color={colors.brandText} />
@@ -776,7 +796,7 @@ export function OnboardingModal({
                       </View>
                       <Pressable
                         onPress={() => removeBudgetRow(cat.id)}
-                        hitSlop={8}
+                        hitSlop={10}
                         accessibilityRole="button"
                         accessibilityLabel={
                           cat.name.trim()
@@ -840,10 +860,7 @@ export function OnboardingModal({
                   <View
                     style={[
                       styles.statusBadge,
-                      {
-                        backgroundColor: eomSemaphore.bg,
-                        borderColor: eomSemaphore.accent,
-                      },
+                      { backgroundColor: eomSemaphore.bg },
                     ]}
                   >
                     <Text style={[styles.statusBadgeText, { color: eomSemaphore.text }]}>
@@ -977,7 +994,7 @@ const styles = StyleSheet.create({
   dotsRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 10,
   },
   dot: {
     height: 6,
@@ -1050,7 +1067,7 @@ const styles = StyleSheet.create({
   },
   signPill: {
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 7,
     borderRadius: 10,
     borderWidth: 1,
   },
@@ -1183,6 +1200,7 @@ const styles = StyleSheet.create({
   nextDateBadge: {
     fontSize: 12,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
     marginLeft: 'auto',
   },
   sameDayChip: {
@@ -1220,6 +1238,7 @@ const styles = StyleSheet.create({
   divisorPillText: {
     fontSize: 12,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   previewCard: {
     borderRadius: 12,
@@ -1228,12 +1247,15 @@ const styles = StyleSheet.create({
   },
   previewHeaderRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
     paddingBottom: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   previewTitle: {
+    flexShrink: 1,
     fontSize: 15,
     fontWeight: '700',
   },
@@ -1241,7 +1263,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 8,
-    borderWidth: 1,
   },
   statusBadgeText: {
     fontSize: 12,
@@ -1252,11 +1273,14 @@ const styles = StyleSheet.create({
   },
   previewMetric: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
     paddingVertical: 2,
   },
   previewMetricLabel: {
+    flexShrink: 1,
     fontSize: 13,
     fontWeight: '600',
   },
@@ -1267,14 +1291,17 @@ const styles = StyleSheet.create({
   },
   previewBalanceBox: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
     paddingHorizontal: 12,
     paddingVertical: 10,
     borderRadius: 10,
     borderLeftWidth: 3,
   },
   previewBalanceLabel: {
+    flexShrink: 1,
     fontSize: 13,
     fontWeight: '700',
   },

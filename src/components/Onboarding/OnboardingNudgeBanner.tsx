@@ -46,6 +46,8 @@ export function OnboardingNudgeBanner({
       <View style={styles.actionsRow}>
         <Pressable
           onPress={() => onAction(targetStep)}
+          hitSlop={6}
+          accessibilityRole="button"
           style={({ pressed }) => [
             styles.ctaBtn,
             { backgroundColor: colors.brand, opacity: pressed ? 0.85 : 1 },
@@ -60,6 +62,7 @@ export function OnboardingNudgeBanner({
         <Pressable
           onPress={onDismiss}
           hitSlop={10}
+          accessibilityRole="button"
           accessibilityLabel={t('common.close')}
           style={styles.dismissBtn}
         >
