@@ -38,7 +38,12 @@ export const FilterSheet: React.FC<FilterSheetProps> = ({ isOpen, selected, onSe
     <ResponsiveModal visible={isOpen} onClose={onClose} maxWidth={420}>
       <View style={[styles.header, { borderBottomColor: colors.border }]}>
         <Text style={[styles.title, { color: colors.textPrimary }]}>{t('filter.title')}</Text>
-        <Pressable onPress={onClose} hitSlop={8}>
+        <Pressable
+          onPress={onClose}
+          hitSlop={12}
+          accessibilityRole="button"
+          accessibilityLabel={t('common.close')}
+        >
           <X size={20} color={colors.textPrimary} />
         </Pressable>
       </View>
@@ -49,6 +54,8 @@ export const FilterSheet: React.FC<FilterSheetProps> = ({ isOpen, selected, onSe
             <Pressable
               key={opt.id}
               onPress={() => onSelect(opt.id)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: isSelected }}
               style={({
                 pressed,
                 hovered,

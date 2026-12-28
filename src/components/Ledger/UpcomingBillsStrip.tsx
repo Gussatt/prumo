@@ -21,8 +21,10 @@ import {
 } from 'lucide-react-native';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
+import { usePrivacy } from '../../context/PrivacyContext';
 import type { Language } from '../../context/translations';
-import { formatCurrency, getDateLocale } from '../../utils/format';
+import { getDateLocale } from '../../utils/format';
+import { BALANCE_THRESHOLDS, getBalanceSemaphore } from '../../utils/balanceStatus';
 import { parseDateKey } from '../../utils/dateKey';
 import { interpolate } from '../../utils/interpolate';
 import type {
@@ -93,8 +95,9 @@ export function UpcomingBillsStrip({
   onPressCard,
   isDesktop = false,
 }: UpcomingBillsStripProps) {
-  const { colors, isDark } = useAppTheme();
+  const { colors, isDark, colorScheme } = useAppTheme();
   const { language, t } = useLanguage();
+  const { formatMoney } = usePrivacy();
 
   const [expanded, setExpanded] = useState<boolean>(() => {
     if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
@@ -164,6 +167,11 @@ export function UpcomingBillsStrip({
   }
 
   const dangerColor = isDark ? colors.redDark : colors.red;
+  const criticalSem = getBalanceSemaphore(
+    BALANCE_THRESHOLDS.criticalBelow - 1,
+    isDark,
+    colorScheme,
+  );
   const cautionColor = colors.amber;
   const cardFallbackColor = isDark ? colors.purpleDark : colors.purple;
   const pillAlpha = isDark ? 0.18 : 0.13;
@@ -184,21 +192,10 @@ export function UpcomingBillsStrip({
               : interpolate(t('upcoming.today_badge_many'), {
                   count: String(summary.dueTodayCount),
                 }),
-          bg: hexToRgba(dangerColor, pillAlpha),
-          text: dangerColor,
+          bg: criticalSem.bg,
+          text: criticalSem.text,
         }
-      : summary.dueSoonCount > 0
-        ? {
-            label:
-              summary.dueSoonCount === 1
-                ? t('upcoming.soon_badge_one')
-                : interpolate(t('upcoming.soon_badge_many'), {
-                    count: String(summary.dueSoonCount),
-                  }),
-            bg: hexToRgba(cautionColor, pillAlpha),
-            text: colors.brandText,
-          }
-        : null;
+      : null;
 
   const toggleA11yLabel = expanded
     ? t('upcoming.a11y_toggle_collapse')
@@ -236,7 +233,7 @@ export function UpcomingBillsStrip({
           <Text style={[styles.countPillText, { color: colors.textMuted }]} numberOfLines={1}>
             · {summary.itemCount}
           </Text>
-          {urgencyBadge && summary.dueTodayCount > 0 && (
+          {urgencyBadge && (
             <View
               style={[
                 styles.urgencyPill,
@@ -260,7 +257,7 @@ export function UpcomingBillsStrip({
                 style={[styles.totalText, { color: colors.brandText }]}
                 numberOfLines={1}
               >
-                {formatCurrency(summary.totalAmount, language)}
+                {formatMoney(summary.totalAmount, language)}
               </Text>
             </View>
           )}
@@ -293,18 +290,18 @@ export function UpcomingBillsStrip({
               const isZeroChargeCard = item.kind === 'card_due' && item.amount === 0;
               const formattedAmount = isZeroChargeCard
                 ? t('upcoming.statement_no_charges')
-                : formatCurrency(item.amount, language);
+                : formatMoney(item.amount, language);
               const metaLabel = getItemMetaLabel(item, t);
 
               const dueBg =
                 item.urgency === 'today'
-                  ? hexToRgba(dangerColor, pillAlpha)
+                  ? criticalSem.bg
                   : item.urgency === 'soon'
                     ? hexToRgba(cautionColor, pillAlpha)
                     : colors.surface;
               const dueTextColor =
                 item.urgency === 'today'
-                  ? dangerColor
+                  ? criticalSem.text
                   : item.urgency === 'soon'
                     ? colors.brandText
                     : colors.textSecondary;
@@ -425,6 +422,7 @@ const styles = StyleSheet.create({
   countPillText: {
     fontSize: 11,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   urgencyPill: {
     paddingHorizontal: 7,

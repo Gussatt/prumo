@@ -31,28 +31,38 @@ const LedgerCell = React.memo<CellProps>(({ type, total, isVirtual, date, onClic
     <Pressable
       onPress={() => onClick(type, date, total, isVirtual)}
       onLongPress={() => onLongPress(type, date)}
+      accessibilityRole="button"
       style={({ pressed }) => [
         styles.cellContainer,
-        { opacity: pressed ? 0.55 : total === 0 ? 0.42 : isVirtual ? 0.78 : 1 },
+        { opacity: pressed ? 0.55 : 1 },
       ]}
     >
-      <View style={styles.cellLeft}>
+      <View
+        style={[
+          styles.cellLeft,
+          { opacity: total === 0 ? 0.45 : isVirtual ? 0.78 : 1 },
+        ]}
+      >
         <TypeIcon type={type} size={23} />
       </View>
       <Text
+        numberOfLines={1}
+        adjustsFontSizeToFit
         style={[
           styles.amountText,
           {
             color:
-              type === 'income' && total > 0
-                ? isDark
-                  ? colors.greenDark
-                  : colors.green
-                : isVirtual
+              total === 0
+                ? colors.textMuted
+                : type === 'income' && total > 0
                   ? isDark
-                    ? colors.pinkDark
-                    : colors.pink
-                  : colors.textPrimary,
+                    ? colors.greenDark
+                    : colors.green
+                  : isVirtual
+                    ? isDark
+                      ? colors.pinkDark
+                      : colors.pink
+                    : colors.textPrimary,
             fontStyle: isVirtual ? 'italic' : 'normal',
           },
         ]}
@@ -260,6 +270,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 6,
     paddingVertical: 11,
     paddingHorizontal: 14,
     flex: 1,
@@ -270,8 +281,10 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   amountText: {
+    flexShrink: 1,
     fontSize: 15.5,
     fontWeight: '600',
+    textAlign: 'right',
     fontVariant: ['tabular-nums'],
   },
   rowContainer: {
