@@ -52,7 +52,7 @@ import { usePrivacy } from '../../src/context/PrivacyContext';
 import { TypeIcon } from '../../src/components/Ledger/TypeIcon';
 import { useAppTheme } from '../../src/styles/theme';
 import { toDateKey } from '../../src/utils/dateKey';
-import { formatCurrency, formatMonthShort } from '../../src/utils/format';
+import { formatMonthShort } from '../../src/utils/format';
 import { computeDailyLedger } from '../../src/utils/ledgerEngine';
 import { aggregateUpcomingBills } from '../../src/utils/upcomingBills';
 
@@ -68,9 +68,9 @@ interface DailyEntry {
 }
 
 export default function LedgerScreen() {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
-  const { hideBalances, togglePrivacy } = usePrivacy();
+  const { hideBalances, togglePrivacy, formatMoney } = usePrivacy();
   const router = useRouter();
   const { jumpToday } = useLocalSearchParams<{ jumpToday?: string }>();
   const insets = useSafeAreaInsets();
@@ -488,6 +488,7 @@ export default function LedgerScreen() {
       >
         <Pressable
           onPress={jumpToToday}
+          hitSlop={6}
           style={styles.todayContainer}
           accessibilityRole="button"
           accessibilityLabel={t('desktop.go_today')}
@@ -538,7 +539,6 @@ export default function LedgerScreen() {
             style={({ pressed }) => [
               styles.headerIconBtn,
               {
-                borderRadius: 10,
                 backgroundColor: hideBalances ? colors.brandSoft : 'transparent',
                 opacity: pressed ? 0.65 : 1,
               },
@@ -586,28 +586,50 @@ export default function LedgerScreen() {
           {
             backgroundColor: colors.bg,
             borderBottomColor: colors.cellBorder,
-            borderTopWidth: 0,
           },
         ]}
       >
-        <Text style={[styles.colText, { width: '13%', textAlign: 'center', color: colors.textMuted }]}>
+        <Text
+          style={[
+            styles.colText,
+            { width: '13%', minWidth: 44, textAlign: 'center', color: colors.textMuted },
+          ]}
+        >
           {t('ledger.day')}
         </Text>
 
         <View style={styles.filterHeaderControls}>
           <Pressable
             onPress={() => setIsFilterOpen(true)}
+            hitSlop={{ top: 6, bottom: 6 }}
+            accessibilityRole="button"
+            accessibilityLabel={`${t('filter.title')}: ${filterLabel}`}
             style={[
               styles.filterBtn,
-              { backgroundColor: colors.surface, borderWidth: 0 },
+              { backgroundColor: colors.surface },
             ]}
           >
             <View style={styles.filterIconWrapper}>
               {filter === 'all' ? (
                 <View style={{ flexDirection: 'row', gap: 3 }}>
-                  <View style={[styles.dot, { backgroundColor: colors.green }]} />
-                  <View style={[styles.dot, { backgroundColor: colors.red }]} />
-                  <View style={[styles.dot, { backgroundColor: colors.pink }]} />
+                  <View
+                    style={[
+                      styles.dot,
+                      { backgroundColor: isDark ? colors.greenDark : colors.green },
+                    ]}
+                  />
+                  <View
+                    style={[
+                      styles.dot,
+                      { backgroundColor: isDark ? colors.redDark : colors.red },
+                    ]}
+                  />
+                  <View
+                    style={[
+                      styles.dot,
+                      { backgroundColor: isDark ? colors.pinkDark : colors.pink },
+                    ]}
+                  />
                 </View>
               ) : (
                 <TypeIcon type={filter as TransactionType} size={16} />
@@ -629,7 +651,6 @@ export default function LedgerScreen() {
               styles.compactToggleBtn,
               {
                 backgroundColor: compactDays ? colors.brandSoft : colors.surface,
-                borderWidth: 0,
                 opacity: pressed ? 0.65 : 1,
               },
             ]}
@@ -686,10 +707,19 @@ export default function LedgerScreen() {
                 <Text
                   style={[
                     styles.openingValue,
-                    { color: openingBalance < 0 ? colors.red : colors.green },
+                    {
+                      color:
+                        openingBalance < 0
+                          ? isDark
+                            ? colors.redDark
+                            : colors.red
+                          : isDark
+                            ? colors.greenDark
+                            : colors.green,
+                    },
                   ]}
                 >
-                  {formatCurrency(openingBalance, language)}
+                  {formatMoney(openingBalance, language)}
                 </Text>
               </View>
             ) : null}
@@ -715,9 +745,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: 20,
+    paddingHorizontal: 14,
     paddingVertical: 14,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   todayContainer: {
     width: 36,
@@ -728,70 +758,35 @@ const styles = StyleSheet.create({
   headerRightActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 4,
   },
   headerIconBtn: {
     width: 32,
     height: 32,
-    borderRadius: 8,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  calendarIcon: {
-    width: 28,
-    height: 28,
-    overflow: 'hidden',
-  },
-  calendarTop: {
-    height: 9,
-    borderTopLeftRadius: 4,
-    borderTopRightRadius: 4,
-    flexDirection: 'row',
-    justifyContent: 'space-evenly',
-    alignItems: 'center',
-  },
-  calendarPin: {
-    width: 3,
-    height: 5,
-    borderRadius: 1.5,
-  },
-  calendarBody: {
-    flex: 1,
-    borderLeftWidth: 2,
-    borderRightWidth: 2,
-    borderBottomWidth: 2,
-    borderBottomLeftRadius: 4,
-    borderBottomRightRadius: 4,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  calendarDay: {
-    fontSize: 11,
-    fontWeight: '800',
-    marginTop: -1,
   },
   monthSelector: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 16,
+    gap: 8,
   },
   monthText: {
-    fontSize: 21,
+    fontSize: 20,
     fontWeight: '700',
-    minWidth: 88,
+    minWidth: 78,
     textAlign: 'center',
   },
   columnsHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 10,
-    borderTopWidth: 1,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   colText: {
     fontSize: 13,
     fontWeight: '600',
-    color: '#888',
   },
   filterHeaderControls: {
     flex: 1,
@@ -805,16 +800,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    borderWidth: 1,
     paddingVertical: 7,
     paddingHorizontal: 10,
-    borderRadius: 40,
+    borderRadius: 10,
   },
   compactToggleBtn: {
     width: 34,
     height: 34,
-    borderRadius: 17,
-    borderWidth: 1,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -826,7 +819,7 @@ const styles = StyleSheet.create({
   },
   filterText: {
     fontSize: 14,
-    fontWeight: 'bold',
+    fontWeight: '600',
     flex: 1,
     textAlign: 'center',
   },
@@ -841,7 +834,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 16,
     paddingVertical: 8,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   openingLabel: {
     fontSize: 13,
@@ -850,6 +843,7 @@ const styles = StyleSheet.create({
   openingValue: {
     fontSize: 14,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   ledgerList: {
     flex: 1,

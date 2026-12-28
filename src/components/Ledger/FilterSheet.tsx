@@ -38,7 +38,12 @@ export const FilterSheet: React.FC<FilterSheetProps> = ({ isOpen, selected, onSe
     <ResponsiveModal visible={isOpen} onClose={onClose} maxWidth={420}>
       <View style={[styles.header, { borderBottomColor: colors.border }]}>
         <Text style={[styles.title, { color: colors.textPrimary }]}>{t('filter.title')}</Text>
-        <Pressable onPress={onClose} hitSlop={8}>
+        <Pressable
+          onPress={onClose}
+          hitSlop={12}
+          accessibilityRole="button"
+          accessibilityLabel={t('common.close')}
+        >
           <X size={20} color={colors.textPrimary} />
         </Pressable>
       </View>
@@ -49,6 +54,8 @@ export const FilterSheet: React.FC<FilterSheetProps> = ({ isOpen, selected, onSe
             <Pressable
               key={opt.id}
               onPress={() => onSelect(opt.id)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: isSelected }}
               style={({
                 pressed,
                 hovered,
@@ -56,7 +63,7 @@ export const FilterSheet: React.FC<FilterSheetProps> = ({ isOpen, selected, onSe
                 styles.option,
                 {
                   borderBottomColor: colors.border,
-                  borderBottomWidth: idx < FILTER_OPTIONS.length - 1 ? 1 : 0,
+                  borderBottomWidth: idx < FILTER_OPTIONS.length - 1 ? StyleSheet.hairlineWidth : 0,
                   backgroundColor: hovered || pressed ? colors.surface : 'transparent',
                 },
               ]}
@@ -72,7 +79,7 @@ export const FilterSheet: React.FC<FilterSheetProps> = ({ isOpen, selected, onSe
                   {t(opt.labelKey)}
                 </Text>
               </View>
-              {isSelected && <Check size={18} color={colors.brand} />}
+              {isSelected && <Check size={18} color={colors.brandText} />}
             </Pressable>
           );
         })}
@@ -88,7 +95,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 22,
     paddingVertical: 16,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   title: {
     fontSize: 18,

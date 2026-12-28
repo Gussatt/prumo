@@ -15,11 +15,12 @@ import { ChevronLeft, ChevronRight, CreditCard as CardIcon, Plus, RotateCw, X } 
 import { useSQL, type CreditCard, type Tag, type Transaction } from '../../db/db';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
+import { usePrivacy } from '../../context/PrivacyContext';
 import { TypeIcon, type TransactionType } from './TypeIcon';
 import { TagTrapezoid } from './TagTrapezoid';
 import { AppIcon } from '../AppIcon';
-import { formatCurrency, formatMonthLong } from '../../utils/format';
-import { toDateKey } from '../../utils/dateKey';
+import { formatMonthLong } from '../../utils/format';
+import { toDateKey, toLocalNoonDate } from '../../utils/dateKey';
 import { expandRecurringTransactions } from '../../utils/recurrence';
 import { isTopWebModalOverlay, registerWebModalOverlay } from '../ui/ResponsiveModal';
 
@@ -62,8 +63,9 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
   onAddMovement,
   onEditMovement,
 }) => {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const { language } = useLanguage();
+  const { formatMoney } = usePrivacy();
   const isPt = language === 'pt';
 
   const [prevVisible, setPrevVisible] = useState(visible);
@@ -217,7 +219,13 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
         >
           {/* Drawer Header */}
           <View style={[styles.header, { borderBottomColor: colors.border }]}>
-            <Pressable onPress={onClose} hitSlop={8} style={styles.iconBtn}>
+            <Pressable
+              onPress={onClose}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel={isPt ? 'Fechar' : 'Close'}
+              style={styles.iconBtn}
+            >
               <X size={20} color={colors.textPrimary} />
             </Pressable>
 
@@ -225,7 +233,9 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
               <View style={styles.dayStepper}>
                 <Pressable
                   onPress={() => setCurrentDate((d) => addDays(d, -1))}
-                  hitSlop={8}
+                  hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel={isPt ? 'Dia anterior' : 'Previous day'}
                   style={styles.iconBtn}
                 >
                   <ChevronLeft size={18} color={colors.textPrimary} />
@@ -235,7 +245,9 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                 </Text>
                 <Pressable
                   onPress={() => setCurrentDate((d) => addDays(d, 1))}
-                  hitSlop={8}
+                  hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel={isPt ? 'Próximo dia' : 'Next day'}
                   style={styles.iconBtn}
                 >
                   <ChevronRight size={18} color={colors.textPrimary} />
@@ -250,6 +262,8 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
             <Pressable
               onPress={() => onAddMovement(addType, dateKey)}
               hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={isPt ? 'Adicionar movimentação' : 'Add movement'}
               style={[styles.addCircle, { backgroundColor: colors.textPrimary }]}
             >
               <Plus size={16} color={colors.bg} />
@@ -265,11 +279,13 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                   <Pressable
                     key={f.key}
                     onPress={() => setFilter(f.key)}
+                    hitSlop={{ top: 8, bottom: 8 }}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
                     style={[
                       styles.filterPill,
                       {
                         backgroundColor: active ? colors.textPrimary : colors.surface,
-                        borderColor: colors.border,
                       },
                     ]}
                   >
@@ -293,16 +309,25 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
               <View
                 style={[
                   styles.forecastCard,
-                  { backgroundColor: colors.surface, borderColor: colors.border },
+                  { backgroundColor: colors.surface },
                 ]}
               >
                 <View style={styles.forecastHeader}>
-                  <AppIcon name="previsao_diario" size={18} color={colors.pink} />
+                  <AppIcon
+                    name="previsao_diario"
+                    size={18}
+                    color={isDark ? colors.pinkDark : colors.pink}
+                  />
                   <Text style={[styles.forecastTitle, { color: colors.textPrimary }]}>
                     {isPt ? 'Meta diária' : 'Daily target'}
                   </Text>
-                  <Text style={[styles.forecastAmount, { color: colors.pink }]}>
-                    {formatCurrency(dailyPredictionValue, language)}
+                  <Text
+                    style={[
+                      styles.forecastAmount,
+                      { color: isDark ? colors.pinkDark : colors.pink },
+                    ]}
+                  >
+                    {formatMoney(dailyPredictionValue, language)}
                   </Text>
                 </View>
                 <Text style={[styles.forecastDesc, { color: colors.textSecondary }]}>
@@ -320,27 +345,30 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                 </Text>
               </View>
             ) : (
-              filtered.map((tx) => {
+              filtered.map((tx, idx) => {
                 const tag = tx.tagId ? tagMap.get(tx.tagId) : undefined;
                 const card = tx.cardId ? cardMap.get(tx.cardId) : undefined;
                 return (
                   <Pressable
                     key={tx.id}
                     onPress={() => onEditMovement(tx.sourceId)}
+                    accessibilityRole="button"
                     style={({
                       pressed,
                       hovered,
                     }: PressableStateCallbackType & { hovered?: boolean }) => [
                       styles.txCard,
                       {
-                        backgroundColor: hovered || pressed ? colors.surface : colors.cardBg,
-                        borderColor: colors.border,
+                        backgroundColor: hovered || pressed ? colors.surface : 'transparent',
+                        borderBottomColor: colors.border,
+                        borderBottomWidth:
+                          idx < filtered.length - 1 ? StyleSheet.hairlineWidth : 0,
                       },
                     ]}
                   >
                     <View style={styles.txLeft}>
                       <TypeIcon type={tx.type as TransactionType} size={18} />
-                      <View style={{ flex: 1 }}>
+                      <View style={{ flex: 1, minWidth: 0 }}>
                         <Text
                           style={[styles.txDesc, { color: colors.textPrimary }]}
                           numberOfLines={1}
@@ -350,12 +378,15 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                         <View style={styles.metaRow}>
                           {mode === 'month' && (
                             <Text style={[styles.metaText, { color: colors.textMuted }]}>
-                              {format(new Date(tx.date), 'dd/MM')}
+                              {format(toLocalNoonDate(tx.date), 'dd/MM')}
                             </Text>
                           )}
                           {tag && (
                             <View style={styles.metaBadge}>
-                              <TagTrapezoid color={tag.color || '#ADE695'} size={11} />
+                              <TagTrapezoid
+                                color={tag.color || (isDark ? colors.greenDark : colors.green)}
+                                size={11}
+                              />
                               <Text style={[styles.metaText, { color: colors.textSecondary }]}>
                                 {tag.name}
                               </Text>
@@ -363,7 +394,10 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                           )}
                           {card && (
                             <View style={styles.metaBadge}>
-                              <CardIcon size={11} color={card.color || colors.purple} />
+                              <CardIcon
+                                size={11}
+                                color={card.color || (isDark ? colors.purpleDark : colors.purple)}
+                              />
                               <Text style={[styles.metaText, { color: colors.textSecondary }]}>
                                 {card.name}
                               </Text>
@@ -378,11 +412,16 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                       style={[
                         styles.txAmount,
                         {
-                          color: tx.type === 'income' ? colors.green : colors.textPrimary,
+                          color:
+                            tx.type === 'income'
+                              ? isDark
+                                ? colors.greenDark
+                                : colors.green
+                              : colors.textPrimary,
                         },
                       ]}
                     >
-                      {formatCurrency(Number(tx.amount), language)}
+                      {formatMoney(Number(tx.amount), language)}
                     </Text>
                   </Pressable>
                 );
@@ -406,19 +445,23 @@ const styles = StyleSheet.create({
     width: 384,
     maxWidth: '100%',
     height: '100%',
-    borderLeftWidth: 1,
+    borderLeftWidth: StyleSheet.hairlineWidth,
   },
   header: {
     height: 56,
     paddingHorizontal: 16,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
   iconBtn: { padding: 4 },
   dayStepper: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  headerTitle: { fontSize: 15, fontWeight: '700' },
+  headerTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
   addCircle: {
     width: 28,
     height: 28,
@@ -427,7 +470,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   filterBar: {
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     paddingVertical: 10,
   },
   filterScroll: {
@@ -437,17 +480,16 @@ const styles = StyleSheet.create({
   filterPill: {
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
+    borderRadius: 8,
   },
   filterPillText: { fontSize: 12, fontWeight: '700' },
-  listContent: { padding: 14, gap: 8, paddingBottom: 40 },
+  listContent: { paddingVertical: 12, paddingBottom: 40 },
   forecastCard: {
-    borderWidth: 1,
     borderRadius: 12,
     padding: 12,
     gap: 6,
-    marginBottom: 4,
+    marginHorizontal: 14,
+    marginBottom: 8,
   },
   forecastHeader: {
     flexDirection: 'row',
@@ -455,24 +497,35 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   forecastTitle: { flex: 1, fontSize: 13, fontWeight: '700' },
-  forecastAmount: { fontSize: 13, fontWeight: '700' },
+  forecastAmount: {
+    fontSize: 13,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
   forecastDesc: { fontSize: 12, lineHeight: 17 },
   emptyWrap: { paddingVertical: 48, alignItems: 'center' },
   emptyText: { fontSize: 13 },
   txCard: {
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 11,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
   },
-  txLeft: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  txLeft: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10 },
   txDesc: { fontSize: 14, fontWeight: '600' },
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 3, flexWrap: 'wrap' },
   metaBadge: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  metaText: { fontSize: 11, fontWeight: '600' },
-  txAmount: { fontSize: 14, fontWeight: '700' },
+  metaText: {
+    fontSize: 12,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  txAmount: {
+    flexShrink: 0,
+    fontSize: 14,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
 });
