@@ -46,7 +46,7 @@ export const ThemeSchemePicker: React.FC<ThemeSchemePickerProps> = ({
         <View
           style={[
             styles.modeTrack,
-            { backgroundColor: colors.surface, borderColor: colors.border },
+            { backgroundColor: colors.surface },
           ]}
         >
           <Pressable
@@ -55,7 +55,7 @@ export const ThemeSchemePicker: React.FC<ThemeSchemePickerProps> = ({
             }}
             style={[
               styles.modeBtn,
-              isDark && { backgroundColor: colors.cardBg, borderColor: colors.border, borderWidth: 1 },
+              isDark && { backgroundColor: colors.cardBg },
             ]}
           >
             <Moon size={14} color={isDark ? colors.brandText : colors.textSecondary} />
@@ -75,7 +75,7 @@ export const ThemeSchemePicker: React.FC<ThemeSchemePickerProps> = ({
             }}
             style={[
               styles.modeBtn,
-              !isDark && { backgroundColor: colors.cardBg, borderColor: colors.border, borderWidth: 1 },
+              !isDark && { backgroundColor: colors.cardBg },
             ]}
           >
             <Sun size={14} color={!isDark ? colors.brandText : colors.textSecondary} />
@@ -92,7 +92,7 @@ export const ThemeSchemePicker: React.FC<ThemeSchemePickerProps> = ({
       )}
 
       {/* 5 Color Scheme Cards */}
-      <View style={styles.list}>
+      <View style={[styles.list, compact && styles.listCompact]}>
         {COLOR_SCHEME_LIST.map((scheme) => {
           const selected = scheme.id === colorScheme;
           const surfaceSet = isDark ? scheme.dark : scheme.light;
@@ -109,12 +109,17 @@ export const ThemeSchemePicker: React.FC<ThemeSchemePickerProps> = ({
               }: PressableStateCallbackType & { hovered?: boolean }) => [
                 styles.schemeRow,
                 {
-                  borderColor: selected ? colors.brand : colors.border,
+                  borderWidth: compact ? 0 : selected ? 1 : 0,
+                  borderColor: !compact && selected ? colors.brand : 'transparent',
                   backgroundColor: selected
                     ? colors.brandSoft
                     : hovered || pressed
-                      ? colors.surface
-                      : colors.cardBg,
+                      ? compact
+                        ? colors.bg
+                        : colors.surface
+                      : compact
+                        ? 'transparent'
+                        : colors.cardBg,
                 },
               ]}
             >
@@ -189,7 +194,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     padding: 4,
     borderRadius: 12,
-    borderWidth: 1,
     gap: 4,
   },
   modeBtn: {
@@ -208,6 +212,9 @@ const styles = StyleSheet.create({
   list: {
     gap: 8,
   },
+  listCompact: {
+    gap: 4,
+  },
   schemeRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -215,7 +222,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     borderRadius: 12,
-    borderWidth: 1.5,
   },
   swatches: {
     flexDirection: 'row',

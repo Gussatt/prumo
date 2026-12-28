@@ -146,8 +146,8 @@ export default function TagsScreen() {
 
   const sparklineWidth = isDesktop ? 76 : 60;
   const overColor = isDark ? colors.redDark : colors.red;
-  const overTextColor = isDark ? colors.redDark : '#BE123C';
-  const warningColor = isDark ? colors.amber : '#B45309';
+  const overTextColor = overColor;
+  const warningColor = colors.brandText;
 
   const filteredTags = useMemo(
     () => tags.filter((tg) => tg.name.toLowerCase().includes(searchQuery.toLowerCase())),
@@ -382,7 +382,7 @@ export default function TagsScreen() {
             <View
               style={[
                 styles.monthPill,
-                { borderColor: colors.border, backgroundColor: colors.surface, overflow: 'hidden' },
+                { backgroundColor: colors.surface, overflow: 'hidden' },
               ]}
             >
               <FadeSlideIn
@@ -421,6 +421,7 @@ export default function TagsScreen() {
             accessibilityLabel={t('desktop.go_today')}
             onPress={() => setCurrentDate(new Date())}
             style={styles.todayContainer}
+            hitSlop={6}
           >
             <TodayCalendarIcon />
           </Pressable>
@@ -523,17 +524,10 @@ export default function TagsScreen() {
             <View
               style={[
                 styles.emptyCardState,
-                { backgroundColor: colors.cardBg, borderColor: colors.border },
+                { backgroundColor: colors.cardBg },
               ]}
             >
-              <View
-                style={[
-                  styles.emptyIconCircle,
-                  { backgroundColor: colors.surface, borderColor: colors.border },
-                ]}
-              >
-                <TagIcon size={22} color={colors.brandText} />
-              </View>
+              <TagIcon size={24} color={colors.textSecondary} style={{ marginBottom: 4 }} />
               <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
                 {t('tags.empty_title')}
               </Text>
@@ -972,8 +966,8 @@ export default function TagsScreen() {
               }}
               style={styles.menuOption}
             >
-              <Trash2 size={16} color={colors.red} />
-              <Text style={[styles.menuOptionText, { color: colors.red }]}>
+              <Trash2 size={16} color={overColor} />
+              <Text style={[styles.menuOptionText, { color: overColor }]}>
                 {isPt ? 'Apagar' : 'Delete'}
               </Text>
             </Pressable>
@@ -1111,14 +1105,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   desktopPageTitle: { fontSize: 20, fontWeight: '700', minWidth: 120 },
   monthPill: {
     height: 30,
     paddingHorizontal: 14,
     borderRadius: 8,
-    borderWidth: 1,
     justifyContent: 'center',
   },
   monthPillText: { fontSize: 13, fontWeight: '700' },
@@ -1128,7 +1121,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 20,
     paddingVertical: 14,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   todayContainer: { width: 34, height: 34, justifyContent: 'center', alignItems: 'center' },
   monthSelector: { flexDirection: 'row', alignItems: 'center', gap: 10 },
@@ -1181,8 +1174,6 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 11,
     fontWeight: '700',
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
   },
   listHeaderSpark: {
     fontSize: 11,
@@ -1293,14 +1284,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  suggestIconBadge: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
   },
   suggestHeaderTextCol: {
     flex: 1,
@@ -1445,20 +1428,10 @@ const styles = StyleSheet.create({
     lineHeight: 19,
   },
   emptyCardState: {
-    borderWidth: 1,
     borderRadius: 16,
     padding: 32,
     alignItems: 'center',
     gap: 8,
-  },
-  emptyIconCircle: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 4,
   },
   emptyTitle: { fontSize: 16, fontWeight: '700' },
   emptyDesc: { fontSize: 13, textAlign: 'center', lineHeight: 19 },
@@ -1468,7 +1441,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 18,
     paddingVertical: 10,
-    borderRadius: 999,
+    borderRadius: 12,
   },
   createPillText: { fontWeight: '700', fontSize: 14 },
   emptyText: { textAlign: 'center', paddingVertical: 32, fontSize: 14 },
