@@ -97,7 +97,7 @@ export function searchTransactions(params: {
 
     if (
       parsed.typeFilters.length > 0 &&
-      !parsed.typeFilters.every((expectedType) => tx.type === expectedType)
+      !parsed.typeFilters.includes(tx.type)
     ) {
       continue;
     }
@@ -105,7 +105,7 @@ export function searchTransactions(params: {
     const dateKey = getDateKey(tx.date);
     if (
       parsed.monthFilters.length > 0 &&
-      !parsed.monthFilters.every((month) => dateKey.slice(0, 7) === month)
+      !parsed.monthFilters.includes(dateKey.slice(0, 7))
     ) {
       continue;
     }

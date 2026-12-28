@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { parseCommandPaletteQuickAdd } from './commandPaletteQuickAdd';
 import {
+  formatTagFilterToken,
+  getTrailingTagQuery,
   parseAmountToCents,
   parseSearchFilters,
   removeFilterToken,
@@ -394,5 +396,117 @@ describe('removeFilterToken', () => {
     const value = '>R$200';
     const formatted = template.replace('{filter}', () => value);
     expect(formatted).toBe('Remover filtro >R$200');
+  });
+});
+
+describe('getTrailingTagQuery', () => {
+  it('extracts active trailing tag: tokens including empty, accented, and unclosed quoted tokens', () => {
+    expect(getTrailingTagQuery('tag:')).toEqual({
+      start: 0,
+      end: 4,
+      raw: 'tag:',
+      partial: '',
+    });
+
+    expect(getTrailingTagQuery('type:credit tag:Alimentação')).toEqual({
+      start: 12,
+      end: 27,
+      raw: 'tag:Alimentação',
+      partial: 'alimentacao',
+    });
+
+    expect(getTrailingTagQuery('tag:"Alim ')).toEqual({
+      start: 0,
+      end: 10,
+      raw: 'tag:"Alim ',
+      partial: 'alim',
+    });
+
+    expect(getTrailingTagQuery('cafe tag:"Alimentação F')).toEqual({
+      start: 5,
+      end: 23,
+      raw: 'tag:"Alimentação F',
+      partial: 'alimentacao f',
+    });
+
+    expect(getTrailingTagQuery('month:2026-12 tag:"alim f')).toEqual({
+      start: 14,
+      end: 25,
+      raw: 'tag:"alim f',
+      partial: 'alim f',
+    });
+
+    expect(getTrailingTagQuery("tag:'alim ")).toEqual({
+      start: 0,
+      end: 10,
+      raw: "tag:'alim ",
+      partial: 'alim',
+    });
+
+    expect(getTrailingTagQuery('tag:"foo \\"bar')).toEqual({
+      start: 0,
+      end: 14,
+      raw: 'tag:"foo \\"bar',
+      partial: 'foo "bar',
+    });
+
+    expect(getTrailingTagQuery('tag:"foo \\"')).toEqual({
+      start: 0,
+      end: 11,
+      raw: 'tag:"foo \\"',
+      partial: 'foo "',
+    });
+
+    expect(getTrailingTagQuery('"a b"tag:Mor')).toEqual({
+      start: 5,
+      end: 12,
+      raw: 'tag:Mor',
+      partial: 'mor',
+    });
+  });
+
+  it('returns null on trailing space, standalone quoted tokens, empty queries, or non-tag tokens', () => {
+    expect(getTrailingTagQuery('')).toBeNull();
+    expect(getTrailingTagQuery('   ')).toBeNull();
+    expect(getTrailingTagQuery('cafe')).toBeNull();
+    expect(getTrailingTagQuery('type:credit')).toBeNull();
+    expect(getTrailingTagQuery('tag:Food ')).toBeNull();
+    expect(getTrailingTagQuery('tag:"Alimentação Fora" ')).toBeNull();
+    expect(getTrailingTagQuery('"tag:Food"')).toBeNull();
+    expect(getTrailingTagQuery('"tag:foo"')).toBeNull();
+    expect(getTrailingTagQuery('tag:Food cafe')).toBeNull();
+  });
+});
+
+describe('formatTagFilterToken', () => {
+  it('formats tag tokens and round-trips cleanly through parseSearchFilters', () => {
+    const cases: Array<[string, string, string]> = [
+      ['Alimentação', 'tag:Alimentação', 'alimentacao'],
+      ['Alimentação Fora', 'tag:"Alimentação Fora"', 'alimentacao fora'],
+      ["Bob's", 'tag:"Bob\'s"', "bob's"],
+      ['Cafe "Top"', 'tag:\'Cafe "Top"\'', 'cafe "top"'],
+      ['foo "bar" \'baz\'', 'tag:"foo \\"bar\\" \'baz\'"', 'foo "bar" \'baz\''],
+      ['foo "bar baz" \'qux\'', 'tag:"foo \\"bar baz\\" \'qux\'"', 'foo "bar baz" \'qux\''],
+      ['a\\b "c" \'d\'\\', 'tag:"a\\\\b \\"c\\" \'d\'\\\\"', 'a\\b "c" \'d\'\\'],
+      ['Cafe \\ Day', 'tag:"Cafe \\\\ Day"', 'cafe \\ day'],
+      ['Cafe\\Top', 'tag:Cafe\\Top', 'cafe\\top'],
+      ['foo\\"bar', 'tag:\'foo\\\\"bar\'', 'foo\\"bar'],
+    ];
+
+    for (const [name, expectedToken, expectedNormalized] of cases) {
+      const token = formatTagFilterToken(name);
+      expect(token, name).toBe(expectedToken);
+
+      const query = `${token} cafe`;
+      const parsed = parseSearchFilters(query);
+      expect(parsed.hasInvalidFilter, name).toBe(false);
+      expect(parsed.tagFilters, name).toEqual([expectedNormalized]);
+      expect(parsed.freeTextTokens, name).toEqual(['cafe']);
+      expect(parsed.chips, name).toHaveLength(1);
+      expect(removeFilterToken(query, parsed.chips[0]), name).toBe('cafe');
+      expect(getTrailingTagQuery(`${token} `), name).toBeNull();
+    }
+
+    expect(formatTagFilterToken('   ')).toBe('tag:');
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CreditCard, Tag, Transaction } from '../db/db';
+import { formatTagFilterToken } from './searchFilterParser';
 import { normalizeSearchText, searchTransactions } from './transactionSearch';
 
 const makeTx = (overrides: Partial<Transaction> = {}): Transaction => ({
@@ -479,7 +480,7 @@ describe('searchTransactions', () => {
       }),
     ).toEqual([]);
 
-    for (const protoQuery of ['type:toString', 'type:constructor', 'type:__proto__', 'type:credit type:income', 'sem-tag tag:alimentacao']) {
+    for (const protoQuery of ['type:toString', 'type:constructor', 'type:__proto__', 'sem-tag tag:alimentacao']) {
       expect(
         searchTransactions({
           query: protoQuery,
@@ -490,6 +491,108 @@ describe('searchTransactions', () => {
         protoQuery,
       ).toEqual([]);
     }
+  });
+
+  it('uses OR semantics for multiple type: and month: filters while keeping AND across kinds, invalid=empty, and incomplete trailing month', () => {
+    const txs = [
+      makeTx({ id: 'tx-crd-dec', type: 'credit', amount: 200, date: '2026-12-10', tagId: 'tag-food', description: 'Jantar' }),
+      makeTx({ id: 'tx-inc-dec', type: 'income', amount: 5000, date: '2026-12-05', description: 'Salário' }),
+      makeTx({ id: 'tx-exp-dec', type: 'expense', amount: 1500, date: '2026-12-08', tagId: 'tag-home', description: 'Aluguel' }),
+      makeTx({ id: 'tx-crd-oct', type: 'credit', amount: 300, date: '2026-10-12', tagId: 'tag-food', description: 'Mercado' }),
+      makeTx({ id: 'tx-day-nov', type: 'daily', amount: 40, date: '2026-11-03', tagId: 'tag-food', description: 'Café' }),
+    ];
+
+    // OR for type: (credit | daily and credit | income)
+    expect(
+      searchTransactions({ query: 'type:credit type:daily', transactions: txs, tags: sampleTags, creditCards: sampleCards })
+        .map((h) => h.transaction.id),
+    ).toEqual(['tx-crd-dec', 'tx-day-nov', 'tx-crd-oct']);
+    expect(
+      searchTransactions({ query: 'type:credit type:income', transactions: txs, tags: sampleTags, creditCards: sampleCards })
+        .map((h) => h.transaction.id),
+    ).toEqual(['tx-crd-dec', 'tx-inc-dec', 'tx-crd-oct']);
+
+    // OR for month: (nov | dec and oct | dec)
+    expect(
+      searchTransactions({ query: 'month:2026-11 month:2026-12', transactions: txs, tags: sampleTags, creditCards: sampleCards })
+        .map((h) => h.transaction.id),
+    ).toEqual(['tx-crd-dec', 'tx-exp-dec', 'tx-inc-dec', 'tx-day-nov']);
+    expect(
+      searchTransactions({ query: 'month:2026-10 month:2026-12', transactions: txs, tags: sampleTags, creditCards: sampleCards })
+        .map((h) => h.transaction.id),
+    ).toEqual(['tx-crd-dec', 'tx-exp-dec', 'tx-inc-dec', 'tx-crd-oct']);
+
+    // Combined AND across kinds (type OR) AND (month OR) AND (amount AND) AND (tag AND)
+    expect(
+      searchTransactions({
+        query: 'type:credit type:income month:2026-10 month:2026-12 >=250 <=1000 tag:alimentacao',
+        transactions: txs,
+        tags: sampleTags,
+        creditCards: sampleCards,
+      }).map((h) => h.transaction.id),
+    ).toEqual(['tx-crd-oct']);
+
+    // Multiple tag: filters keep AND semantics (.every)
+    expect(
+      searchTransactions({
+        query: 'tag:alimentacao tag:moradia',
+        transactions: txs,
+        tags: sampleTags,
+        creditCards: sampleCards,
+      }),
+    ).toEqual([]);
+    expect(
+      searchTransactions({
+        query: 'tag:alimen tag:acao',
+        transactions: txs,
+        tags: sampleTags,
+        creditCards: sampleCards,
+      }).map((h) => h.transaction.id),
+    ).toEqual(['tx-crd-dec', 'tx-day-nov', 'tx-crd-oct']);
+
+    // Invalid token alongside valid token returns []
+    expect(
+      searchTransactions({ query: 'type:credit type:invalid', transactions: txs, tags: sampleTags, creditCards: sampleCards }),
+    ).toEqual([]);
+    expect(
+      searchTransactions({ query: 'month:2026-12 month:2026-13', transactions: txs, tags: sampleTags, creditCards: sampleCards }),
+    ).toEqual([]);
+
+    // Incomplete trailing month keeps matching valid Dec entries, non-trailing incomplete returns []
+    expect(
+      searchTransactions({ query: 'month:2026-12 month:2026-', transactions: txs, tags: sampleTags, creditCards: sampleCards })
+        .map((h) => h.transaction.id),
+    ).toEqual(['tx-crd-dec', 'tx-exp-dec', 'tx-inc-dec']);
+    expect(
+      searchTransactions({ query: 'month:2026-12 month:2026- cafe', transactions: txs, tags: sampleTags, creditCards: sampleCards }),
+    ).toEqual([]);
+  });
+
+  it('matches tags containing both double and single quotes when formatted via formatTagFilterToken', () => {
+    const weirdTag: Tag = {
+      id: 'tag-weird',
+      name: 'foo "bar baz" \'qux\'',
+      color: '#F59E0B',
+      calcSaldos: true,
+      calcPerformance: true,
+      calcEconomizado: false,
+      calcCustoVida: true,
+      calcDiarioMedio: true,
+    };
+    const txs = [
+      makeTx({ id: 'tx-weird', tagId: 'tag-weird', description: 'Weird tag item', date: '2026-12-01' }),
+      makeTx({ id: 'tx-other', tagId: 'tag-food', description: 'Other item', date: '2026-12-02' }),
+    ];
+
+    const query = `${formatTagFilterToken(weirdTag.name)} `;
+    expect(
+      searchTransactions({
+        query,
+        transactions: txs,
+        tags: [...sampleTags, weirdTag],
+        creditCards: sampleCards,
+      }).map((h) => h.transaction.id),
+    ).toEqual(['tx-weird']);
   });
 
   it('handles UTC midnight, end-of-month, -03:00 offsets, invalid dates, and limit:0 under TZ=America/Sao_Paulo', () => {

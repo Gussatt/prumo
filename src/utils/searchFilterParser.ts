@@ -144,6 +144,14 @@ function scanRawTokens(query: string): RawToken[] {
     while (i < query.length) {
       const ch = query[i];
       if (activeQuote) {
+        if (
+          ch === '\\' &&
+          i + 1 < query.length &&
+          (query[i + 1] === activeQuote || query[i + 1] === '\\')
+        ) {
+          i += 2;
+          continue;
+        }
         if (ch === activeQuote) {
           activeQuote = null;
         }
@@ -170,15 +178,43 @@ function scanRawTokens(query: string): RawToken[] {
   return tokens;
 }
 
+function isEscapedChar(value: string, index: number): boolean {
+  let backslashes = 0;
+  for (let j = index - 1; j >= 0 && value[j] === '\\'; j--) {
+    backslashes++;
+  }
+  return backslashes % 2 === 1;
+}
+
+function unescapeQuotedValue(value: string, quote: string): string {
+  let result = '';
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (
+      ch === '\\' &&
+      i + 1 < value.length &&
+      (value[i + 1] === quote || value[i + 1] === '\\')
+    ) {
+      result += value[i + 1];
+      i++;
+    } else {
+      result += ch;
+    }
+  }
+  return result;
+}
+
 function stripOptionalQuotes(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) return '';
   const first = trimmed[0];
   if (first !== '"' && first !== "'") return trimmed;
-  if (trimmed.length >= 2 && trimmed[trimmed.length - 1] === first) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed.slice(1);
+  const hasClosingQuote =
+    trimmed.length >= 2 &&
+    trimmed[trimmed.length - 1] === first &&
+    !isEscapedChar(trimmed, trimmed.length - 1);
+  const inner = hasClosingQuote ? trimmed.slice(1, -1) : trimmed.slice(1);
+  return unescapeQuotedValue(inner, first);
 }
 
 export function parseAmountToCents(rawNumeric: string): number | null {
@@ -596,3 +632,47 @@ export function removeFilterToken(query: string, chip: Pick<SearchFilterChip, 'r
 
   return (hadSeparator ? `${leftTrimmed} ${rightTrimmed}` : `${leftTrimmed}${rightTrimmed}`).trim();
 }
+
+export interface TrailingTagQuery {
+  start: number;
+  end: number;
+  raw: string;
+  partial: string;
+}
+
+export function getTrailingTagQuery(query: string): TrailingTagQuery | null {
+  if (!query) return null;
+  const tokens = scanRawTokens(query);
+  const last = tokens[tokens.length - 1];
+  if (!last || last.end !== query.length || last.isStandaloneQuoted) {
+    return null;
+  }
+  if (!last.raw.toLowerCase().startsWith('tag:')) {
+    return null;
+  }
+  const valueRaw = stripOptionalQuotes(last.raw.slice(4));
+  return {
+    start: last.start,
+    end: last.end,
+    raw: last.raw,
+    partial: normalizeSearchText(valueRaw),
+  };
+}
+
+export function formatTagFilterToken(tagName: string): string {
+  const trimmed = tagName.trim();
+  if (!trimmed) return 'tag:';
+  const hasDoubleQuote = trimmed.includes('"');
+  const hasSingleQuote = trimmed.includes("'");
+  if (hasDoubleQuote && !hasSingleQuote) {
+    return `tag:'${trimmed.replace(/\\/g, '\\\\')}'`;
+  }
+  if (/\s/.test(trimmed) || hasDoubleQuote || hasSingleQuote) {
+    const escaped = hasDoubleQuote
+      ? trimmed.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+      : trimmed.replace(/\\/g, '\\\\');
+    return `tag:"${escaped}"`;
+  }
+  return `tag:${trimmed}`;
+}
+

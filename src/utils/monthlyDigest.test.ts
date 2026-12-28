@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { CreditCard, Tag, Transaction } from '../db/db';
 import { translations } from '../context/translations';
 import {
+  buildDigestMonthOptions,
   computeMonthlyDigest,
   formatMonthlyDigestMarkdown,
   formatMonthlyDigestPlainText,
@@ -1011,5 +1012,83 @@ describe('computeMonthlyDigest', () => {
       dueDateKey: '2026-05-20',
       amount: 250,
     });
+  });
+
+  it('maintains exact sd_v2.* translation key parity between pt and en', () => {
+    const ptKeys = Object.keys(translations.pt)
+      .filter((k) => k.startsWith('sd_v2.'))
+      .sort();
+    const enKeys = Object.keys(translations.en)
+      .filter((k) => k.startsWith('sd_v2.'))
+      .sort();
+
+    expect(ptKeys.length).toBeGreaterThan(0);
+    expect(ptKeys).toEqual(enKeys);
+  });
+});
+
+describe('buildDigestMonthOptions', () => {
+  it('builds 12 descending YYYY-MM options across year rollover without day-31 rollover', () => {
+    expect(buildDigestMonthOptions('2026-03-31')).toEqual([
+      '2026-03',
+      '2026-02',
+      '2026-01',
+      '2025-12',
+      '2025-11',
+      '2025-10',
+      '2025-09',
+      '2025-08',
+      '2025-07',
+      '2025-06',
+      '2025-05',
+      '2025-04',
+    ]);
+
+    expect(buildDigestMonthOptions('2026-01-31', 4)).toEqual([
+      '2026-01',
+      '2025-12',
+      '2025-11',
+      '2025-10',
+    ]);
+
+    expect(buildDigestMonthOptions('2026-01-15', 3)).toEqual([
+      '2026-01',
+      '2025-12',
+      '2025-11',
+    ]);
+
+    expect(buildDigestMonthOptions(new Date(2026, 11, 31, 12, 0, 0), 3)).toEqual([
+      '2026-12',
+      '2026-11',
+      '2026-10',
+    ]);
+  });
+
+  it('handles UTC boundary timestamps, count<=0/non-finite/fractional, 0100->0099 padding, and invalid today fallbacks cleanly', () => {
+    expect(buildDigestMonthOptions('2026-05-01T00:00:00.000Z', 2)).toEqual([
+      '2026-05',
+      '2026-04',
+    ]);
+    expect(buildDigestMonthOptions('2026-04-30T23:59:59-03:00', 2)).toEqual([
+      '2026-04',
+      '2026-03',
+    ]);
+    expect(buildDigestMonthOptions('2026-05-15', 0)).toEqual([]);
+    expect(buildDigestMonthOptions('2026-05-15', -4)).toEqual([]);
+    expect(buildDigestMonthOptions('2026-05-15', 0.9)).toEqual([]);
+    expect(buildDigestMonthOptions('2026-05-15', 2.8)).toEqual(['2026-05', '2026-04']);
+    expect(buildDigestMonthOptions('2026-05-15', Number.NaN)).toHaveLength(12);
+    expect(buildDigestMonthOptions('0100-02-15', 4)).toEqual([
+      '0100-02',
+      '0100-01',
+      '0099-12',
+      '0099-11',
+    ]);
+
+    const fallback = buildDigestMonthOptions('not-a-date', 3);
+    expect(fallback).toHaveLength(3);
+    for (const key of fallback) {
+      expect(key).toMatch(/^\d{4}-(0[1-9]|1[0-2])$/);
+    }
   });
 });
