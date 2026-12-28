@@ -13,10 +13,10 @@ import { setConfigValue, useConfigValue } from '../../db/db';
 import { useFinanceData } from '../../context/FinanceDataContext';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
+import { usePrivacy } from '../../context/PrivacyContext';
 import { ResponsiveModal } from '../ui/ResponsiveModal';
 import { AnimatedProgressBar } from '../ui/Motion';
 import { appAlert } from '../ui/AppAlertHost';
-import { formatCurrency } from '../../utils/format';
 import { toDateKey } from '../../utils/dateKey';
 import { parseFlexibleAmount } from '../../utils/telegramReceipt';
 import {
@@ -26,21 +26,12 @@ import {
   serializeSavingsGoals,
   type SavingsGoal,
 } from '../../utils/savingsGoals';
-
-import { getHexRelativeLuminance } from '../../utils/spendingCharts';
-
-function hasWcagContrast(fgHex: string, bgHex: string): boolean {
-  const fgLum = getHexRelativeLuminance(fgHex);
-  const bgLum = getHexRelativeLuminance(bgHex);
-  if (fgLum === null || bgLum === null) return false;
-  const lighter = Math.max(fgLum, bgLum);
-  const darker = Math.min(fgLum, bgLum);
-  return (lighter + 0.05) / (darker + 0.05) >= 4.5;
-}
+import { getContrastRatio } from '../../utils/color';
 
 export const SavingsGoalsSection: React.FC = () => {
   const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
+  const { formatMoney } = usePrivacy();
   const { transactions, tags } = useFinanceData();
   const rawGoals = useConfigValue(SAVINGS_GOALS_CONFIG_KEY, '');
 
@@ -185,7 +176,7 @@ export const SavingsGoalsSection: React.FC = () => {
             const percentTextColor = item.completed
               ? accentColor
               : item.goal.color
-                ? hasWcagContrast(item.goal.color, colors.bg)
+                ? getContrastRatio(item.goal.color, colors.bg) >= 4.5
                   ? item.goal.color
                   : colors.brandText
                 : fallbackTextColor;
@@ -210,8 +201,8 @@ export const SavingsGoalsSection: React.FC = () => {
                       {item.goal.name}
                     </Text>
                     <Text style={[styles.goalAmounts, { color: colors.textSecondary }]}>
-                      {formatCurrency(item.savedAmount, language)} /{' '}
-                      {formatCurrency(item.goal.targetAmount, language)}
+                      {formatMoney(item.savedAmount, language)} /{' '}
+                      {formatMoney(item.goal.targetAmount, language)}
                       {linkedTag ? ` • ${linkedTag.name}` : ''}
                     </Text>
                   </View>
@@ -233,7 +224,7 @@ export const SavingsGoalsSection: React.FC = () => {
                     {item.completed
                       ? t('goals.completed_label')
                       : item.projectedCompletionMonth
-                        ? `${t('goals.pace_label')}: ${formatCurrency(item.monthlyPace, language)}/mês • ${t('goals.eta_label')} ${formatProjectedMonth(item.projectedCompletionMonth)}`
+                        ? `${t('goals.pace_label')}: ${formatMoney(item.monthlyPace, language)}/mês • ${t('goals.eta_label')} ${formatProjectedMonth(item.projectedCompletionMonth)}`
                         : t('goals.no_pace_label')}
                   </Text>
                 </View>
