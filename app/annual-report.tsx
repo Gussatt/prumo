@@ -99,7 +99,7 @@ export default function AnnualReportScreen() {
   const [selectedMonthIndex, setSelectedMonthIndex] = useState<number | null>(null);
   const [chartPlotWidth, setChartPlotWidth] = useState(300);
 
-  const isCompactMobile = windowWidth < 460;
+  const isCompactMobile = windowWidth < 480;
   const isTwoCol = windowWidth >= 560;
 
   const report = useMemo(
@@ -270,6 +270,7 @@ export default function AnnualReportScreen() {
             onPress={() => {
               void handleCopySummary();
             }}
+            hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
             accessibilityRole="button"
             accessibilityLabel={t('annual.copy_summary')}
             style={[
@@ -697,7 +698,10 @@ export default function AnnualReportScreen() {
                 ]}
               >
                 <View style={styles.inspectorHeaderRow}>
-                  <Text style={[styles.inspectorMonthName, { color: colors.textPrimary }]}>
+                  <Text
+                    style={[styles.inspectorMonthName, { color: colors.textPrimary }]}
+                    numberOfLines={1}
+                  >
                     {getMonthNameLong(activeMonth.monthKey, language)} {report.year}
                   </Text>
                   <View
@@ -711,6 +715,7 @@ export default function AnnualReportScreen() {
                         styles.inspectorNetText,
                         { color: activeMonth.net >= 0 ? incomeColor : spendingColor },
                       ]}
+                      numberOfLines={1}
                     >
                       {activeMonth.net > 0 ? '+' : ''}
                       {formatMoney(activeMonth.net, language)}
@@ -720,26 +725,50 @@ export default function AnnualReportScreen() {
 
                 <View style={styles.inspectorMetricsRow}>
                   <View style={styles.inspectorMetricItem}>
-                    <Text style={[styles.inspectorMetricLabel, { color: colors.textMuted }]}>
+                    <Text
+                      style={[styles.inspectorMetricLabel, { color: colors.textMuted }]}
+                      numberOfLines={1}
+                    >
                       {t('filter.income')}
                     </Text>
-                    <Text style={[styles.inspectorMetricVal, { color: incomeColor }]}>
+                    <Text
+                      style={[styles.inspectorMetricVal, { color: incomeColor }]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.75}
+                    >
                       {formatMoney(activeMonth.income, language)}
                     </Text>
                   </View>
                   <View style={styles.inspectorMetricItem}>
-                    <Text style={[styles.inspectorMetricLabel, { color: colors.textMuted }]}>
+                    <Text
+                      style={[styles.inspectorMetricLabel, { color: colors.textMuted }]}
+                      numberOfLines={1}
+                    >
                       {t('filter.expense')}
                     </Text>
-                    <Text style={[styles.inspectorMetricVal, { color: spendingColor }]}>
+                    <Text
+                      style={[styles.inspectorMetricVal, { color: spendingColor }]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.75}
+                    >
                       {formatMoney(activeMonth.spending, language)}
                     </Text>
                   </View>
                   <View style={styles.inspectorMetricItem}>
-                    <Text style={[styles.inspectorMetricLabel, { color: colors.textMuted }]}>
+                    <Text
+                      style={[styles.inspectorMetricLabel, { color: colors.textMuted }]}
+                      numberOfLines={1}
+                    >
                       {t('filter.savings')}
                     </Text>
-                    <Text style={[styles.inspectorMetricVal, { color: savedColor }]}>
+                    <Text
+                      style={[styles.inspectorMetricVal, { color: savedColor }]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.75}
+                    >
                       {formatMoney(activeMonth.saved, language)}
                     </Text>
                   </View>
@@ -1020,7 +1049,7 @@ const styles = StyleSheet.create({
   },
   progressTrack: {
     height: 6,
-    borderRadius: 999,
+    borderRadius: 4,
     overflow: 'hidden',
     width: '100%',
   },
@@ -1082,6 +1111,7 @@ const styles = StyleSheet.create({
   sectionTitle: {
     fontSize: 15,
     fontWeight: '700',
+    flexShrink: 1,
   },
   legendRow: {
     flexDirection: 'row',
@@ -1114,6 +1144,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     textAlign: 'right',
     lineHeight: 12,
+    fontVariant: ['tabular-nums'],
   },
   canvasCol: {
     flex: 1,
@@ -1157,11 +1188,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    flexWrap: 'wrap',
     gap: 8,
   },
   inspectorMonthName: {
     fontSize: 14,
     fontWeight: '700',
+    flexShrink: 1,
   },
   inspectorNetPill: {
     borderRadius: 8,
@@ -1179,6 +1212,7 @@ const styles = StyleSheet.create({
   },
   inspectorMetricItem: {
     flex: 1,
+    minWidth: 0,
     gap: 2,
   },
   inspectorMetricLabel: {
@@ -1260,7 +1294,7 @@ const styles = StyleSheet.create({
   },
   tagProgressTrack: {
     height: 7,
-    borderRadius: 999,
+    borderRadius: 4,
     overflow: 'hidden',
     width: '100%',
   },

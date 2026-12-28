@@ -67,6 +67,41 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+function relativeLuminance(r: number, g: number, b: number): number {
+  const ch = (v: number) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
+}
+
+function ensureBadgeTextTone(hex: string, isDark: boolean): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return hex;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const target = isDark ? 255 : 0;
+  const amt = 0.2;
+  const toHex = (v: number) =>
+    Math.max(0, Math.min(255, Math.round(v)))
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toHex(r + (target - r) * amt)}${toHex(g + (target - g) * amt)}${toHex(b + (target - b) * amt)}`;
+}
+
+function getSwatchIconColor(hex: string): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return '#FFFFFF';
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const lum = relativeLuminance(r, g, b);
+  const darkContrast = (lum + 0.05) / (0.008 + 0.05);
+  const whiteContrast = (1.0 + 0.05) / (lum + 0.05);
+  return darkContrast > whiteContrast ? '#1C1612' : '#FFFFFF';
+}
+
 function formatShortDate(dateKey: string, language: Language): string {
   const parsed = parseDateKey(dateKey);
   if (Number.isNaN(parsed.getTime())) return dateKey;
@@ -131,7 +166,14 @@ export const StatementTransactionsDrawer: React.FC<StatementTransactionsDrawerPr
   );
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const wasOpenRef = useRef(isOpen);
+  const dialogRef = useRef<View>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
   const [overlayId] = useState(() => `statement-drawer-${nextStatementDrawerId++}`);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   if (breakdown && breakdown !== lastBreakdown) {
     setLastBreakdown(breakdown);
@@ -185,21 +227,75 @@ export const StatementTransactionsDrawer: React.FC<StatementTransactionsDrawerPr
   }, [isOpen]);
 
   useEffect(() => {
-    if (!IS_WEB || !isOpen || typeof window === 'undefined') return;
+    if (!IS_WEB || typeof document === 'undefined' || typeof window === 'undefined') return;
+    if (!isOpen) {
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev && prev.isConnected && typeof prev.focus === 'function') {
+        prev.focus();
+      }
+      return;
+    }
+
+    const focusableSelector =
+      'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
     const unregister = registerWebModalOverlay(overlayId);
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
+
+    const focusRaf = requestAnimationFrame(() => {
+      if (!isTopWebModalOverlay(overlayId)) return;
+      const dialogEl = dialogRef.current as unknown as HTMLElement | null;
+      if (!dialogEl || dialogEl.contains(document.activeElement)) return;
+      const focusables = Array.from(
+        dialogEl.querySelectorAll<HTMLElement>(focusableSelector),
+      ).filter((el) => el.getAttribute('aria-hidden') !== 'true');
+      if (focusables.length > 0) {
+        focusables[0].focus();
+      } else {
+        dialogEl.focus();
+      }
+    });
+
     const onKey = (e: KeyboardEvent) => {
       if (!isTopWebModalOverlay(overlayId)) return;
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        e.stopImmediatePropagation();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const dialogEl = dialogRef.current as unknown as HTMLElement | null;
+        if (!dialogEl) return;
+        const focusables = Array.from(
+          dialogEl.querySelectorAll<HTMLElement>(focusableSelector),
+        ).filter((el) => el.getAttribute('aria-hidden') !== 'true');
+        if (focusables.length === 0) {
+          e.preventDefault();
+          dialogEl.focus();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey) {
+          if (active === first || !dialogEl.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !dialogEl.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => {
+      cancelAnimationFrame(focusRaf);
       window.removeEventListener('keydown', onKey);
       unregister();
     };
-  }, [isOpen, onClose, overlayId]);
+  }, [isOpen, overlayId]);
 
   const tagMap = useMemo(() => new Map(tags.map((tg) => [tg.id, tg])), [tags]);
 
@@ -233,12 +329,13 @@ export const StatementTransactionsDrawer: React.FC<StatementTransactionsDrawerPr
   );
 
   const dangerColor = isDark ? colors.redDark : colors.red;
+  const dangerBadgeText = ensureBadgeTextTone(dangerColor, isDark);
   const cardFallbackColor = isDark ? colors.purpleDark : colors.purple;
-  const pillAlpha = isDark ? 0.18 : 0.13;
+  const pillAlpha = isDark ? 0.18 : 0.12;
 
   const getUrgencyStyle = (urgency: CountdownUrgency | null) => {
     if (urgency === 'today') {
-      return { bg: hexToRgba(dangerColor, pillAlpha), text: dangerColor };
+      return { bg: hexToRgba(dangerColor, pillAlpha), text: dangerBadgeText };
     }
     if (urgency === 'soon') {
       return { bg: hexToRgba(colors.amber, pillAlpha), text: colors.brandText };
@@ -279,6 +376,15 @@ export const StatementTransactionsDrawer: React.FC<StatementTransactionsDrawerPr
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
 
         <View
+          ref={dialogRef}
+          accessibilityViewIsModal
+          {...(IS_WEB
+            ? {
+                role: 'dialog',
+                'aria-modal': true,
+                tabIndex: -1,
+              }
+            : {})}
           style={[
             isDesktop ? styles.drawerDesktop : styles.sheetMobile,
             {
@@ -306,7 +412,7 @@ export const StatementTransactionsDrawer: React.FC<StatementTransactionsDrawerPr
           <View style={[styles.header, { borderBottomColor: colors.border }]}>
             <View style={styles.headerLeft}>
               <View style={[styles.cardSwatch, { backgroundColor: cardSwatchColor }]}>
-                <CardIcon size={15} color="#FFFFFF" />
+                <CardIcon size={15} color={getSwatchIconColor(cardSwatchColor)} />
               </View>
               <View style={styles.headerTitleWrap}>
                 <Text
@@ -354,6 +460,7 @@ export const StatementTransactionsDrawer: React.FC<StatementTransactionsDrawerPr
                   <Pressable
                     key={tab.key}
                     onPress={() => onChangeKind(tab.key)}
+                    hitSlop={{ top: 3, bottom: 3, left: 0, right: 0 }}
                     accessibilityRole="tab"
                     accessibilityState={{ selected: isActive }}
                     style={({ pressed }: WebPressableState) => [
@@ -397,6 +504,8 @@ export const StatementTransactionsDrawer: React.FC<StatementTransactionsDrawerPr
                 <Text
                   style={[styles.summaryTotal, { color: colors.textPrimary }]}
                   numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.75}
                 >
                   {formatCurrency(statement.total, language)}
                 </Text>
@@ -405,7 +514,7 @@ export const StatementTransactionsDrawer: React.FC<StatementTransactionsDrawerPr
               <View
                 style={[
                   styles.countPill,
-                  { backgroundColor: colors.cardBg, borderColor: colors.border },
+                  { backgroundColor: colors.cardBg },
                 ]}
               >
                 <Text style={[styles.countPillText, { color: colors.textSecondary }]}>
@@ -425,7 +534,6 @@ export const StatementTransactionsDrawer: React.FC<StatementTransactionsDrawerPr
                           statement.daysUntilClose != null && statement.daysUntilClose >= 0
                             ? getUrgencyStyle(statement.closeUrgency).bg
                             : colors.cardBg,
-                        borderColor: colors.border,
                       },
                     ]}
                   >
@@ -456,7 +564,6 @@ export const StatementTransactionsDrawer: React.FC<StatementTransactionsDrawerPr
                       styles.datePill,
                       {
                         backgroundColor: getUrgencyStyle(statement.dueUrgency).bg,
-                        borderColor: colors.border,
                       },
                     ]}
                   >
@@ -626,7 +733,7 @@ const styles = StyleSheet.create({
   grabber: {
     width: 38,
     height: 4,
-    borderRadius: 999,
+    borderRadius: 2,
   },
   header: {
     minHeight: 58,
@@ -685,8 +792,9 @@ const styles = StyleSheet.create({
   segmentTab: {
     flex: 1,
     minWidth: 0,
+    minHeight: 38,
     paddingVertical: 7,
-    paddingHorizontal: 8,
+    paddingHorizontal: 4,
     borderRadius: 7,
     alignItems: 'center',
     justifyContent: 'center',
@@ -725,7 +833,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 6,
-    borderWidth: StyleSheet.hairlineWidth,
   },
   countPillText: {
     fontSize: 12,
@@ -740,7 +847,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 4,
     borderRadius: 6,
-    borderWidth: StyleSheet.hairlineWidth,
   },
   datePillText: {
     fontSize: 11,

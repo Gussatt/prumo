@@ -77,6 +77,21 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+function ensureBadgeTextTone(hex: string, isDark: boolean): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return hex;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const target = isDark ? 255 : 0;
+  const amt = 0.2;
+  const toHex = (v: number) =>
+    Math.max(0, Math.min(255, Math.round(v)))
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toHex(r + (target - r) * amt)}${toHex(g + (target - g) * amt)}${toHex(b + (target - b) * amt)}`;
+}
+
 function parseLocaleNumber(raw: string, allowNegative: boolean): number {
   const cleaned = raw.trim().replace(/\s+/g, '');
   if (!cleaned || cleaned === '-' || cleaned === '+' || cleaned === ',' || cleaned === '.') {
@@ -243,13 +258,21 @@ export function WhatIfSimulatorPanel({
 
   const positiveColor = isDark ? colors.greenDark : colors.green;
   const negativeColor = isDark ? colors.redDark : colors.red;
-  const pillAlpha = isDark ? 0.2 : 0.13;
+  const positiveBadgeText = ensureBadgeTextTone(positiveColor, isDark);
+  const negativeBadgeText = ensureBadgeTextTone(negativeColor, isDark);
+  const pillAlpha = isDark ? 0.18 : 0.12;
 
   const impactColor =
     result.deltaEndBalance > 0
       ? positiveColor
       : result.deltaEndBalance < 0
         ? negativeColor
+        : colors.textSecondary;
+  const impactBadgeText =
+    result.deltaEndBalance > 0
+      ? positiveBadgeText
+      : result.deltaEndBalance < 0
+        ? negativeBadgeText
         : colors.textSecondary;
 
   const impactPrefix = result.deltaEndBalance > 0 ? '+' : '';
@@ -259,6 +282,7 @@ export function WhatIfSimulatorPanel({
 
   const simulatedEndColor =
     result.simulatedEndBalance < 0 ? negativeColor : colors.textPrimary;
+  const signToggleLabel = language === 'pt' ? 'Alternar sinal +/-' : 'Toggle +/-';
 
   return (
     <View
@@ -310,7 +334,7 @@ export function WhatIfSimulatorPanel({
                 ]}
               >
                 <Text
-                  style={[styles.impactPillText, { color: impactColor }]}
+                  style={[styles.impactPillText, { color: impactBadgeText }]}
                   numberOfLines={1}
                 >
                   {impactFormatted}
@@ -334,6 +358,7 @@ export function WhatIfSimulatorPanel({
               {isActive && (
                 <Pressable
                   onPress={handleReset}
+                  hitSlop={{ top: 9, bottom: 9, left: 6, right: 6 }}
                   accessibilityRole="button"
                   accessibilityLabel={t('whatif.reset')}
                   style={({ pressed }) => [
@@ -358,6 +383,7 @@ export function WhatIfSimulatorPanel({
                   <Pressable
                     key={preset.id}
                     onPress={() => handleApplyPreset(preset)}
+                    hitSlop={{ top: 8, bottom: 8, left: 3, right: 3 }}
                     accessibilityRole="button"
                     accessibilityState={{ selected: matched }}
                     style={({ pressed }) => [
@@ -389,7 +415,10 @@ export function WhatIfSimulatorPanel({
                 style={[
                   styles.inputBlock,
                   styles.purchaseBlock,
-                  { borderBottomColor: colors.border },
+                  !isDesktop && [
+                    styles.inputBlockDivider,
+                    { borderBottomColor: colors.border },
+                  ],
                 ]}
               >
                 <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>
@@ -423,7 +452,7 @@ export function WhatIfSimulatorPanel({
                           <Pressable
                             key={opt}
                             onPress={() => handleInstallmentsChange(opt)}
-                            hitSlop={6}
+                            hitSlop={{ top: 9, bottom: 9, left: 3, right: 3 }}
                             accessibilityRole="button"
                             accessibilityState={{ selected }}
                             style={[
@@ -451,13 +480,7 @@ export function WhatIfSimulatorPanel({
 
               {/* Daily Delta + Monthly Income Delta */}
               <View style={styles.deltaRow}>
-                <View
-                  style={[
-                    styles.inputBlock,
-                    styles.deltaBlock,
-                    { borderBottomColor: colors.border },
-                  ]}
-                >
+                <View style={[styles.inputBlock, styles.deltaBlock]}>
                   <Text
                     style={[styles.inputLabel, { color: colors.textSecondary }]}
                     numberOfLines={1}
@@ -467,9 +490,9 @@ export function WhatIfSimulatorPanel({
                   <View style={styles.signedInputRow}>
                     <Pressable
                       onPress={handleToggleDailySign}
-                      hitSlop={6}
+                      hitSlop={{ top: 2, bottom: 2, left: 6, right: 0 }}
                       accessibilityRole="button"
-                      accessibilityLabel="Toggle +/-"
+                      accessibilityLabel={signToggleLabel}
                       style={[
                         styles.signBtn,
                         {
@@ -503,13 +526,7 @@ export function WhatIfSimulatorPanel({
                   </View>
                 </View>
 
-                <View
-                  style={[
-                    styles.inputBlock,
-                    styles.deltaBlock,
-                    { borderBottomColor: colors.border },
-                  ]}
-                >
+                <View style={[styles.inputBlock, styles.deltaBlock]}>
                   <Text
                     style={[styles.inputLabel, { color: colors.textSecondary }]}
                     numberOfLines={1}
@@ -519,9 +536,9 @@ export function WhatIfSimulatorPanel({
                   <View style={styles.signedInputRow}>
                     <Pressable
                       onPress={handleToggleIncomeSign}
-                      hitSlop={6}
+                      hitSlop={{ top: 2, bottom: 2, left: 6, right: 0 }}
                       accessibilityRole="button"
-                      accessibilityLabel="Toggle +/-"
+                      accessibilityLabel={signToggleLabel}
                       style={[
                         styles.signBtn,
                         {
@@ -575,6 +592,7 @@ export function WhatIfSimulatorPanel({
                   style={[styles.metricValue, { color: colors.textPrimary }]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
+                  minimumFontScale={0.72}
                 >
                   {formatMoney(result.baselineEndBalance, language)}
                 </Text>
@@ -596,6 +614,7 @@ export function WhatIfSimulatorPanel({
                   style={[styles.metricValue, { color: simulatedEndColor }]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
+                  minimumFontScale={0.72}
                 >
                   {formatMoney(result.simulatedEndBalance, language)}
                 </Text>
@@ -618,9 +637,13 @@ export function WhatIfSimulatorPanel({
                   {t('whatif.impact')}
                 </Text>
                 <Text
-                  style={[styles.metricValue, { color: impactColor }]}
+                  style={[
+                    styles.metricValue,
+                    { color: isActive ? impactBadgeText : impactColor },
+                  ]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
+                  minimumFontScale={0.72}
                 >
                   {impactFormatted}
                 </Text>
@@ -640,10 +663,10 @@ export function WhatIfSimulatorPanel({
             >
               {result.firstNegativeDateKey ? (
                 <>
-                  <AlertTriangle size={14} color={negativeColor} />
+                  <AlertTriangle size={14} color={negativeBadgeText} />
                   <Text
-                    style={[styles.statusText, { color: negativeColor }]}
-                    numberOfLines={1}
+                    style={[styles.statusText, { color: negativeBadgeText }]}
+                    numberOfLines={2}
                   >
                     {t('whatif.first_negative')}{' '}
                     {formatShortDate(result.firstNegativeDateKey, language)}
@@ -651,10 +674,10 @@ export function WhatIfSimulatorPanel({
                 </>
               ) : (
                 <>
-                  <CheckCircle2 size={14} color={positiveColor} />
+                  <CheckCircle2 size={14} color={positiveBadgeText} />
                   <Text
-                    style={[styles.statusText, { color: positiveColor }]}
-                    numberOfLines={1}
+                    style={[styles.statusText, { color: positiveBadgeText }]}
+                    numberOfLines={2}
                   >
                     {t('whatif.no_negative')}
                   </Text>
@@ -683,6 +706,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   headerRow: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -753,7 +777,7 @@ const styles = StyleSheet.create({
   presetsRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 6,
+    gap: 8,
   },
   presetChip: {
     paddingHorizontal: 11,
@@ -773,9 +797,11 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   inputBlock: {
+    gap: 7,
+  },
+  inputBlockDivider: {
     paddingBottom: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    gap: 7,
   },
   purchaseBlock: {
     flex: 1.25,
@@ -810,6 +836,7 @@ const styles = StyleSheet.create({
   installmentPillText: {
     fontSize: 12,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   deltaRow: {
     flexDirection: 'row',
@@ -833,8 +860,8 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   signBtn: {
-    width: 30,
-    height: 34,
+    width: 34,
+    height: 40,
     borderRadius: 8,
     borderWidth: 1,
     alignItems: 'center',
@@ -848,7 +875,7 @@ const styles = StyleSheet.create({
   textInput: {
     flex: 1,
     minWidth: 72,
-    height: 34,
+    height: 40,
     borderRadius: 8,
     borderWidth: 1,
     paddingHorizontal: 9,
@@ -864,7 +891,7 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
     borderRadius: 12,
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
     paddingVertical: 9,
     gap: 3,
   },

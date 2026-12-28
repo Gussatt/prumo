@@ -71,6 +71,41 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+function relativeLuminance(r: number, g: number, b: number): number {
+  const ch = (v: number) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
+}
+
+function ensureBadgeTextTone(hex: string, isDark: boolean): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return hex;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const target = isDark ? 255 : 0;
+  const amt = 0.2;
+  const toHex = (v: number) =>
+    Math.max(0, Math.min(255, Math.round(v)))
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toHex(r + (target - r) * amt)}${toHex(g + (target - g) * amt)}${toHex(b + (target - b) * amt)}`;
+}
+
+function getSwatchIconColor(hex: string): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return '#FFFFFF';
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const lum = relativeLuminance(r, g, b);
+  const darkContrast = (lum + 0.05) / (0.008 + 0.05);
+  const whiteContrast = (1.0 + 0.05) / (lum + 0.05);
+  return darkContrast > whiteContrast ? '#1C1612' : '#FFFFFF';
+}
+
 function formatShortDate(dateKey: string, language: Language): string {
   const parsed = parseDateKey(dateKey);
   if (Number.isNaN(parsed.getTime())) return dateKey;
@@ -340,26 +375,26 @@ export default function CreditCardsScreen() {
   const healthyColor = isDark ? colors.greenDark : colors.green;
   const highColor = isDark ? colors.pinkDark : colors.pink;
   const cardFallbackColor = isDark ? colors.purpleDark : colors.purple;
-  const pillAlpha = isDark ? 0.18 : 0.13;
+  const pillAlpha = isDark ? 0.18 : 0.12;
+  const dangerBadgeText = ensureBadgeTextTone(dangerColor, isDark);
+  const healthyBadgeText = ensureBadgeTextTone(healthyColor, isDark);
+  const highBadgeText = ensureBadgeTextTone(highColor, isDark);
 
   const getUrgencyPalette = (urgency: CountdownUrgency) => {
     if (urgency === 'today') {
       return {
         bg: hexToRgba(dangerColor, pillAlpha),
-        border: hexToRgba(dangerColor, isDark ? 0.45 : 0.35),
-        text: dangerColor,
+        text: dangerBadgeText,
       };
     }
     if (urgency === 'soon') {
       return {
         bg: hexToRgba(colors.amber, pillAlpha),
-        border: hexToRgba(colors.amber, isDark ? 0.45 : 0.35),
         text: colors.brandText,
       };
     }
     return {
       bg: colors.surface,
-      border: colors.border,
       text: colors.textSecondary,
     };
   };
@@ -370,7 +405,7 @@ export default function CreditCardsScreen() {
         return {
           bar: healthyColor,
           badgeBg: hexToRgba(healthyColor, pillAlpha),
-          badgeText: healthyColor,
+          badgeText: healthyBadgeText,
           label: t('cards.utilization_status_healthy'),
         };
       case 'moderate':
@@ -384,14 +419,14 @@ export default function CreditCardsScreen() {
         return {
           bar: highColor,
           badgeBg: hexToRgba(highColor, pillAlpha),
-          badgeText: highColor,
+          badgeText: highBadgeText,
           label: t('cards.utilization_status_high'),
         };
       case 'over':
         return {
           bar: dangerColor,
           badgeBg: hexToRgba(dangerColor, pillAlpha),
-          badgeText: dangerColor,
+          badgeText: dangerBadgeText,
           label: t('cards.utilization_status_over'),
         };
       default:
@@ -418,7 +453,10 @@ export default function CreditCardsScreen() {
           >
             <ArrowLeft size={22} color={colors.textPrimary} />
           </Pressable>
-          <Text style={[styles.title, { color: colors.textPrimary }]}>
+          <Text
+            style={[styles.title, { color: colors.textPrimary }]}
+            numberOfLines={1}
+          >
             {t('cards.title')}
           </Text>
         </View>
@@ -468,7 +506,7 @@ export default function CreditCardsScreen() {
             {/* Unboxed Portfolio Summary */}
             <View style={styles.summaryCard}>
               <View style={styles.summaryHeaderRow}>
-                <Text style={[styles.summaryTitle, { color: colors.textMuted, fontSize: 13 }]}>
+                <Text style={[styles.summaryTitle, { color: colors.textMuted }]}>
                   {t('cards.summary_title')}
                 </Text>
                 {overview.totalClosedUnpaid > 0 && (
@@ -496,25 +534,39 @@ export default function CreditCardsScreen() {
                   isUltraNarrow && styles.summaryKpiRowWrap,
                 ]}
               >
-                <View style={styles.summaryKpiBox}>
+                <View
+                  style={[
+                    styles.summaryKpiBox,
+                    isUltraNarrow && styles.summaryKpiBoxStacked,
+                  ]}
+                >
                   <Text style={[styles.summaryKpiLabel, { color: colors.textMuted }]}>
                     {t('cards.summary_open')}
                   </Text>
                   <Text
-                    style={[styles.summaryKpiAmount, { color: colors.textPrimary, fontSize: 24 }]}
+                    style={[styles.summaryKpiAmount, { color: colors.textPrimary }]}
                     numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.75}
                   >
                     {formatCurrency(overview.totalOpen, language)}
                   </Text>
                 </View>
 
-                <View style={styles.summaryKpiBox}>
+                <View
+                  style={[
+                    styles.summaryKpiBox,
+                    isUltraNarrow && styles.summaryKpiBoxStacked,
+                  ]}
+                >
                   <Text style={[styles.summaryKpiLabel, { color: colors.textMuted }]}>
                     {t('cards.summary_next')}
                   </Text>
                   <Text
-                    style={[styles.summaryKpiAmount, { color: colors.textPrimary, fontSize: 24 }]}
+                    style={[styles.summaryKpiAmount, { color: colors.textPrimary }]}
                     numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.75}
                   >
                     {formatCurrency(overview.totalNext, language)}
                   </Text>
@@ -533,6 +585,8 @@ export default function CreditCardsScreen() {
                       <Text
                         style={[styles.utilAmounts, { color: colors.textPrimary }]}
                         numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.8}
                       >
                         {formatCurrency(overview.configuredLimitActiveBalance, language)} /{' '}
                         {formatCurrency(overview.totalConfiguredLimit, language)}
@@ -609,7 +663,7 @@ export default function CreditCardsScreen() {
                           { backgroundColor: cardSwatchColor },
                         ]}
                       >
-                        <CardIcon size={17} color="#FFFFFF" />
+                        <CardIcon size={17} color={getSwatchIconColor(cardSwatchColor)} />
                       </View>
                       <View style={styles.cardTitleCol}>
                         <View style={styles.cardNameRow}>
@@ -638,7 +692,7 @@ export default function CreditCardsScreen() {
                         ) : (
                           <Pressable
                             onPress={() => openEdit(card)}
-                            hitSlop={6}
+                            hitSlop={{ top: 12, bottom: 12, left: 6, right: 6 }}
                             style={({ pressed }) => [
                               styles.inlineSetupBtn,
                               { opacity: pressed ? 0.7 : 1 },
@@ -700,7 +754,7 @@ export default function CreditCardsScreen() {
                     <View style={styles.countdownRow}>
                       {closingCountdown && (
                         <Text
-                          style={[styles.countdownPillText, { color: colors.textMuted, fontWeight: '500' }]}
+                          style={[styles.countdownPillText, { color: colors.textMuted }]}
                           numberOfLines={1}
                         >
                           {formatClosingCountdown(
@@ -709,7 +763,13 @@ export default function CreditCardsScreen() {
                             language,
                             t,
                           )}
-                          {dueCountdown ? '  ·  ' : ''}
+                        </Text>
+                      )}
+                      {closingCountdown && dueCountdown && (
+                        <Text
+                          style={[styles.countdownPillText, { color: colors.textMuted }]}
+                        >
+                          ·
                         </Text>
                       )}
                       {dueCountdown && (
@@ -776,6 +836,8 @@ export default function CreditCardsScreen() {
                         <Text
                           style={[styles.utilAmounts, { color: colors.textPrimary }]}
                           numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.8}
                         >
                           {formatCurrency(utilization.activeBalance, language)} /{' '}
                           {formatCurrency(utilization.creditLimit, language)}
@@ -869,13 +931,12 @@ export default function CreditCardsScreen() {
 
                         <Pressable
                           onPress={() => openEdit(card)}
-                          hitSlop={6}
+                          hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
                           style={({ pressed, hovered }: WebPressableState) => [
                             styles.setLimitChip,
                             {
                               backgroundColor:
                                 hovered || pressed ? colors.brandSoft : colors.surface,
-                              borderColor: colors.border,
                             },
                           ]}
                         >
@@ -1026,6 +1087,8 @@ export default function CreditCardsScreen() {
                             },
                           ]}
                           numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.8}
                         >
                           {formatCurrency(summary.total, language)}
                         </Text>
@@ -1072,7 +1135,7 @@ export default function CreditCardsScreen() {
             <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
               {editingCard ? t('cards.edit_card') : t('cards.new_card')}
             </Text>
-            <Pressable onPress={() => setIsModalOpen(false)} hitSlop={8}>
+            <Pressable onPress={() => setIsModalOpen(false)} hitSlop={12}>
               <X size={20} color={colors.textPrimary} />
             </Pressable>
           </View>
@@ -1229,9 +1292,22 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  iconBtn: { padding: 4 },
-  title: { fontSize: 18, fontWeight: '700' },
+  headerLeft: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  iconBtn: {
+    padding: 4,
+    flexShrink: 0,
+  },
+  title: {
+    fontSize: 18,
+    fontWeight: '700',
+    flexShrink: 1,
+  },
   content: { padding: 20, paddingBottom: 80 },
   contentMobile: { paddingHorizontal: 16, paddingTop: 16 },
   emptyCard: {
@@ -1265,7 +1341,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   summaryTitle: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '700',
   },
   closedSummaryPill: {
@@ -1283,7 +1359,8 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   summaryKpiRowWrap: {
-    flexWrap: 'wrap',
+    flexDirection: 'column',
+    gap: 4,
   },
   summaryKpiBox: {
     flex: 1,
@@ -1291,12 +1368,17 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     gap: 3,
   },
+  summaryKpiBoxStacked: {
+    flex: 0,
+    minWidth: 0,
+    width: '100%',
+  },
   summaryKpiLabel: {
     fontSize: 11,
     fontWeight: '600',
   },
   summaryKpiAmount: {
-    fontSize: 17,
+    fontSize: 24,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
@@ -1380,7 +1462,7 @@ const styles = StyleSheet.create({
   },
   countdownPillText: {
     fontSize: 11,
-    fontWeight: '700',
+    fontWeight: '500',
   },
   utilSection: {
     gap: 6,
@@ -1415,15 +1497,16 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
+    flexShrink: 1,
   },
   progressTrack: {
     height: 7,
-    borderRadius: 999,
+    borderRadius: 4,
     overflow: 'hidden',
   },
   progressTrackThin: {
     height: 5,
-    borderRadius: 999,
+    borderRadius: 3,
     overflow: 'hidden',
   },
   utilFooterRow: {
@@ -1437,10 +1520,9 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   setLimitChip: {
-    paddingHorizontal: 9,
-    paddingVertical: 3,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: 8,
-    borderWidth: 1,
   },
   setLimitText: {
     fontSize: 11,
