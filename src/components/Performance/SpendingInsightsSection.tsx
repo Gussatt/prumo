@@ -11,7 +11,6 @@ import {
   ChevronRight,
   Flame,
   Minus,
-  Sparkles,
   TrendingDown,
   TrendingUp,
 } from 'lucide-react-native';
@@ -33,15 +32,6 @@ export interface SpendingInsightsSectionProps {
   onPressDailyTarget: () => void;
   onPressTag: (tagId: string) => void;
   onPressLargestOutflow: (sourceId: string) => void;
-}
-
-function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.replace('#', '');
-  if (clean.length !== 6) return `rgba(128, 128, 128, ${alpha})`;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
 function formatPercent(value: number, language: Language, signed = false): string {
@@ -71,7 +61,6 @@ export function SpendingInsightsSection({
   const fixedColor = isDark ? colors.redDark : colors.red;
   const variableColor = isDark ? colors.pinkDark : colors.pink;
   const cardColor = isDark ? colors.purpleDark : colors.purple;
-  const pillAlpha = isDark ? 0.16 : 0.13;
 
   const isCompletelyEmpty =
     !insights.hasSpendingActivity &&
@@ -84,27 +73,18 @@ export function SpendingInsightsSection({
         <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>
           {t('insights.section_title')}
         </Text>
-        <View
-          style={[
-            styles.emptyCard,
-            { backgroundColor: colors.cardBg, borderColor: colors.border },
-          ]}
-        >
-          <View style={styles.emptyHeader}>
-            <View style={[styles.emptyIconBadge, { backgroundColor: colors.brandSoft }]}>
-              <Sparkles size={16} color={colors.brandText} />
-            </View>
-            <View style={styles.emptyTextCol}>
-              <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
-                {t('insights.empty_title')}
-              </Text>
-              <Text style={[styles.emptyBody, { color: colors.textSecondary }]}>
-                {t('insights.empty_body')}
-              </Text>
-            </View>
+        <View style={[styles.emptyCard, { backgroundColor: colors.cardBg }]}>
+          <View style={styles.emptyTextCol}>
+            <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
+              {t('insights.empty_title')}
+            </Text>
+            <Text style={[styles.emptyBody, { color: colors.textSecondary }]}>
+              {t('insights.empty_body')}
+            </Text>
           </View>
           <Pressable
             onPress={onPressDailyTarget}
+            hitSlop={6}
             accessibilityRole="button"
             accessibilityLabel={t('insights.a11y_empty_cta')}
             style={({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
@@ -135,10 +115,6 @@ export function SpendingInsightsSection({
     future: { label: t('insights.status_future'), color: colors.brandText },
   };
   const burnBadge = statusConfig[burnRate.status];
-  const burnBadgeBg =
-    burnRate.status === 'no_target' || burnRate.status === 'no_activity'
-      ? colors.surface
-      : hexToRgba(burnBadge.color, pillAlpha);
 
   const burnHeroText =
     burnRate.status === 'no_target'
@@ -381,23 +357,29 @@ export function SpendingInsightsSection({
             styles.bentoCard,
             {
               backgroundColor: hovered || pressed ? colors.surface : colors.cardBg,
-              borderColor: colors.border,
             },
           ]}
         >
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardTitleGroup}>
-              <Flame size={15} color={burnBadge.color} />
-              <Text style={[styles.cardTitle, { color: colors.textPrimary }]} numberOfLines={1}>
-                {t('insights.burn_title')}
-              </Text>
-            </View>
-            <View style={[styles.pillBadge, { backgroundColor: burnBadgeBg }]}>
-              <Text style={[styles.pillBadgeText, { color: burnBadge.color }]} numberOfLines={1}>
-                {burnBadge.label}
-              </Text>
-            </View>
-          </View>
+          {({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => (
+            <>
+              <View style={styles.cardHeaderRow}>
+                <View style={styles.cardTitleGroup}>
+                  <Flame size={15} color={burnBadge.color} />
+                  <Text style={[styles.cardTitle, { color: colors.textPrimary }]} numberOfLines={1}>
+                    {t('insights.burn_title')}
+                  </Text>
+                </View>
+                <View
+                  style={[
+                    styles.pillBadge,
+                    { backgroundColor: hovered || pressed ? colors.cardBg : colors.surface },
+                  ]}
+                >
+                  <Text style={[styles.pillBadgeText, { color: burnBadge.color }]} numberOfLines={1}>
+                    {burnBadge.label}
+                  </Text>
+                </View>
+              </View>
 
           <View style={styles.cardBody}>
             <Text
@@ -443,15 +425,12 @@ export function SpendingInsightsSection({
               )}
             </View>
           </View>
+            </>
+          )}
         </Pressable>
 
         {/* Card B: Month-over-Month Trend */}
-        <View
-          style={[
-            styles.bentoCard,
-            { backgroundColor: colors.cardBg, borderColor: colors.border },
-          ]}
-        >
+        <View style={[styles.bentoCard, { backgroundColor: colors.cardBg }]}>
           <View style={styles.cardHeaderRow}>
             <View style={styles.cardTitleGroup}>
               {insights.period === 'future' ? (
@@ -529,12 +508,7 @@ export function SpendingInsightsSection({
 
       {/* Card C: Spending Breakdown & Mix (only when spending exists) */}
       {insights.hasSpendingActivity && (
-        <View
-          style={[
-            styles.breakdownCard,
-            { backgroundColor: colors.cardBg, borderColor: colors.border },
-          ]}
-        >
+        <View style={[styles.breakdownCard, { backgroundColor: colors.cardBg }]}>
           <View style={styles.breakdownHeader}>
             <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
               {t('insights.breakdown_title')}
@@ -597,6 +571,7 @@ export function SpendingInsightsSection({
           {insights.largestOutflow && (
             <Pressable
               onPress={() => onPressLargestOutflow(insights.largestOutflow!.sourceId)}
+              hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel={interpolate(t('insights.a11y_largest_outflow'), {
                 name:
@@ -650,21 +625,7 @@ const styles = StyleSheet.create({
     padding: 16,
     gap: 12,
   },
-  emptyHeader: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 12,
-  },
-  emptyIconBadge: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
   emptyTextCol: {
-    flex: 1,
     gap: 3,
   },
   emptyTitle: {
@@ -682,7 +643,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 12,
     paddingVertical: 7,
-    borderRadius: 999,
+    borderRadius: 8,
   },
   emptyCtaText: {
     fontSize: 13,
@@ -723,7 +684,7 @@ const styles = StyleSheet.create({
   pillBadge: {
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: 999,
+    borderRadius: 8,
     flexShrink: 0,
   },
   pillBadgeText: {
@@ -735,7 +696,7 @@ const styles = StyleSheet.create({
   },
   heroValue: {
     fontSize: 22,
-    fontWeight: '800',
+    fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
   burnProgressTrack: {
@@ -750,10 +711,12 @@ const styles = StyleSheet.create({
   footerPrimary: {
     fontSize: 12,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   footerSecondary: {
     fontSize: 12,
     fontWeight: '500',
+    fontVariant: ['tabular-nums'],
   },
   momHeroRow: {
     flexDirection: 'row',
@@ -772,8 +735,7 @@ const styles = StyleSheet.create({
   },
   breakdownCard: {
     marginTop: 16,
-    borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: 16,
     padding: 18,
     gap: 14,
   },
@@ -786,6 +748,7 @@ const styles = StyleSheet.create({
   breakdownTotal: {
     fontSize: 15,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   mixContainer: {
     gap: 8,
@@ -818,6 +781,7 @@ const styles = StyleSheet.create({
   mixLegendText: {
     fontSize: 12,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   tagList: {
     gap: 6,
@@ -865,10 +829,12 @@ const styles = StyleSheet.create({
   tagRowShare: {
     fontSize: 12,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   tagRowAmount: {
     fontSize: 14,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   chevronSpacer: {
     width: 14,
@@ -885,6 +851,7 @@ const styles = StyleSheet.create({
   otherTagsText: {
     fontSize: 12,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   largestRow: {
     marginTop: 2,
@@ -892,7 +859,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingBottom: 2,
     marginHorizontal: -6,
-    borderTopWidth: 1,
+    borderTopWidth: StyleSheet.hairlineWidth,
     borderRadius: 8,
     flexDirection: 'row',
     alignItems: 'center',
@@ -913,5 +880,6 @@ const styles = StyleSheet.create({
   largestAmount: {
     fontSize: 13,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
 });

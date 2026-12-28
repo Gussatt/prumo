@@ -33,7 +33,7 @@ import { BalanceMovementsDrawer, type DrawerFilterType } from '../../src/compone
 import { MovementModal } from '../../src/components/Forms/MovementModal';
 import { AnimatedProgressBar, FadeSlideIn } from '../../src/components/ui/Motion';
 import { getDirectionOffset } from '../../src/utils/motionConfig';
-import { formatCurrency, formatMonthShort } from '../../src/utils/format';
+import { formatMonthShort } from '../../src/utils/format';
 import { expandRecurringTransactions } from '../../src/utils/recurrence';
 import { computeDailyAverage } from '../../src/utils/ledgerEngine';
 import { getDateKey, parseDateKey, toDateKey } from '../../src/utils/dateKey';
@@ -208,8 +208,11 @@ function computeRemainingVirtualDaily(
 
 export default function PerformanceScreen() {
   const [currentDate, setCurrentDate] = useState(() => new Date());
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
+  const pinkColor = isDark ? colors.pinkDark : colors.pink;
+  const lightGreenColor = isDark ? colors.lightGreenDark : colors.lightGreen;
   const { language, t } = useLanguage();
+  const { formatMoney } = usePrivacy();
   const isPt = language === 'pt';
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -411,7 +414,7 @@ export default function PerformanceScreen() {
             <View
               style={[
                 styles.monthPill,
-                { borderColor: colors.border, backgroundColor: colors.surface, overflow: 'hidden' },
+                { backgroundColor: colors.surface, overflow: 'hidden' },
               ]}
             >
               <FadeSlideIn
@@ -440,7 +443,11 @@ export default function PerformanceScreen() {
             { backgroundColor: colors.bg, borderBottomColor: colors.border },
           ]}
         >
-          <Pressable onPress={() => setCurrentDate(new Date())} style={styles.todayContainer}>
+          <Pressable
+            onPress={() => setCurrentDate(new Date())}
+            style={styles.todayContainer}
+            hitSlop={6}
+          >
             <TodayCalendarIcon />
           </Pressable>
 
@@ -516,7 +523,7 @@ export default function PerformanceScreen() {
                     <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>-</Text>
                     <AppIcon name="cartao" size={14} />
                     <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>-</Text>
-                    <AppIcon name="previsao_diario" size={14} color={colors.pink} />
+                    <AppIcon name="previsao_diario" size={14} color={pinkColor} />
                   </View>
                 }
               />
@@ -528,10 +535,10 @@ export default function PerformanceScreen() {
                 math={
                   <View style={styles.mathRow}>
                     <AppIcon name="economia" size={14} />
-                    <View style={[styles.progressTrack, { borderColor: colors.lightGreen }]}>
+                    <View style={[styles.progressTrack, { backgroundColor: colors.surface }]}>
                       <AnimatedProgressBar
                         percent={clampedSavedPercent}
-                        color={colors.lightGreen}
+                        color={lightGreenColor}
                         style={styles.progressFill}
                       />
                     </View>
@@ -552,7 +559,7 @@ export default function PerformanceScreen() {
                     <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>+</Text>
                     <AppIcon name="cartao" size={14} />
                     <Text style={[styles.mathSymbol, { color: colors.textSecondary }]}>+</Text>
-                    <AppIcon name="previsao_diario" size={14} color={colors.pink} />
+                    <AppIcon name="previsao_diario" size={14} color={pinkColor} />
                   </View>
                 }
               />
@@ -571,9 +578,9 @@ export default function PerformanceScreen() {
                 }
                 subvalue={
                   <View style={[styles.mathRow, { gap: 5 }]}>
-                    <AppIcon name="previsao_diario" size={14} color={colors.pink} />
+                    <AppIcon name="previsao_diario" size={14} color={pinkColor} />
                     <Text style={[styles.metricCardSub, { color: colors.textSecondary }]}>
-                      {formatCurrency(dailyPlanned, language)}
+                      {formatMoney(dailyPlanned, language)}
                     </Text>
                   </View>
                 }
@@ -617,12 +624,7 @@ export default function PerformanceScreen() {
             <Text style={[styles.sectionHeader, { color: colors.textSecondary, marginTop: 22 }]}>
               {t('perf.movements')}
             </Text>
-            <View
-              style={[
-                styles.movementsCard,
-                { backgroundColor: colors.cardBg, borderColor: colors.border },
-              ]}
-            >
+            <View style={[styles.movementsCard, { backgroundColor: colors.cardBg }]}>
               <MovementItem
                 label={t('filter.income')}
                 value={income}
@@ -678,12 +680,11 @@ export default function PerformanceScreen() {
                 styles.forecastRowCard,
                 {
                   backgroundColor: hovered ? colors.surface : colors.cardBg,
-                  borderColor: colors.border,
                 },
               ]}
             >
               <View style={styles.movementLeft}>
-                <AppIcon name="previsao_diario" size={18} color={colors.pink} />
+                <AppIcon name="previsao_diario" size={18} color={pinkColor} />
                 <Text style={[styles.movementLabel, { color: colors.textPrimary }]}>
                   {isPt
                     ? `Meta diária x ${remainingDailyCount}`
@@ -691,7 +692,7 @@ export default function PerformanceScreen() {
                 </Text>
               </View>
               <Text style={[styles.movementValue, { color: colors.textPrimary }]}>
-                {formatCurrency(remainingVirtualDaily, language)}
+                {formatMoney(remainingVirtualDaily, language)}
               </Text>
             </Pressable>
           </View>
@@ -750,14 +751,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   desktopPageTitle: { fontSize: 20, fontWeight: '700', minWidth: 120 },
   monthPill: {
     height: 30,
     paddingHorizontal: 14,
     borderRadius: 8,
-    borderWidth: 1,
     justifyContent: 'center',
   },
   monthPillText: { fontSize: 13, fontWeight: '700' },
@@ -767,7 +767,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 20,
     paddingVertical: 14,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   todayContainer: { width: 34, height: 34, justifyContent: 'center', alignItems: 'center' },
   monthSelector: { flexDirection: 'row', alignItems: 'center', gap: 10 },
@@ -831,17 +831,17 @@ const styles = StyleSheet.create({
     gap: 5,
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: 999,
+    borderRadius: 6,
   },
   elapsedText: {
     fontSize: 12,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   progressTrack: {
     width: 96,
     height: 9,
     borderRadius: 999,
-    borderWidth: 0,
     overflow: 'hidden',
   },
   progressFill: {
@@ -850,13 +850,14 @@ const styles = StyleSheet.create({
   },
   metricCardValue: {
     fontSize: 18,
-    fontWeight: '800',
+    fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
   metricCardSub: {
     fontSize: 12.5,
     fontWeight: '600',
     marginTop: 2,
+    fontVariant: ['tabular-nums'],
   },
   movementsCard: {
     borderRadius: 16,
