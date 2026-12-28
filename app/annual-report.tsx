@@ -99,7 +99,7 @@ export default function AnnualReportScreen() {
   const [selectedMonthIndex, setSelectedMonthIndex] = useState<number | null>(null);
   const [chartPlotWidth, setChartPlotWidth] = useState(300);
 
-  const isCompactMobile = windowWidth < 460;
+  const isCompactMobile = windowWidth < 480;
   const isTwoCol = windowWidth >= 560;
 
   const report = useMemo(
@@ -270,14 +270,12 @@ export default function AnnualReportScreen() {
             onPress={() => {
               void handleCopySummary();
             }}
+            hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
             accessibilityRole="button"
             accessibilityLabel={t('annual.copy_summary')}
             style={[
               styles.copyBtn,
-              {
-                backgroundColor: colors.brandSoft,
-                borderColor: colors.border,
-              },
+              { backgroundColor: colors.brandSoft },
             ]}
           >
             <Copy size={14} color={colors.brandText} />
@@ -299,7 +297,7 @@ export default function AnnualReportScreen() {
         <View
           style={[
             styles.yearBar,
-            { backgroundColor: colors.cardBg, borderColor: colors.border },
+            { backgroundColor: colors.cardBg },
           ]}
         >
           <ScalePressable
@@ -333,12 +331,10 @@ export default function AnnualReportScreen() {
             <View
               style={[
                 styles.emptyCard,
-                { backgroundColor: colors.cardBg, borderColor: colors.border },
+                { backgroundColor: colors.cardBg },
               ]}
             >
-              <View style={[styles.emptyIconWrap, { backgroundColor: colors.brandSoft }]}>
-                <BarChart3 size={26} color={colors.brandText} />
-              </View>
+              <BarChart3 size={28} color={colors.textMuted} />
               <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
                 {selectedYear}
               </Text>
@@ -355,25 +351,18 @@ export default function AnnualReportScreen() {
                 style={[
                   styles.heroCard,
                   styles.heroCardPrimary,
-                  { backgroundColor: colors.cardBg, borderColor: colors.border },
+                  { backgroundColor: colors.cardBg },
                 ]}
               >
                 <View style={styles.cardTopRow}>
                   <Text style={[styles.metricLabel, { color: colors.textSecondary }]}>
                     {t('annual.net_result')}
                   </Text>
-                  <View
-                    style={[
-                      styles.iconChip,
-                      { backgroundColor: colors.surface },
-                    ]}
-                  >
-                    {netIsPositive ? (
-                      <ArrowUpRight size={16} color={incomeColor} />
-                    ) : (
-                      <ArrowDownRight size={16} color={spendingColor} />
-                    )}
-                  </View>
+                  {netIsPositive ? (
+                    <ArrowUpRight size={16} color={incomeColor} />
+                  ) : (
+                    <ArrowDownRight size={16} color={spendingColor} />
+                  )}
                 </View>
                 <Text
                   style={[styles.heroValue, { color: netAccentColor }]}
@@ -389,16 +378,14 @@ export default function AnnualReportScreen() {
                 style={[
                   styles.heroCard,
                   styles.heroCardSecondary,
-                  { backgroundColor: colors.cardBg, borderColor: colors.border },
+                  { backgroundColor: colors.cardBg },
                 ]}
               >
                 <View style={styles.cardTopRow}>
                   <Text style={[styles.metricLabel, { color: colors.textSecondary }]}>
                     {t('annual.savings_rate')}
                   </Text>
-                  <View style={[styles.iconChip, { backgroundColor: colors.brandSoft }]}>
-                    <PiggyBank size={16} color={colors.brandText} />
-                  </View>
+                  <PiggyBank size={16} color={colors.brandText} />
                 </View>
                 <Text style={[styles.heroValue, { color: colors.textPrimary }]}>
                   {savingsRateValue !== null ? `${savingsRateValue}%` : '—'}
@@ -418,7 +405,7 @@ export default function AnnualReportScreen() {
               <View
                 style={[
                   styles.trioCard,
-                  { backgroundColor: colors.cardBg, borderColor: colors.border },
+                  { backgroundColor: colors.cardBg },
                 ]}
               >
                 <View style={styles.trioLabelRow}>
@@ -442,7 +429,7 @@ export default function AnnualReportScreen() {
               <View
                 style={[
                   styles.trioCard,
-                  { backgroundColor: colors.cardBg, borderColor: colors.border },
+                  { backgroundColor: colors.cardBg },
                 ]}
               >
                 <View style={styles.trioLabelRow}>
@@ -467,7 +454,7 @@ export default function AnnualReportScreen() {
                 style={[
                   styles.trioCard,
                   isCompactMobile && styles.trioCardFullSpan,
-                  { backgroundColor: colors.cardBg, borderColor: colors.border },
+                  { backgroundColor: colors.cardBg },
                 ]}
               >
                 <View style={styles.trioLabelRow}>
@@ -493,7 +480,7 @@ export default function AnnualReportScreen() {
             <View
               style={[
                 styles.sectionCard,
-                { backgroundColor: colors.cardBg, borderColor: colors.border },
+                { backgroundColor: colors.cardBg },
               ]}
             >
               <View style={styles.chartHeader}>
@@ -707,17 +694,20 @@ export default function AnnualReportScreen() {
               <View
                 style={[
                   styles.inspectorStrip,
-                  { backgroundColor: colors.surface, borderColor: colors.border },
+                  { borderTopColor: colors.border },
                 ]}
               >
                 <View style={styles.inspectorHeaderRow}>
-                  <Text style={[styles.inspectorMonthName, { color: colors.textPrimary }]}>
+                  <Text
+                    style={[styles.inspectorMonthName, { color: colors.textPrimary }]}
+                    numberOfLines={1}
+                  >
                     {getMonthNameLong(activeMonth.monthKey, language)} {report.year}
                   </Text>
                   <View
                     style={[
                       styles.inspectorNetPill,
-                      { backgroundColor: colors.cardBg, borderColor: colors.border },
+                      { backgroundColor: colors.surface },
                     ]}
                   >
                     <Text
@@ -725,6 +715,7 @@ export default function AnnualReportScreen() {
                         styles.inspectorNetText,
                         { color: activeMonth.net >= 0 ? incomeColor : spendingColor },
                       ]}
+                      numberOfLines={1}
                     >
                       {activeMonth.net > 0 ? '+' : ''}
                       {formatMoney(activeMonth.net, language)}
@@ -734,26 +725,50 @@ export default function AnnualReportScreen() {
 
                 <View style={styles.inspectorMetricsRow}>
                   <View style={styles.inspectorMetricItem}>
-                    <Text style={[styles.inspectorMetricLabel, { color: colors.textMuted }]}>
+                    <Text
+                      style={[styles.inspectorMetricLabel, { color: colors.textMuted }]}
+                      numberOfLines={1}
+                    >
                       {t('filter.income')}
                     </Text>
-                    <Text style={[styles.inspectorMetricVal, { color: incomeColor }]}>
+                    <Text
+                      style={[styles.inspectorMetricVal, { color: incomeColor }]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.75}
+                    >
                       {formatMoney(activeMonth.income, language)}
                     </Text>
                   </View>
                   <View style={styles.inspectorMetricItem}>
-                    <Text style={[styles.inspectorMetricLabel, { color: colors.textMuted }]}>
+                    <Text
+                      style={[styles.inspectorMetricLabel, { color: colors.textMuted }]}
+                      numberOfLines={1}
+                    >
                       {t('filter.expense')}
                     </Text>
-                    <Text style={[styles.inspectorMetricVal, { color: spendingColor }]}>
+                    <Text
+                      style={[styles.inspectorMetricVal, { color: spendingColor }]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.75}
+                    >
                       {formatMoney(activeMonth.spending, language)}
                     </Text>
                   </View>
                   <View style={styles.inspectorMetricItem}>
-                    <Text style={[styles.inspectorMetricLabel, { color: colors.textMuted }]}>
+                    <Text
+                      style={[styles.inspectorMetricLabel, { color: colors.textMuted }]}
+                      numberOfLines={1}
+                    >
                       {t('filter.savings')}
                     </Text>
-                    <Text style={[styles.inspectorMetricVal, { color: savedColor }]}>
+                    <Text
+                      style={[styles.inspectorMetricVal, { color: savedColor }]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.75}
+                    >
                       {formatMoney(activeMonth.saved, language)}
                     </Text>
                   </View>
@@ -768,16 +783,14 @@ export default function AnnualReportScreen() {
                   <View
                     style={[
                       styles.highlightCard,
-                      { backgroundColor: colors.cardBg, borderColor: colors.border },
+                      { backgroundColor: colors.cardBg },
                     ]}
                   >
                     <View style={styles.cardTopRow}>
                       <Text style={[styles.metricLabel, { color: colors.textSecondary }]}>
                         {t('annual.best_month')}
                       </Text>
-                      <View style={[styles.iconChip, { backgroundColor: colors.surface }]}>
-                        <Award size={16} color={incomeColor} />
-                      </View>
+                      <Award size={16} color={incomeColor} />
                     </View>
                     <Text style={[styles.highlightMonth, { color: colors.textPrimary }]}>
                       {getMonthNameLong(report.bestMonth.monthKey, language)}
@@ -798,16 +811,14 @@ export default function AnnualReportScreen() {
                   <View
                     style={[
                       styles.highlightCard,
-                      { backgroundColor: colors.cardBg, borderColor: colors.border },
+                      { backgroundColor: colors.cardBg },
                     ]}
                   >
                     <View style={styles.cardTopRow}>
                       <Text style={[styles.metricLabel, { color: colors.textSecondary }]}>
                         {t('annual.heaviest_month')}
                       </Text>
-                      <View style={[styles.iconChip, { backgroundColor: colors.surface }]}>
-                        <Flame size={16} color={spendingColor} />
-                      </View>
+                      <Flame size={16} color={spendingColor} />
                     </View>
                     <Text style={[styles.highlightMonth, { color: colors.textPrimary }]}>
                       {getMonthNameLong(report.heaviestSpendingMonth.monthKey, language)}
@@ -825,7 +836,7 @@ export default function AnnualReportScreen() {
               <View
                 style={[
                   styles.sectionCard,
-                  { backgroundColor: colors.cardBg, borderColor: colors.border },
+                  { backgroundColor: colors.cardBg },
                 ]}
               >
                 <Text style={[styles.sectionTitle, { color: colors.textPrimary }]}>
@@ -901,7 +912,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   headerOuter: {
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     width: '100%',
   },
   headerInner: {
@@ -939,8 +950,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    borderRadius: 999,
-    borderWidth: 1,
+    borderRadius: 8,
     flexShrink: 0,
   },
   copyBtnText: {
@@ -961,8 +971,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 12,
     paddingVertical: 10,
-    borderRadius: 14,
-    borderWidth: 1,
+    borderRadius: 16,
   },
   yearNavBtn: {
     width: 34,
@@ -978,28 +987,21 @@ const styles = StyleSheet.create({
   },
   yearText: {
     fontSize: 18,
-    fontWeight: '800',
+    fontWeight: '700',
     letterSpacing: 0.3,
+    fontVariant: ['tabular-nums'],
   },
   emptyCard: {
-    borderWidth: 1,
-    borderRadius: 18,
+    borderRadius: 16,
     paddingVertical: 44,
     paddingHorizontal: 24,
     alignItems: 'center',
     gap: 10,
   },
-  emptyIconWrap: {
-    width: 56,
-    height: 56,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 4,
-  },
   emptyTitle: {
     fontSize: 20,
-    fontWeight: '800',
+    fontWeight: '700',
+    marginTop: 4,
   },
   emptyBody: {
     fontSize: 14,
@@ -1018,7 +1020,7 @@ const styles = StyleSheet.create({
     flexDirection: 'column',
   },
   heroCard: {
-    borderRadius: 18,
+    borderRadius: 16,
     padding: 18,
     gap: 10,
   },
@@ -1039,23 +1041,15 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     flexShrink: 1,
   },
-  iconChip: {
-    width: 30,
-    height: 30,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
   heroValue: {
     fontSize: 30,
-    fontWeight: '800',
+    fontWeight: '700',
     letterSpacing: -0.6,
     fontVariant: ['tabular-nums'],
   },
   progressTrack: {
     height: 6,
-    borderRadius: 999,
+    borderRadius: 4,
     overflow: 'hidden',
     width: '100%',
   },
@@ -1094,11 +1088,11 @@ const styles = StyleSheet.create({
   },
   trioValue: {
     fontSize: 17,
-    fontWeight: '800',
+    fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
   sectionCard: {
-    borderRadius: 18,
+    borderRadius: 16,
     padding: 18,
     gap: 14,
   },
@@ -1117,6 +1111,7 @@ const styles = StyleSheet.create({
   sectionTitle: {
     fontSize: 15,
     fontWeight: '700',
+    flexShrink: 1,
   },
   legendRow: {
     flexDirection: 'row',
@@ -1145,10 +1140,11 @@ const styles = StyleSheet.create({
   yAxisLabel: {
     position: 'absolute',
     right: 0,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '600',
     textAlign: 'right',
     lineHeight: 12,
+    fontVariant: ['tabular-nums'],
   },
   canvasCol: {
     flex: 1,
@@ -1169,7 +1165,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   xAxisLabel: {
-    fontSize: 10,
+    fontSize: 11,
   },
   hitOverlayRow: {
     position: 'absolute',
@@ -1184,22 +1180,24 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   inspectorStrip: {
-    borderRadius: 14,
-    padding: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: 14,
     gap: 10,
   },
   inspectorHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    flexWrap: 'wrap',
     gap: 8,
   },
   inspectorMonthName: {
     fontSize: 14,
     fontWeight: '700',
+    flexShrink: 1,
   },
   inspectorNetPill: {
-    borderRadius: 999,
+    borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 3,
   },
@@ -1214,6 +1212,7 @@ const styles = StyleSheet.create({
   },
   inspectorMetricItem: {
     flex: 1,
+    minWidth: 0,
     gap: 2,
   },
   inspectorMetricLabel: {
@@ -1223,22 +1222,23 @@ const styles = StyleSheet.create({
   inspectorMetricVal: {
     fontSize: 13,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   highlightCard: {
     flex: 1,
-    borderWidth: 1,
     borderRadius: 16,
     padding: 16,
     gap: 6,
   },
   highlightMonth: {
     fontSize: 18,
-    fontWeight: '800',
+    fontWeight: '700',
     marginTop: 2,
   },
   highlightAmount: {
     fontSize: 16,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   tagsList: {
     gap: 14,
@@ -1278,21 +1278,23 @@ const styles = StyleSheet.create({
   tagAmount: {
     fontSize: 14,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   shareBadge: {
     paddingHorizontal: 7,
     paddingVertical: 2,
-    borderRadius: 999,
+    borderRadius: 8,
     minWidth: 38,
     alignItems: 'center',
   },
   shareText: {
     fontSize: 11,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   tagProgressTrack: {
     height: 7,
-    borderRadius: 999,
+    borderRadius: 4,
     overflow: 'hidden',
     width: '100%',
   },

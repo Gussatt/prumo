@@ -77,6 +77,21 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+function ensureBadgeTextTone(hex: string, isDark: boolean): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return hex;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const target = isDark ? 255 : 0;
+  const amt = 0.2;
+  const toHex = (v: number) =>
+    Math.max(0, Math.min(255, Math.round(v)))
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toHex(r + (target - r) * amt)}${toHex(g + (target - g) * amt)}${toHex(b + (target - b) * amt)}`;
+}
+
 function parseLocaleNumber(raw: string, allowNegative: boolean): number {
   const cleaned = raw.trim().replace(/\s+/g, '');
   if (!cleaned || cleaned === '-' || cleaned === '+' || cleaned === ',' || cleaned === '.') {
@@ -243,13 +258,21 @@ export function WhatIfSimulatorPanel({
 
   const positiveColor = isDark ? colors.greenDark : colors.green;
   const negativeColor = isDark ? colors.redDark : colors.red;
-  const pillAlpha = isDark ? 0.2 : 0.13;
+  const positiveBadgeText = ensureBadgeTextTone(positiveColor, isDark);
+  const negativeBadgeText = ensureBadgeTextTone(negativeColor, isDark);
+  const pillAlpha = isDark ? 0.18 : 0.12;
 
   const impactColor =
     result.deltaEndBalance > 0
       ? positiveColor
       : result.deltaEndBalance < 0
         ? negativeColor
+        : colors.textSecondary;
+  const impactBadgeText =
+    result.deltaEndBalance > 0
+      ? positiveBadgeText
+      : result.deltaEndBalance < 0
+        ? negativeBadgeText
         : colors.textSecondary;
 
   const impactPrefix = result.deltaEndBalance > 0 ? '+' : '';
@@ -259,6 +282,7 @@ export function WhatIfSimulatorPanel({
 
   const simulatedEndColor =
     result.simulatedEndBalance < 0 ? negativeColor : colors.textPrimary;
+  const signToggleLabel = language === 'pt' ? 'Alternar sinal +/-' : 'Toggle +/-';
 
   return (
     <View
@@ -274,10 +298,7 @@ export function WhatIfSimulatorPanel({
       <View
         style={[
           styles.card,
-          {
-            backgroundColor: colors.cardBg,
-            borderColor: isActive ? colors.brand : colors.border,
-          },
+          { backgroundColor: colors.cardBg },
         ]}
       >
         {/* Collapsible Header Row */}
@@ -292,19 +313,10 @@ export function WhatIfSimulatorPanel({
           ]}
         >
           <View style={styles.headerLeft}>
-            <View
-              style={[
-                styles.iconBadge,
-                {
-                  backgroundColor: isActive ? colors.brandSoft : colors.surface,
-                },
-              ]}
-            >
-              <SlidersHorizontal
-                size={15}
-                color={isActive ? colors.brandText : colors.textSecondary}
-              />
-            </View>
+            <SlidersHorizontal
+              size={15}
+              color={isActive ? colors.brandText : colors.textSecondary}
+            />
             <Text
               style={[styles.headerTitle, { color: colors.textPrimary }]}
               numberOfLines={1}
@@ -322,7 +334,7 @@ export function WhatIfSimulatorPanel({
                 ]}
               >
                 <Text
-                  style={[styles.impactPillText, { color: impactColor }]}
+                  style={[styles.impactPillText, { color: impactBadgeText }]}
                   numberOfLines={1}
                 >
                   {impactFormatted}
@@ -346,14 +358,12 @@ export function WhatIfSimulatorPanel({
               {isActive && (
                 <Pressable
                   onPress={handleReset}
+                  hitSlop={{ top: 9, bottom: 9, left: 6, right: 6 }}
                   accessibilityRole="button"
                   accessibilityLabel={t('whatif.reset')}
                   style={({ pressed }) => [
                     styles.resetBtn,
-                    {
-                      backgroundColor: colors.surface,
-                      borderColor: colors.border,
-                    },
+                    { backgroundColor: colors.surface },
                     pressed && { opacity: 0.75 },
                   ]}
                 >
@@ -373,13 +383,13 @@ export function WhatIfSimulatorPanel({
                   <Pressable
                     key={preset.id}
                     onPress={() => handleApplyPreset(preset)}
+                    hitSlop={{ top: 8, bottom: 8, left: 3, right: 3 }}
                     accessibilityRole="button"
                     accessibilityState={{ selected: matched }}
                     style={({ pressed }) => [
                       styles.presetChip,
                       {
                         backgroundColor: matched ? colors.brand : colors.surface,
-                        borderColor: matched ? colors.brand : colors.border,
                       },
                       pressed && { opacity: 0.8 },
                     ]}
@@ -405,7 +415,10 @@ export function WhatIfSimulatorPanel({
                 style={[
                   styles.inputBlock,
                   styles.purchaseBlock,
-                  { backgroundColor: colors.surface, borderColor: colors.border },
+                  !isDesktop && [
+                    styles.inputBlockDivider,
+                    { borderBottomColor: colors.border },
+                  ],
                 ]}
               >
                 <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>
@@ -422,7 +435,7 @@ export function WhatIfSimulatorPanel({
                     style={[
                       styles.textInput,
                       {
-                        backgroundColor: colors.cardBg,
+                        backgroundColor: colors.surface,
                         borderColor: colors.border,
                         color: colors.textPrimary,
                       },
@@ -439,13 +452,13 @@ export function WhatIfSimulatorPanel({
                           <Pressable
                             key={opt}
                             onPress={() => handleInstallmentsChange(opt)}
+                            hitSlop={{ top: 9, bottom: 9, left: 3, right: 3 }}
                             accessibilityRole="button"
                             accessibilityState={{ selected }}
                             style={[
                               styles.installmentPill,
                               {
-                                backgroundColor: selected ? colors.primary : colors.cardBg,
-                                borderColor: selected ? colors.primary : colors.border,
+                                backgroundColor: selected ? colors.primary : colors.surface,
                               },
                             ]}
                           >
@@ -467,13 +480,7 @@ export function WhatIfSimulatorPanel({
 
               {/* Daily Delta + Monthly Income Delta */}
               <View style={styles.deltaRow}>
-                <View
-                  style={[
-                    styles.inputBlock,
-                    styles.deltaBlock,
-                    { backgroundColor: colors.surface, borderColor: colors.border },
-                  ]}
-                >
+                <View style={[styles.inputBlock, styles.deltaBlock]}>
                   <Text
                     style={[styles.inputLabel, { color: colors.textSecondary }]}
                     numberOfLines={1}
@@ -483,12 +490,13 @@ export function WhatIfSimulatorPanel({
                   <View style={styles.signedInputRow}>
                     <Pressable
                       onPress={handleToggleDailySign}
+                      hitSlop={{ top: 2, bottom: 2, left: 6, right: 0 }}
                       accessibilityRole="button"
-                      accessibilityLabel="Toggle +/-"
+                      accessibilityLabel={signToggleLabel}
                       style={[
                         styles.signBtn,
                         {
-                          backgroundColor: colors.cardBg,
+                          backgroundColor: colors.surface,
                           borderColor: colors.border,
                         },
                       ]}
@@ -509,7 +517,7 @@ export function WhatIfSimulatorPanel({
                       style={[
                         styles.textInput,
                         {
-                          backgroundColor: colors.cardBg,
+                          backgroundColor: colors.surface,
                           borderColor: colors.border,
                           color: colors.textPrimary,
                         },
@@ -518,13 +526,7 @@ export function WhatIfSimulatorPanel({
                   </View>
                 </View>
 
-                <View
-                  style={[
-                    styles.inputBlock,
-                    styles.deltaBlock,
-                    { backgroundColor: colors.surface, borderColor: colors.border },
-                  ]}
-                >
+                <View style={[styles.inputBlock, styles.deltaBlock]}>
                   <Text
                     style={[styles.inputLabel, { color: colors.textSecondary }]}
                     numberOfLines={1}
@@ -534,12 +536,13 @@ export function WhatIfSimulatorPanel({
                   <View style={styles.signedInputRow}>
                     <Pressable
                       onPress={handleToggleIncomeSign}
+                      hitSlop={{ top: 2, bottom: 2, left: 6, right: 0 }}
                       accessibilityRole="button"
-                      accessibilityLabel="Toggle +/-"
+                      accessibilityLabel={signToggleLabel}
                       style={[
                         styles.signBtn,
                         {
-                          backgroundColor: colors.cardBg,
+                          backgroundColor: colors.surface,
                           borderColor: colors.border,
                         },
                       ]}
@@ -560,7 +563,7 @@ export function WhatIfSimulatorPanel({
                       style={[
                         styles.textInput,
                         {
-                          backgroundColor: colors.cardBg,
+                          backgroundColor: colors.surface,
                           borderColor: colors.border,
                           color: colors.textPrimary,
                         },
@@ -576,7 +579,7 @@ export function WhatIfSimulatorPanel({
               <View
                 style={[
                   styles.metricCell,
-                  { backgroundColor: colors.surface, borderColor: colors.border },
+                  { backgroundColor: colors.surface },
                 ]}
               >
                 <Text
@@ -589,6 +592,7 @@ export function WhatIfSimulatorPanel({
                   style={[styles.metricValue, { color: colors.textPrimary }]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
+                  minimumFontScale={0.72}
                 >
                   {formatMoney(result.baselineEndBalance, language)}
                 </Text>
@@ -597,10 +601,7 @@ export function WhatIfSimulatorPanel({
               <View
                 style={[
                   styles.metricCell,
-                  {
-                    backgroundColor: colors.surface,
-                    borderColor: isActive ? colors.brand : colors.border,
-                  },
+                  { backgroundColor: colors.surface },
                 ]}
               >
                 <Text
@@ -613,6 +614,7 @@ export function WhatIfSimulatorPanel({
                   style={[styles.metricValue, { color: simulatedEndColor }]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
+                  minimumFontScale={0.72}
                 >
                   {formatMoney(result.simulatedEndBalance, language)}
                 </Text>
@@ -625,9 +627,6 @@ export function WhatIfSimulatorPanel({
                     backgroundColor: isActive
                       ? hexToRgba(impactColor, isDark ? 0.14 : 0.09)
                       : colors.surface,
-                    borderColor: isActive
-                      ? hexToRgba(impactColor, 0.35)
-                      : colors.border,
                   },
                 ]}
               >
@@ -638,9 +637,13 @@ export function WhatIfSimulatorPanel({
                   {t('whatif.impact')}
                 </Text>
                 <Text
-                  style={[styles.metricValue, { color: impactColor }]}
+                  style={[
+                    styles.metricValue,
+                    { color: isActive ? impactBadgeText : impactColor },
+                  ]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
+                  minimumFontScale={0.72}
                 >
                   {impactFormatted}
                 </Text>
@@ -655,18 +658,15 @@ export function WhatIfSimulatorPanel({
                   backgroundColor: result.firstNegativeDateKey
                     ? hexToRgba(negativeColor, pillAlpha)
                     : hexToRgba(positiveColor, pillAlpha),
-                  borderColor: result.firstNegativeDateKey
-                    ? hexToRgba(negativeColor, 0.3)
-                    : hexToRgba(positiveColor, 0.28),
                 },
               ]}
             >
               {result.firstNegativeDateKey ? (
                 <>
-                  <AlertTriangle size={14} color={negativeColor} />
+                  <AlertTriangle size={14} color={negativeBadgeText} />
                   <Text
-                    style={[styles.statusText, { color: negativeColor }]}
-                    numberOfLines={1}
+                    style={[styles.statusText, { color: negativeBadgeText }]}
+                    numberOfLines={2}
                   >
                     {t('whatif.first_negative')}{' '}
                     {formatShortDate(result.firstNegativeDateKey, language)}
@@ -674,10 +674,10 @@ export function WhatIfSimulatorPanel({
                 </>
               ) : (
                 <>
-                  <CheckCircle2 size={14} color={positiveColor} />
+                  <CheckCircle2 size={14} color={positiveBadgeText} />
                   <Text
-                    style={[styles.statusText, { color: positiveColor }]}
-                    numberOfLines={1}
+                    style={[styles.statusText, { color: positiveBadgeText }]}
+                    numberOfLines={2}
                   >
                     {t('whatif.no_negative')}
                   </Text>
@@ -695,7 +695,7 @@ const styles = StyleSheet.create({
   wrapper: {
     paddingHorizontal: 12,
     paddingVertical: 8,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   wrapperDesktop: {
     paddingHorizontal: 16,
@@ -703,10 +703,10 @@ const styles = StyleSheet.create({
   },
   card: {
     borderRadius: 14,
-    borderWidth: 1,
     overflow: 'hidden',
   },
   headerRow: {
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -720,13 +720,6 @@ const styles = StyleSheet.create({
     gap: 8,
     flex: 1,
     minWidth: 0,
-  },
-  iconBadge: {
-    width: 28,
-    height: 28,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   headerTitle: {
     fontSize: 14,
@@ -742,7 +735,7 @@ const styles = StyleSheet.create({
   impactPill: {
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: 999,
+    borderRadius: 8,
   },
   impactPillText: {
     fontSize: 12,
@@ -774,7 +767,7 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 999,
+    borderRadius: 8,
     flexShrink: 0,
   },
   resetText: {
@@ -784,28 +777,31 @@ const styles = StyleSheet.create({
   presetsRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 6,
+    gap: 8,
   },
   presetChip: {
     paddingHorizontal: 11,
     paddingVertical: 6,
-    borderRadius: 999,
+    borderRadius: 8,
   },
   presetText: {
     fontSize: 12,
     fontWeight: '600',
   },
   inputsGrid: {
-    gap: 8,
+    gap: 10,
   },
   inputsGridDesktop: {
     flexDirection: 'row',
     alignItems: 'stretch',
+    gap: 12,
   },
   inputBlock: {
-    borderRadius: 12,
-    padding: 10,
     gap: 7,
+  },
+  inputBlockDivider: {
+    paddingBottom: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   purchaseBlock: {
     flex: 1.25,
@@ -840,10 +836,11 @@ const styles = StyleSheet.create({
   installmentPillText: {
     fontSize: 12,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   deltaRow: {
     flexDirection: 'row',
-    gap: 8,
+    gap: 10,
     flex: 1.4,
     minWidth: 0,
   },
@@ -863,8 +860,8 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   signBtn: {
-    width: 30,
-    height: 34,
+    width: 34,
+    height: 40,
     borderRadius: 8,
     borderWidth: 1,
     alignItems: 'center',
@@ -878,7 +875,7 @@ const styles = StyleSheet.create({
   textInput: {
     flex: 1,
     minWidth: 72,
-    height: 34,
+    height: 40,
     borderRadius: 8,
     borderWidth: 1,
     paddingHorizontal: 9,
@@ -894,18 +891,18 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
     borderRadius: 12,
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
     paddingVertical: 9,
     gap: 3,
   },
   metricLabel: {
-    fontSize: 10.5,
+    fontSize: 11,
     lineHeight: 14,
     fontWeight: '600',
   },
   metricValue: {
     fontSize: 13.5,
-    fontWeight: '800',
+    fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
   statusBadge: {

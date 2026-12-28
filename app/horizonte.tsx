@@ -165,7 +165,10 @@ export default function HorizonteScreen() {
               <ChevronLeft size={28} color={colors.textPrimary} />
             )}
           </Pressable>
-          <Text style={[styles.title, { color: colors.textPrimary }]}>
+          <Text
+            style={[styles.title, { color: colors.textPrimary }]}
+            numberOfLines={1}
+          >
             {isDesktop
               ? isPt
                 ? 'Projeção de saldos'
@@ -176,10 +179,13 @@ export default function HorizonteScreen() {
             <View
               style={[
                 styles.simulatedBadge,
-                { backgroundColor: colors.brandSoft, borderColor: colors.brand },
+                { backgroundColor: colors.brandSoft },
               ]}
             >
-              <Text style={[styles.simulatedBadgeText, { color: colors.brandText }]}>
+              <Text
+                style={[styles.simulatedBadgeText, { color: colors.brandText }]}
+                numberOfLines={1}
+              >
                 {t('whatif.simulated_end')}
               </Text>
             </View>
@@ -205,6 +211,9 @@ export default function HorizonteScreen() {
               <Pressable
                 key={m}
                 onPress={() => setMobileMonthsCount(m)}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
                 style={[
                   styles.rangePill,
                   active && { backgroundColor: colors.primary },
@@ -319,23 +328,29 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerLeft: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
   },
-  iconBtn: { padding: 4 },
+  iconBtn: {
+    padding: 4,
+    flexShrink: 0,
+  },
   title: {
     fontSize: 20,
     fontWeight: '700',
+    flexShrink: 1,
   },
   simulatedBadge: {
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: 999,
-    borderWidth: 1,
+    borderRadius: 6,
+    flexShrink: 1,
   },
   simulatedBadgeText: {
     fontSize: 11,
@@ -346,12 +361,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 8,
     gap: 8,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   rangePill: {
-    paddingVertical: 6,
+    paddingVertical: 8,
     paddingHorizontal: 14,
-    borderRadius: 16,
+    borderRadius: 8,
   },
   rangeText: {
     fontSize: 13,
