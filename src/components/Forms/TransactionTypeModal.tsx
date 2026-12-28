@@ -74,7 +74,7 @@ const ADD_OPTIONS: {
 
 export const TransactionTypeModal: React.FC<Props> = ({ isOpen, onClose, onSelectType }) => {
   const router = useRouter();
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const { language } = useLanguage();
   const isPt = language === 'pt';
 
@@ -114,7 +114,7 @@ export const TransactionTypeModal: React.FC<Props> = ({ isOpen, onClose, onSelec
               },
             ]}
           >
-            <AppIcon name={opt.iconName} size={20} />
+            <AppIcon name={opt.iconName} size={20} color={isDark ? colors.bg : '#FFFFFF'} />
             <View style={styles.textCol}>
               <Text style={[styles.label, { color: colors.textPrimary }]}>
                 {isPt ? opt.ptLabel : opt.enLabel}

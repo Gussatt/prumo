@@ -180,7 +180,8 @@ const styles = StyleSheet.create({
     flexDirection: 'column',
   },
   btn: {
-    paddingVertical: 12,
+    minHeight: 44,
+    paddingVertical: 10,
     paddingHorizontal: 16,
     borderRadius: 10,
     alignItems: 'center',
@@ -192,5 +193,6 @@ const styles = StyleSheet.create({
   btnText: {
     fontSize: 15,
     fontWeight: '700',
+    textAlign: 'center',
   },
 });

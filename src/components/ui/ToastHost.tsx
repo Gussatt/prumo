@@ -166,14 +166,14 @@ const styles = StyleSheet.create({
     borderRadius: 12,
   },
   snackbarWeb: {
-    boxShadow: '0 4px 16px rgba(0, 0, 0, 0.18)',
+    boxShadow: '0 4px 12px rgba(0, 0, 0, 0.14)',
   },
   snackbarNative: {
     shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.18,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.16,
     shadowRadius: 8,
-    elevation: 12,
+    elevation: 6,
   },
   message: {
     flex: 1,
@@ -182,9 +182,12 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   actionBtn: {
+    minHeight: 28,
     paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingVertical: 6,
     borderRadius: 8,
+    justifyContent: 'center',
+    flexShrink: 0,
   },
   actionText: {
     fontSize: 14,

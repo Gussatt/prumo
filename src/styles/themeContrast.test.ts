@@ -266,6 +266,55 @@ describe('COLOR_SCHEMES WCAG 2.1 AA contrast', () => {
       }
     });
 
+    it(`${scheme.id} dark ink (#111111 and dark.bg) passes >= 4.5:1 on dark status fill tokens`, () => {
+      for (const fillKey of [
+        'greenDark',
+        'lightGreenDark',
+        'redDark',
+        'pinkDark',
+        'purpleDark',
+      ] as const) {
+        const bgHex = scheme.status[fillKey];
+        const ratioBlack = contrastRatio('#111111', bgHex);
+        const ratioDarkBg = contrastRatio(scheme.dark.bg, bgHex);
+        expect(
+          ratioBlack,
+          `${scheme.id} #111111 on status.${fillKey} (${bgHex}) = ${ratioBlack.toFixed(2)}`,
+        ).toBeGreaterThanOrEqual(WCAG_AA_MIN);
+        expect(
+          ratioDarkBg,
+          `${scheme.id} dark.bg (${scheme.dark.bg}) on status.${fillKey} (${bgHex}) = ${ratioDarkBg.toFixed(2)}`,
+        ).toBeGreaterThanOrEqual(WCAG_AA_MIN);
+      }
+    });
+
+    it(`${scheme.id} ToastHost and AppAlertHost button/message pairs pass >= 4.5:1 in light and dark modes`, () => {
+      for (const mode of ['light', 'dark'] as const) {
+        const t = scheme[mode];
+        const toastBg = mode === 'dark' ? t.surface : t.primary;
+        const toastFg = mode === 'dark' ? t.textPrimary : '#FFFFFF';
+        const toastMsgRatio = contrastRatio(toastFg, toastBg);
+        expect(
+          toastMsgRatio,
+          `${scheme.id}.${mode} ToastHost message = ${toastMsgRatio.toFixed(2)}`,
+        ).toBeGreaterThanOrEqual(WCAG_AA_MIN);
+
+        const alertPrimaryFg = mode === 'dark' ? t.bg : '#FFFFFF';
+        expect(
+          contrastRatio(alertPrimaryFg, t.primary),
+          `${scheme.id}.${mode} AppAlertHost primary`,
+        ).toBeGreaterThanOrEqual(WCAG_AA_MIN);
+        expect(
+          contrastRatio(t.textPrimary, t.surface),
+          `${scheme.id}.${mode} AppAlertHost cancel`,
+        ).toBeGreaterThanOrEqual(WCAG_AA_MIN);
+        expect(
+          contrastRatio('#FFFFFF', scheme.status.red),
+          `${scheme.id}.${mode} AppAlertHost destructive`,
+        ).toBeGreaterThanOrEqual(WCAG_AA_MIN);
+      }
+    });
+
     it(`${scheme.id} keeps semantic hue separation between green/lightGreen and red/pink`, () => {
       expect(hueDistance(scheme.status.green, scheme.status.lightGreen)).toBeGreaterThanOrEqual(10);
       expect(

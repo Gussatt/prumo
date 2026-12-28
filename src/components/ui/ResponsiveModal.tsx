@@ -360,7 +360,7 @@ export const ResponsiveModal: React.FC<ResponsiveModalProps> = ({
     >
       {!isDesktop && (
         <View style={styles.grabberRow}>
-          <View style={[styles.grabber, { backgroundColor: colors.border }]} />
+          <View style={[styles.grabber, { backgroundColor: colors.textGhost }]} />
         </View>
       )}
       {children}
@@ -503,9 +503,9 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     borderWidth: StyleSheet.hairlineWidth,
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 16 },
-    shadowRadius: 20,
-    elevation: 10,
+    shadowOffset: { width: 0, height: 8 },
+    shadowRadius: 16,
+    elevation: 8,
   },
   mobileSheet: {
     maxWidth: 540,
