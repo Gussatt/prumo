@@ -113,6 +113,7 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
   const busyRef = useRef(false);
   const isMountedRef = useRef(true);
   const visibleRef = useRef(visible);
+  const undoBannerRef = useRef<UndoBannerState | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   if (visible !== prevVisible) {
@@ -129,6 +130,10 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
       undoTimerRef.current = null;
     }
   }, []);
+
+  useEffect(() => {
+    undoBannerRef.current = undoBanner;
+  }, [undoBanner]);
 
   useEffect(() => {
     visibleRef.current = visible;
@@ -221,6 +226,7 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
   const tagMap = useMemo(() => {
     const map = new Map<string, Tag>();
     for (const tag of tags) {
+      if (tag.deletedAt || !tag.name?.trim()) continue;
       map.set(tag.id, tag);
     }
     return map;
@@ -229,6 +235,7 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
   const cardMap = useMemo(() => {
     const map = new Map<string, CreditCard>();
     for (const card of creditCards) {
+      if (card.deletedAt || !card.name?.trim()) continue;
       map.set(card.id, card);
     }
     return map;
@@ -283,10 +290,6 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
       busyRef.current = true;
       if (isMountedRef.current) setIsBusy(true);
       try {
-        if (fromInline) {
-          clearUndoTimer();
-          if (isMountedRef.current) setUndoBanner(null);
-        }
         await db.withTransactionAsync(async () => {
           const rows = await db.query<{ value: string }>(
             'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
@@ -302,6 +305,10 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
             user?.id ?? null,
           );
         });
+        if (fromInline) {
+          clearUndoTimer();
+          if (isMountedRef.current) setUndoBanner(null);
+        }
         if (user) {
           void syncNow();
         }
@@ -444,6 +451,11 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
           });
         }
 
+        if (addedKeys.length === 0) {
+          showToast({ message });
+          return;
+        }
+
         if (!isMountedRef.current || !visibleRef.current) {
           clearUndoTimer();
           showToast({
@@ -473,21 +485,19 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
     busyRef.current = true;
     if (isMountedRef.current) setIsBusy(true);
     try {
-      clearUndoTimer();
-      if (isMountedRef.current) {
-        setUndoBanner((prev) => (prev?.kind === 'ignore' ? null : prev));
-      }
       await db.withTransactionAsync(async () => {
-        await db.query<{ value: string }>(
-          'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
-          [IGNORED_DUPLICATES_CONFIG_KEY],
-        );
         await setConfigValue(
           IGNORED_DUPLICATES_CONFIG_KEY,
           serializeIgnoredDuplicatesConfig([]),
           user?.id ?? null,
         );
       });
+      if (undoBannerRef.current?.kind === 'ignore') {
+        clearUndoTimer();
+        if (isMountedRef.current) {
+          setUndoBanner(null);
+        }
+      }
       if (user) {
         void syncNow();
       }
@@ -672,6 +682,7 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
               <Pressable
                 onPress={handleCleanAll}
                 disabled={isBusy}
+                hitSlop={6}
                 accessibilityRole="button"
                 accessibilityState={{ disabled: isBusy }}
                 style={({ pressed }) => [
@@ -874,7 +885,7 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
                                 <Pressable
                                   onPress={() => handleSwapKeep(cluster, dup.id)}
                                   disabled={isBusy}
-                                  hitSlop={8}
+                                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                                   accessibilityRole="button"
                                   accessibilityLabel={interpolate(t('dupes_v2.swap_keep_a11y'), {
                                     description: dupDesc,
@@ -899,7 +910,7 @@ export const DuplicateCleanupModal: React.FC<DuplicateCleanupModalProps> = ({
                                     void handleDeleteIds([dup.id]);
                                   }}
                                   disabled={isBusy}
-                                  hitSlop={8}
+                                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                                   accessibilityRole="button"
                                   accessibilityLabel={`${t('dupes.remove_one')} ${dupDesc}`}
                                   accessibilityState={{ disabled: isBusy }}
@@ -1013,6 +1024,7 @@ const styles = StyleSheet.create({
   },
   summaryBar: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
@@ -1022,6 +1034,7 @@ const styles = StyleSheet.create({
   },
   summaryStats: {
     flex: 1,
+    minWidth: 120,
     gap: 2,
   },
   summaryCount: {
@@ -1090,8 +1103,9 @@ const styles = StyleSheet.create({
   },
   clusterHeaderActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: 10,
+    gap: 12,
   },
   ignoreClusterBtn: {
     flexDirection: 'row',
@@ -1123,7 +1137,7 @@ const styles = StyleSheet.create({
   },
   txRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'space-between',
     gap: 10,
     paddingHorizontal: 14,
@@ -1186,25 +1200,25 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   dupActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
+    flexDirection: 'column',
+    alignItems: 'flex-end',
+    gap: 6,
   },
   dupBtnGroup: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
   },
   swapBtn: {
-    minWidth: 32,
-    minHeight: 32,
+    minWidth: 36,
+    minHeight: 36,
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
   removeBtn: {
-    minWidth: 32,
-    minHeight: 32,
+    minWidth: 36,
+    minHeight: 36,
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',

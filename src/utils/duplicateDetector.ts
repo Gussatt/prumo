@@ -72,6 +72,7 @@ function canonicalizeDuplicatePairKey(rawKey: unknown): string | null {
   }
 
   if (!decA.trim() || !decB.trim()) return null;
+  if (decA === decB) return null;
   if (FORBIDDEN_CONFIG_KEYS.has(decA) || FORBIDDEN_CONFIG_KEYS.has(decB)) return null;
 
   return makeDuplicatePairKey(decA, decB);
