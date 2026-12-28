@@ -285,6 +285,7 @@ export function OnboardingModal({
                 <Pressable
                   key={idx}
                   onPress={() => setStep(idx)}
+                  hitSlop={12}
                   accessibilityRole="button"
                   accessibilityState={{ selected: idx === step }}
                   accessibilityLabel={interpolate(t('onboarding.a11y_step_dot'), {
@@ -369,8 +370,7 @@ export function OnboardingModal({
                 style={[
                   styles.amountCard,
                   {
-                    backgroundColor: colors.bg,
-                    borderColor: colors.border,
+                    backgroundColor: colors.surface,
                     opacity: keepCurrentBalance ? 0.55 : 1,
                   },
                 ]}
@@ -384,7 +384,7 @@ export function OnboardingModal({
                     style={[
                       styles.signPill,
                       {
-                        backgroundColor: !isNegativeBalance ? positiveChip.bg : 'transparent',
+                        backgroundColor: !isNegativeBalance ? positiveChip.bg : colors.bg,
                         borderColor: !isNegativeBalance ? positiveChip.border : colors.border,
                       },
                     ]}
@@ -407,7 +407,7 @@ export function OnboardingModal({
                     style={[
                       styles.signPill,
                       {
-                        backgroundColor: isNegativeBalance ? negativeChip.bg : 'transparent',
+                        backgroundColor: isNegativeBalance ? negativeChip.bg : colors.bg,
                         borderColor: isNegativeBalance ? negativeChip.border : colors.border,
                       },
                     ]}
@@ -423,7 +423,7 @@ export function OnboardingModal({
                   </Pressable>
                 </View>
 
-                <View style={styles.bigAmountRow}>
+                <View style={[styles.bigAmountRow, { borderTopColor: colors.border }]}>
                   <Text
                     style={[
                       styles.currencyPrefix,
@@ -543,7 +543,7 @@ export function OnboardingModal({
                       key={row.id}
                       style={[
                         styles.draftCard,
-                        { backgroundColor: colors.bg, borderColor: colors.border },
+                        { backgroundColor: colors.surface },
                       ]}
                     >
                       <View style={styles.draftTopRow}>
@@ -596,7 +596,7 @@ export function OnboardingModal({
                       </View>
 
                       <View style={styles.draftBottomRow}>
-                        <View style={[styles.inlineField, { borderColor: colors.border }]}>
+                        <View style={[styles.inlineField, { backgroundColor: colors.bg }]}>
                           <Text style={[styles.inlinePrefix, { color: colors.textSecondary }]}>
                             R$
                           </Text>
@@ -617,7 +617,7 @@ export function OnboardingModal({
                           />
                         </View>
 
-                        <View style={[styles.dayField, { borderColor: colors.border }]}>
+                        <View style={[styles.dayField, { backgroundColor: colors.bg }]}>
                           <Text style={[styles.inlinePrefix, { color: colors.textSecondary }]}>
                             {t('onboarding.day_label')}
                           </Text>
@@ -663,7 +663,7 @@ export function OnboardingModal({
                           style={[
                             styles.sameDayChip,
                             {
-                              backgroundColor: row.forceToday ? `${colors.brand}22` : 'transparent',
+                              backgroundColor: row.forceToday ? `${colors.brand}22` : colors.bg,
                               borderColor: row.forceToday ? colors.brand : colors.border,
                             },
                           ]}
@@ -737,7 +737,7 @@ export function OnboardingModal({
                     key={cat.id}
                     style={[
                       styles.draftCard,
-                      { backgroundColor: colors.bg, borderColor: colors.border },
+                      { backgroundColor: colors.surface },
                     ]}
                   >
                     <View style={styles.draftTopRow}>
@@ -752,7 +752,7 @@ export function OnboardingModal({
                           { color: colors.textPrimary, borderBottomColor: colors.border },
                         ]}
                       />
-                      <View style={[styles.inlineField, { borderColor: colors.border }]}>
+                      <View style={[styles.inlineField, { backgroundColor: colors.bg }]}>
                         <Text style={[styles.inlinePrefix, { color: colors.textSecondary }]}>
                           R$
                         </Text>
@@ -830,10 +830,10 @@ export function OnboardingModal({
               <View
                 style={[
                   styles.previewCard,
-                  { backgroundColor: colors.bg, borderColor: colors.border },
+                  { backgroundColor: colors.surface },
                 ]}
               >
-                <View style={styles.previewHeaderRow}>
+                <View style={[styles.previewHeaderRow, { borderBottomColor: colors.border }]}>
                   <Text style={[styles.previewTitle, { color: colors.textPrimary }]}>
                     {t('onboarding.preview_title')}
                   </Text>
@@ -973,8 +973,6 @@ const styles = StyleSheet.create({
   stepLabel: {
     fontSize: 12,
     fontWeight: '700',
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
   },
   dotsRow: {
     flexDirection: 'row',
@@ -1013,7 +1011,7 @@ const styles = StyleSheet.create({
   },
   title: {
     fontSize: 20,
-    fontWeight: '800',
+    fontWeight: '700',
   },
   subtitle: {
     fontSize: 14,
@@ -1041,8 +1039,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   amountCard: {
-    borderRadius: 16,
-    borderWidth: 1,
+    borderRadius: 12,
     padding: 16,
     gap: 14,
   },
@@ -1054,7 +1051,7 @@ const styles = StyleSheet.create({
   signPill: {
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 18,
+    borderRadius: 10,
     borderWidth: 1,
   },
   signPillText: {
@@ -1065,6 +1062,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'baseline',
     gap: 8,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
   currencyPrefix: {
     fontSize: 22,
@@ -1073,7 +1072,8 @@ const styles = StyleSheet.create({
   bigAmountInput: {
     flex: 1,
     fontSize: 34,
-    fontWeight: '800',
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
     paddingVertical: 4,
   },
   signInBtn: {
@@ -1098,7 +1098,7 @@ const styles = StyleSheet.create({
     gap: 5,
     paddingHorizontal: 11,
     paddingVertical: 7,
-    borderRadius: 18,
+    borderRadius: 10,
     borderWidth: 1,
   },
   presetChipText: {
@@ -1109,7 +1109,6 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   draftCard: {
-    borderWidth: 1,
     borderRadius: 12,
     padding: 12,
     gap: 10,
@@ -1134,7 +1133,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '600',
     paddingVertical: 4,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   removeBtn: {
     padding: 4,
@@ -1149,7 +1148,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    borderWidth: 1,
     borderRadius: 9,
     paddingHorizontal: 9,
     paddingVertical: 5,
@@ -1162,6 +1160,7 @@ const styles = StyleSheet.create({
   inlineAmountInput: {
     fontSize: 14,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
     minWidth: 70,
     paddingVertical: 0,
   },
@@ -1169,7 +1168,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    borderWidth: 1,
     borderRadius: 9,
     paddingHorizontal: 9,
     paddingVertical: 5,
@@ -1177,6 +1175,7 @@ const styles = StyleSheet.create({
   dayInput: {
     fontSize: 14,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
     minWidth: 26,
     textAlign: 'center',
     paddingVertical: 0,
@@ -1190,7 +1189,7 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 14,
+    borderRadius: 8,
     borderWidth: 1,
   },
   sameDayText: {
@@ -1215,7 +1214,7 @@ const styles = StyleSheet.create({
   divisorPill: {
     paddingHorizontal: 11,
     paddingVertical: 6,
-    borderRadius: 16,
+    borderRadius: 8,
     borderWidth: 1,
   },
   divisorPillText: {
@@ -1223,8 +1222,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   previewCard: {
-    borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: 12,
     padding: 14,
     gap: 12,
   },
@@ -1232,20 +1230,22 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    paddingBottom: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   previewTitle: {
     fontSize: 15,
-    fontWeight: '800',
+    fontWeight: '700',
   },
   statusBadge: {
     paddingHorizontal: 10,
     paddingVertical: 4,
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: 1,
   },
   statusBadgeText: {
     fontSize: 12,
-    fontWeight: '800',
+    fontWeight: '700',
   },
   previewGrid: {
     gap: 8,
@@ -1262,7 +1262,8 @@ const styles = StyleSheet.create({
   },
   previewMetricValue: {
     fontSize: 15,
-    fontWeight: '800',
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   previewBalanceBox: {
     flexDirection: 'row',
@@ -1279,7 +1280,8 @@ const styles = StyleSheet.create({
   },
   previewBalanceValue: {
     fontSize: 16,
-    fontWeight: '800',
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   footer: {
     flexDirection: 'row',
@@ -1287,7 +1289,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 20,
     paddingVertical: 14,
-    borderTopWidth: 1,
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
   secondaryBtn: {
     flexDirection: 'row',
@@ -1295,7 +1297,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 14,
     paddingVertical: 10,
-    borderRadius: 20,
+    borderRadius: 12,
     borderWidth: 1,
   },
   secondaryBtnText: {
@@ -1308,10 +1310,10 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 18,
     paddingVertical: 11,
-    borderRadius: 20,
+    borderRadius: 12,
   },
   primaryBtnText: {
     fontSize: 14,
-    fontWeight: '800',
+    fontWeight: '700',
   },
 });

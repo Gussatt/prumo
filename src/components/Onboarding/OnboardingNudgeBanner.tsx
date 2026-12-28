@@ -1,6 +1,6 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { ArrowRight, Sparkles, X } from 'lucide-react-native';
+import { ArrowRight, X } from 'lucide-react-native';
 import { useLanguage } from '../../context/LanguageContext';
 import { useAppTheme } from '../../styles/theme';
 import {
@@ -36,17 +36,12 @@ export function OnboardingNudgeBanner({
     <View
       style={[
         styles.banner,
-        { backgroundColor: colors.surface, borderColor: colors.border },
+        { backgroundColor: colors.surface },
       ]}
     >
-      <View style={styles.leftRow}>
-        <View style={[styles.iconBadge, { backgroundColor: `${colors.brand}22` }]}>
-          <Sparkles size={16} color={colors.brandText} />
-        </View>
-        <Text style={[styles.message, { color: colors.textPrimary }]}>
-          {t(messageKey)}
-        </Text>
-      </View>
+      <Text style={[styles.message, { color: colors.textPrimary }]}>
+        {t(messageKey)}
+      </Text>
 
       <View style={styles.actionsRow}>
         <Pressable
@@ -64,7 +59,7 @@ export function OnboardingNudgeBanner({
 
         <Pressable
           onPress={onDismiss}
-          hitSlop={8}
+          hitSlop={10}
           accessibilityLabel={t('common.close')}
           style={styles.dismissBtn}
         >
@@ -82,30 +77,16 @@ const styles = StyleSheet.create({
     marginBottom: 6,
     paddingHorizontal: 14,
     paddingVertical: 11,
-    borderRadius: 14,
-    borderWidth: 1,
+    borderRadius: 12,
     flexDirection: 'row',
     flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
   },
-  leftRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    flex: 1,
-    minWidth: 210,
-  },
-  iconBadge: {
-    width: 30,
-    height: 30,
-    borderRadius: 9,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   message: {
     flex: 1,
+    minWidth: 210,
     fontSize: 13,
     fontWeight: '600',
     lineHeight: 18,
@@ -121,7 +102,7 @@ const styles = StyleSheet.create({
     gap: 5,
     paddingHorizontal: 12,
     paddingVertical: 7,
-    borderRadius: 18,
+    borderRadius: 10,
   },
   ctaText: {
     fontSize: 13,

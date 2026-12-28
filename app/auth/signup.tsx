@@ -63,9 +63,13 @@ export default function SignUpScreen() {
     return () => clearInterval(timer);
   }, [lockoutSecs, rateLimiter]);
 
+  const errorColor = isDark ? colors.redDark : colors.red;
+  const greenColor = isDark ? colors.greenDark : colors.green;
+  const warningColor = isDark ? colors.amber : colors.brandText;
+
   const pwCheck = useMemo(() => validatePassword(password), [password]);
   const strengthColor =
-    pwCheck.score <= 1 ? colors.red : pwCheck.score <= 2 ? colors.yellow : colors.green;
+    pwCheck.score <= 1 ? errorColor : pwCheck.score <= 2 ? warningColor : greenColor;
 
   const resolveError = (code?: string) => {
     if (!code) return t('auth.generic_error');
@@ -161,8 +165,8 @@ export default function SignUpScreen() {
         )}
 
         {(lockoutSecs > 0 || errorMsg) && (
-          <View style={[styles.errorBox, { borderColor: colors.red }]}>
-            <Text style={[styles.errorText, { color: colors.red }]}>
+          <View style={[styles.errorBox, { borderColor: errorColor }]}>
+            <Text style={[styles.errorText, { color: errorColor }]}>
               {lockoutSecs > 0 ? resolveError(`rate_limit:${lockoutSecs}`) : errorMsg}
             </Text>
           </View>
@@ -236,10 +240,10 @@ export default function SignUpScreen() {
                 ))}
               </View>
               <View style={styles.rulesRow}>
-                <RulePill ok={pwCheck.hasMinLength} label="8+" colors={colors} />
-                <RulePill ok={pwCheck.hasUpper} label="A-Z" colors={colors} />
-                <RulePill ok={pwCheck.hasLower} label="a-z" colors={colors} />
-                <RulePill ok={pwCheck.hasNumber} label="0-9" colors={colors} />
+                <RulePill ok={pwCheck.hasMinLength} label="8+" colors={colors} isDark={isDark} />
+                <RulePill ok={pwCheck.hasUpper} label="A-Z" colors={colors} isDark={isDark} />
+                <RulePill ok={pwCheck.hasLower} label="a-z" colors={colors} isDark={isDark} />
+                <RulePill ok={pwCheck.hasNumber} label="0-9" colors={colors} isDark={isDark} />
               </View>
             </View>
           )}
@@ -270,9 +274,9 @@ export default function SignUpScreen() {
             ]}
           >
             {submitting ? (
-              <ActivityIndicator color={isDark ? '#000' : '#fff'} />
+              <ActivityIndicator color={isDark ? colors.bg : '#FFFFFF'} />
             ) : (
-              <Text style={[styles.primaryBtnText, { color: isDark ? '#000' : '#fff' }]}>
+              <Text style={[styles.primaryBtnText, { color: isDark ? colors.bg : '#FFFFFF' }]}>
                 {t('auth.signup_cta')}
               </Text>
             )}
@@ -313,7 +317,7 @@ export default function SignUpScreen() {
 
         <View style={styles.footerLink}>
           <Text style={{ color: colors.textSecondary }}>{t('auth.have_account')} </Text>
-          <Pressable onPress={() => router.replace('/auth/login')}>
+          <Pressable onPress={() => router.replace('/auth/login')} hitSlop={8}>
             <Text style={{ color: colors.textPrimary, fontWeight: '700' }}>
               {t('auth.login_cta')}
             </Text>
@@ -324,26 +328,39 @@ export default function SignUpScreen() {
   );
 }
 
-const RulePill = ({ ok, label, colors }: { ok: boolean; label: string; colors: AppColors }) => (
-  <View
-    style={[
-      styles.rulePill,
-      { borderColor: ok ? colors.green : colors.border },
-    ]}
-  >
-    {ok && <Check size={11} color={colors.green} />}
-    <Text style={{ fontSize: 11, fontWeight: '600', color: ok ? colors.green : colors.textSecondary }}>
-      {label}
-    </Text>
-  </View>
-);
+const RulePill = ({
+  ok,
+  label,
+  colors,
+  isDark,
+}: {
+  ok: boolean;
+  label: string;
+  colors: AppColors;
+  isDark: boolean;
+}) => {
+  const greenColor = isDark ? colors.greenDark : colors.green;
+  return (
+    <View
+      style={[
+        styles.rulePill,
+        { borderColor: ok ? greenColor : colors.border },
+      ]}
+    >
+      {ok && <Check size={11} color={greenColor} />}
+      <Text style={{ fontSize: 11, fontWeight: '600', color: ok ? greenColor : colors.textSecondary }}>
+        {label}
+      </Text>
+    </View>
+  );
+};
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
   topBar: { paddingHorizontal: 16, paddingVertical: 12 },
   backBtn: { padding: 4, alignSelf: 'flex-start' },
   scrollContent: { paddingHorizontal: 24, paddingBottom: 48, maxWidth: 460, width: '100%', alignSelf: 'center' },
-  title: { fontSize: 30, fontWeight: 'bold', marginTop: 8 },
+  title: { fontSize: 30, fontWeight: '700', marginTop: 8 },
   subtitle: { fontSize: 15, marginTop: 8, marginBottom: 24, lineHeight: 22 },
   banner: { padding: 12, borderRadius: 12, borderWidth: 1, marginBottom: 16 },
   bannerText: { fontSize: 13, lineHeight: 18 },
@@ -355,7 +372,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
     borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: 12,
     paddingHorizontal: 14,
     height: 54,
   },
@@ -375,19 +392,19 @@ const styles = StyleSheet.create({
   },
   primaryBtn: {
     height: 54,
-    borderRadius: 28,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 8,
   },
-  primaryBtnText: { fontSize: 17, fontWeight: 'bold' },
+  primaryBtnText: { fontSize: 17, fontWeight: '600' },
   dividerRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginVertical: 24 },
-  dividerLine: { flex: 1, height: 1 },
+  dividerLine: { flex: 1, height: StyleSheet.hairlineWidth },
   dividerText: { fontSize: 13, fontWeight: '600' },
   oauthGroup: { gap: 12 },
   oauthBtn: {
     height: 50,
-    borderRadius: 25,
+    borderRadius: 12,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',

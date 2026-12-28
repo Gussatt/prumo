@@ -116,6 +116,9 @@ export default function LoginScreen() {
     appAlert(t('common.success'), t('auth.reset_sent'));
   };
 
+  const errorColor = isDark ? colors.redDark : colors.red;
+  const greenColor = isDark ? colors.greenDark : colors.green;
+
   return (
     <KeyboardAvoidingView
       style={[styles.container, { backgroundColor: colors.bg, paddingTop: insets.top }]}
@@ -149,8 +152,8 @@ export default function LoginScreen() {
         )}
 
         {(lockoutSecs > 0 || errorMsg) && (
-          <View style={[styles.errorBox, { borderColor: colors.red }]}>
-            <Text style={[styles.errorText, { color: colors.red }]}>
+          <View style={[styles.errorBox, { borderColor: errorColor }]}>
+            <Text style={[styles.errorText, { color: errorColor }]}>
               {lockoutSecs > 0 ? resolveError(`rate_limit:${lockoutSecs}`) : errorMsg}
             </Text>
           </View>
@@ -212,9 +215,9 @@ export default function LoginScreen() {
             ]}
           >
             {submitting ? (
-              <ActivityIndicator color={isDark ? '#000' : '#fff'} />
+              <ActivityIndicator color={isDark ? colors.bg : '#FFFFFF'} />
             ) : (
-              <Text style={[styles.primaryBtnText, { color: isDark ? '#000' : '#fff' }]}>
+              <Text style={[styles.primaryBtnText, { color: isDark ? colors.bg : '#FFFFFF' }]}>
                 {t('auth.login_cta')}
               </Text>
             )}
@@ -256,7 +259,7 @@ export default function LoginScreen() {
 
         <View style={styles.footerLink}>
           <Text style={{ color: colors.textSecondary }}>{t('auth.no_account')} </Text>
-          <Pressable onPress={() => router.replace('/auth/signup')}>
+          <Pressable onPress={() => router.replace('/auth/signup')} hitSlop={8}>
             <Text style={{ color: colors.textPrimary, fontWeight: '700' }}>
               {t('auth.signup_cta')}
             </Text>
@@ -264,7 +267,7 @@ export default function LoginScreen() {
         </View>
 
         <Pressable onPress={() => router.replace('/')} style={styles.offlineBtn}>
-          <ShieldCheck size={16} color={colors.green} />
+          <ShieldCheck size={16} color={greenColor} />
           <Text style={[styles.offlineText, { color: colors.textSecondary }]}>
             {t('auth.continue_local')}
           </Text>
@@ -279,7 +282,7 @@ const styles = StyleSheet.create({
   topBar: { paddingHorizontal: 16, paddingVertical: 12 },
   backBtn: { padding: 4, alignSelf: 'flex-start' },
   scrollContent: { paddingHorizontal: 24, paddingBottom: 48, maxWidth: 460, width: '100%', alignSelf: 'center' },
-  title: { fontSize: 30, fontWeight: 'bold', marginTop: 8 },
+  title: { fontSize: 30, fontWeight: '700', marginTop: 8 },
   subtitle: { fontSize: 15, marginTop: 8, marginBottom: 24, lineHeight: 22 },
   banner: { padding: 12, borderRadius: 12, borderWidth: 1, marginBottom: 16 },
   bannerText: { fontSize: 13, lineHeight: 18 },
@@ -291,7 +294,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
     borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: 12,
     paddingHorizontal: 14,
     height: 54,
   },
@@ -300,19 +303,19 @@ const styles = StyleSheet.create({
   forgotText: { fontSize: 13, fontWeight: '600' },
   primaryBtn: {
     height: 54,
-    borderRadius: 28,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 8,
   },
-  primaryBtnText: { fontSize: 17, fontWeight: 'bold' },
+  primaryBtnText: { fontSize: 17, fontWeight: '600' },
   dividerRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginVertical: 24 },
-  dividerLine: { flex: 1, height: 1 },
+  dividerLine: { flex: 1, height: StyleSheet.hairlineWidth },
   dividerText: { fontSize: 13, fontWeight: '600' },
   oauthGroup: { gap: 12 },
   oauthBtn: {
     height: 50,
-    borderRadius: 25,
+    borderRadius: 12,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
