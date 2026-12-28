@@ -27,7 +27,7 @@ import {
   MessageSquareText,
   RefreshCw,
   Send,
-  Sparkles,
+  Tag,
   Unlink,
 } from 'lucide-react-native';
 import { useAppTheme } from '../src/styles/theme';
@@ -54,12 +54,15 @@ import type { TelegramTransactionType } from '../src/utils/telegramReceipt';
 
 function getContrastOnHex(hex: string): string {
   const clean = hex.replace('#', '');
-  if (clean.length !== 6) return '#18181B';
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.58 ? '#18181B' : '#FFFFFF';
+  if (clean.length !== 6) return '#FFFFFF';
+  const toLinear = (c: number) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  const r = toLinear(parseInt(clean.slice(0, 2), 16) / 255);
+  const g = toLinear(parseInt(clean.slice(2, 4), 16) / 255);
+  const b = toLinear(parseInt(clean.slice(4, 6), 16) / 255);
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const whiteContrast = 1.05 / (lum + 0.05);
+  const darkContrast = (lum + 0.05) / 0.055605;
+  return whiteContrast >= darkContrast ? '#FFFFFF' : '#111111';
 }
 
 const TYPE_OPTIONS: {
@@ -413,11 +416,9 @@ export default function TelegramIntegrationScreen() {
         ]}
       >
         {/* Hero Overview Card */}
-        <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+        <View style={[styles.card, { backgroundColor: colors.surface }]}>
           <View style={styles.heroHeader}>
-            <View style={[styles.heroIconWrap, { backgroundColor: colors.brandSoft }]}>
-              <Sparkles size={22} color={colors.brandText} />
-            </View>
+            <Bot size={20} color={colors.textSecondary} style={{ marginTop: 2 }} />
             <View style={{ flex: 1 }}>
               <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
                 {t('telegram.hero_title')}
@@ -429,20 +430,20 @@ export default function TelegramIntegrationScreen() {
           </View>
 
           <View style={styles.featureRow}>
-            <View style={[styles.featureChip, { backgroundColor: colors.bg, borderColor: colors.border }]}>
-              <Camera size={14} color={colors.brandText} />
+            <View style={[styles.featureChip, { backgroundColor: colors.bg }]}>
+              <Camera size={14} color={colors.textSecondary} />
               <Text style={[styles.featureChipText, { color: colors.textPrimary }]}>
                 {t('telegram.feature_screenshots')}
               </Text>
             </View>
-            <View style={[styles.featureChip, { backgroundColor: colors.bg, borderColor: colors.border }]}>
-              <MessageSquareText size={14} color={colors.brandText} />
+            <View style={[styles.featureChip, { backgroundColor: colors.bg }]}>
+              <MessageSquareText size={14} color={colors.textSecondary} />
               <Text style={[styles.featureChipText, { color: colors.textPrimary }]}>
                 {t('telegram.feature_text')}
               </Text>
             </View>
-            <View style={[styles.featureChip, { backgroundColor: colors.bg, borderColor: colors.border }]}>
-              <Sparkles size={14} color={colors.brandText} />
+            <View style={[styles.featureChip, { backgroundColor: colors.bg }]}>
+              <Tag size={14} color={colors.textSecondary} />
               <Text style={[styles.featureChipText, { color: colors.textPrimary }]}>
                 {t('telegram.feature_autotag')}
               </Text>
@@ -452,7 +453,7 @@ export default function TelegramIntegrationScreen() {
 
         {/* Auth / Connection State Card */}
         {!user ? (
-          <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <View style={[styles.card, { backgroundColor: colors.surface }]}>
             <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
               {t('telegram.login_required_title')}
             </Text>
@@ -472,11 +473,11 @@ export default function TelegramIntegrationScreen() {
             </Pressable>
           </View>
         ) : loading ? (
-          <View style={[styles.card, styles.centerCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-            <ActivityIndicator size="small" color={colors.brand} />
+          <View style={[styles.card, styles.centerCard, { backgroundColor: colors.surface }]}>
+            <ActivityIndicator size="small" color={colors.brandText} />
           </View>
         ) : schemaMissing ? (
-          <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <View style={[styles.card, { backgroundColor: colors.surface }]}>
             <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
               {t('telegram.schema_missing_title')}
             </Text>
@@ -496,7 +497,7 @@ export default function TelegramIntegrationScreen() {
             </Pressable>
           </View>
         ) : link ? (
-          <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <View style={[styles.card, { backgroundColor: colors.surface }]}>
             <View style={styles.connectedRow}>
               <CheckCircle2 size={20} color={successColor} />
               <View style={{ flex: 1 }}>
@@ -529,6 +530,7 @@ export default function TelegramIntegrationScreen() {
                   <Pressable
                     key={opt.type}
                     disabled={updatingType}
+                    hitSlop={4}
                     accessibilityRole="button"
                     accessibilityState={{ selected: active }}
                     onPress={() => void handleChangeDefaultType(opt.type)}
@@ -536,7 +538,6 @@ export default function TelegramIntegrationScreen() {
                       styles.typePill,
                       {
                         backgroundColor: active ? pillColor : colors.bg,
-                        borderColor: active ? pillColor : colors.border,
                         opacity: pressed ? 0.8 : 1,
                       },
                     ]}
@@ -565,7 +566,8 @@ export default function TelegramIntegrationScreen() {
                 disabled={syncState === 'syncing'}
                 style={({ pressed }) => [
                   styles.primaryBtn,
-                  { flex: 1, backgroundColor: colors.brand, opacity: pressed ? 0.85 : 1 },
+                  styles.actionRowBtn,
+                  { backgroundColor: colors.brand, opacity: pressed ? 0.85 : 1 },
                 ]}
               >
                 <RefreshCw size={16} color={colors.brandOn} />
@@ -577,6 +579,7 @@ export default function TelegramIntegrationScreen() {
                 onPress={handleDisconnect}
                 style={({ pressed }) => [
                   styles.dangerBtn,
+                  styles.actionRowSideBtn,
                   { borderColor: colors.border, opacity: pressed ? 0.8 : 1 },
                 ]}
               >
@@ -588,7 +591,7 @@ export default function TelegramIntegrationScreen() {
             </View>
           </View>
         ) : (
-          <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <View style={[styles.card, { backgroundColor: colors.surface }]}>
             <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
               {t('telegram.connect_title')}
             </Text>
@@ -597,7 +600,7 @@ export default function TelegramIntegrationScreen() {
             </Text>
 
             {pairing ? (
-              <View style={[styles.codeBox, { backgroundColor: colors.bg, borderColor: colors.brand }]}>
+              <View style={[styles.codeBox, { backgroundColor: colors.bg, borderColor: colors.border }]}>
                 <Text style={[styles.codeHint, { color: colors.textSecondary }]}>
                   {t('telegram.send_command_hint')}
                 </Text>
@@ -613,7 +616,8 @@ export default function TelegramIntegrationScreen() {
                     onPress={() => void handleCopyCommand(pairing.command)}
                     style={({ pressed }) => [
                       styles.primaryBtn,
-                      { flex: 1, backgroundColor: colors.brand, opacity: pressed ? 0.85 : 1 },
+                      styles.actionRowBtn,
+                      { backgroundColor: colors.brand, opacity: pressed ? 0.85 : 1 },
                     ]}
                   >
                     <Copy size={15} color={colors.brandOn} />
@@ -626,6 +630,7 @@ export default function TelegramIntegrationScreen() {
                       onPress={() => void handleOpenDeepLink(pairing.deepLink!)}
                       style={({ pressed }) => [
                         styles.secondaryBtn,
+                        styles.actionRowSideBtn,
                         { borderColor: colors.border, opacity: pressed ? 0.8 : 1 },
                       ]}
                     >
@@ -678,7 +683,7 @@ export default function TelegramIntegrationScreen() {
 
         {/* Recent Telegram Imports */}
         {user && !schemaMissing && (
-          <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <View style={[styles.card, { backgroundColor: colors.surface }]}>
             <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
               {t('telegram.recent_imports')}
             </Text>
@@ -703,18 +708,16 @@ export default function TelegramIntegrationScreen() {
                         styles.importRow,
                         {
                           borderTopColor: colors.border,
-                          borderTopWidth: idx === 0 ? 0 : 1,
+                          borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
                           opacity: pressed ? 0.75 : 1,
                         },
                       ]}
                     >
-                      <View style={[styles.importIcon, { backgroundColor: colors.bg }]}>
-                        {imp.sourceKind === 'text' ? (
-                          <MessageSquareText size={16} color={colors.textSecondary} />
-                        ) : (
-                          <Camera size={16} color={colors.brandText} />
-                        )}
-                      </View>
+                      {imp.sourceKind === 'text' ? (
+                        <MessageSquareText size={16} color={colors.textSecondary} />
+                      ) : (
+                        <Camera size={16} color={colors.textSecondary} />
+                      )}
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text
                           numberOfLines={1}
@@ -733,7 +736,10 @@ export default function TelegramIntegrationScreen() {
                             </Text>
                           )}
                           {imp.aiProvider && (
-                            <Text style={[styles.importProvider, { color: colors.textMuted }]}>
+                            <Text
+                              numberOfLines={1}
+                              style={[styles.importProvider, { color: colors.textMuted, flexShrink: 1 }]}
+                            >
                               • {imp.aiProvider}
                             </Text>
                           )}
@@ -749,9 +755,9 @@ export default function TelegramIntegrationScreen() {
         )}
 
         {/* In-App Receipt / SMS Quick-Paste Parser */}
-        <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+        <View style={[styles.card, { backgroundColor: colors.surface }]}>
           <View style={styles.heroHeader}>
-            <ClipboardPaste size={18} color={colors.brandText} />
+            <ClipboardPaste size={18} color={colors.textSecondary} />
             <View style={{ flex: 1 }}>
               <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
                 {t('telegram.paste_title')}
@@ -785,7 +791,14 @@ export default function TelegramIntegrationScreen() {
                 <Text numberOfLines={1} style={[styles.importDesc, { color: colors.textPrimary }]}>
                   {parsedPaste.description}
                 </Text>
-                <Text style={[styles.importProvider, { color: colors.textSecondary, marginTop: 2 }]}>
+                <Text
+                  numberOfLines={2}
+                  style={[
+                    styles.importProvider,
+                    styles.pastePreviewMeta,
+                    { color: colors.textSecondary },
+                  ]}
+                >
                   {formatCurrency(parsedPaste.amount, language)}
                   {parsedPaste.tagName ? ` • ${parsedPaste.tagName}` : ''}
                   {parsedPaste.cardName ? ` • ${parsedPaste.cardName}` : ''}
@@ -809,14 +822,14 @@ export default function TelegramIntegrationScreen() {
         </View>
 
         {/* Collapsible Setup & Usage Guide */}
-        <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+        <View style={[styles.card, { backgroundColor: colors.surface }]}>
           <Pressable
             onPress={() => setShowGuide((prev) => !prev)}
             accessibilityRole="button"
             style={styles.guideHeader}
           >
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
-              <Send size={16} color={colors.brandText} />
+              <Send size={16} color={colors.textSecondary} />
               <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
                 {t('telegram.guide_title')}
               </Text>
@@ -858,7 +871,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 16,
     paddingVertical: 14,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   backBtn: { padding: 4, width: 32 },
   headerTitleWrap: {
@@ -891,13 +904,6 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     gap: 12,
   },
-  heroIconWrap: {
-    width: 42,
-    height: 42,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   cardTitle: { fontSize: 16, fontWeight: '700' },
   cardSubtitle: { fontSize: 13, lineHeight: 19, marginTop: 2 },
   featureRow: {
@@ -912,7 +918,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 999,
+    borderRadius: 8,
   },
   featureChipText: { fontSize: 12, fontWeight: '600' },
   connectedRow: {
@@ -932,9 +938,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
+    minHeight: 38,
     paddingHorizontal: 11,
-    paddingVertical: 7,
-    borderRadius: 999,
+    paddingVertical: 8,
+    borderRadius: 8,
   },
   typePillText: { fontSize: 12, fontWeight: '700' },
   actionRow: {
@@ -943,12 +950,23 @@ const styles = StyleSheet.create({
     gap: 10,
     marginTop: 12,
   },
+  actionRowBtn: {
+    flexGrow: 1,
+    flexBasis: 140,
+    marginTop: 0,
+  },
+  actionRowSideBtn: {
+    flexGrow: 1,
+    flexBasis: 110,
+    marginTop: 0,
+  },
   primaryBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    paddingVertical: 12,
+    minHeight: 44,
+    paddingVertical: 11,
     paddingHorizontal: 16,
     borderRadius: 12,
     marginTop: 12,
@@ -959,6 +977,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
+    minHeight: 44,
     paddingVertical: 11,
     paddingHorizontal: 14,
     borderRadius: 12,
@@ -971,7 +990,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    paddingVertical: 12,
+    minHeight: 44,
+    paddingVertical: 11,
     paddingHorizontal: 14,
     borderRadius: 12,
     borderWidth: 1,
@@ -982,14 +1002,15 @@ const styles = StyleSheet.create({
     marginTop: 14,
     padding: 14,
     borderRadius: 14,
-    borderWidth: 1.5,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   codeHint: { fontSize: 12, fontWeight: '600', textAlign: 'center' },
   codeText: {
-    fontSize: 22,
-    fontWeight: '800',
+    fontSize: 19,
+    fontWeight: '700',
     textAlign: 'center',
-    letterSpacing: 1.5,
+    letterSpacing: 1,
+    fontVariant: ['tabular-nums'],
     marginTop: 6,
   },
   codeExpiry: { fontSize: 11, textAlign: 'center', marginTop: 4 },
@@ -1001,27 +1022,23 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingVertical: 10,
   },
-  importIcon: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   importDesc: { fontSize: 14, fontWeight: '600' },
   importMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
-  importAmount: { fontSize: 12, fontWeight: '700' },
+  importAmount: { fontSize: 12, fontWeight: '700', fontVariant: ['tabular-nums'] },
   importProvider: { fontSize: 11 },
+  pastePreviewMeta: { marginTop: 2, fontVariant: ['tabular-nums'] },
   statusPill: {
     paddingHorizontal: 8,
     paddingVertical: 4,
-    borderRadius: 999,
+    borderRadius: 8,
+    flexShrink: 0,
   },
   statusPillText: { fontSize: 11, fontWeight: '700' },
   guideHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    minHeight: 44,
   },
   guideBody: {
     marginTop: 12,
@@ -1048,8 +1065,10 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   pasteSaveBtn: {
+    minHeight: 44,
+    justifyContent: 'center',
     paddingHorizontal: 14,
-    paddingVertical: 9,
+    paddingVertical: 10,
     borderRadius: 10,
   },
   pasteSaveText: { fontSize: 13, fontWeight: '700' },

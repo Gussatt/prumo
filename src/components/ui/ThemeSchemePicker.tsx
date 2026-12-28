@@ -46,16 +46,19 @@ export const ThemeSchemePicker: React.FC<ThemeSchemePickerProps> = ({
         <View
           style={[
             styles.modeTrack,
-            { backgroundColor: colors.surface, borderColor: colors.border },
+            { backgroundColor: colors.surface },
           ]}
         >
           <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: isDark }}
+            hitSlop={4}
             onPress={() => {
               if (!isDark) toggleTheme();
             }}
             style={[
               styles.modeBtn,
-              isDark && { backgroundColor: colors.cardBg, borderColor: colors.border, borderWidth: 1 },
+              isDark && { backgroundColor: colors.cardBg },
             ]}
           >
             <Moon size={14} color={isDark ? colors.brandText : colors.textSecondary} />
@@ -70,12 +73,15 @@ export const ThemeSchemePicker: React.FC<ThemeSchemePickerProps> = ({
           </Pressable>
 
           <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: !isDark }}
+            hitSlop={4}
             onPress={() => {
               if (isDark) toggleTheme();
             }}
             style={[
               styles.modeBtn,
-              !isDark && { backgroundColor: colors.cardBg, borderColor: colors.border, borderWidth: 1 },
+              !isDark && { backgroundColor: colors.cardBg },
             ]}
           >
             <Sun size={14} color={!isDark ? colors.brandText : colors.textSecondary} />
@@ -92,7 +98,7 @@ export const ThemeSchemePicker: React.FC<ThemeSchemePickerProps> = ({
       )}
 
       {/* 5 Color Scheme Cards */}
-      <View style={styles.list}>
+      <View style={[styles.list, compact && styles.listCompact]}>
         {COLOR_SCHEME_LIST.map((scheme) => {
           const selected = scheme.id === colorScheme;
           const surfaceSet = isDark ? scheme.dark : scheme.light;
@@ -101,6 +107,8 @@ export const ThemeSchemePicker: React.FC<ThemeSchemePickerProps> = ({
           return (
             <Pressable
               key={scheme.id}
+              accessibilityRole="radio"
+              accessibilityState={{ selected }}
               accessibilityLabel={isPt ? scheme.ptName : scheme.enName}
               onPress={() => setColorScheme(scheme.id)}
               style={({
@@ -109,12 +117,17 @@ export const ThemeSchemePicker: React.FC<ThemeSchemePickerProps> = ({
               }: PressableStateCallbackType & { hovered?: boolean }) => [
                 styles.schemeRow,
                 {
-                  borderColor: selected ? colors.brand : colors.border,
+                  borderWidth: compact ? 0 : 1,
+                  borderColor: !compact && selected ? colors.brand : 'transparent',
                   backgroundColor: selected
                     ? colors.brandSoft
                     : hovered || pressed
-                      ? colors.surface
-                      : colors.cardBg,
+                      ? compact
+                        ? colors.bg
+                        : colors.surface
+                      : compact
+                        ? 'transparent'
+                        : colors.cardBg,
                 },
               ]}
             >
@@ -189,7 +202,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     padding: 4,
     borderRadius: 12,
-    borderWidth: 1,
     gap: 4,
   },
   modeBtn: {
@@ -198,7 +210,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    paddingVertical: 8,
+    minHeight: 40,
+    paddingVertical: 9,
     borderRadius: 9,
   },
   modeLabel: {
@@ -208,6 +221,9 @@ const styles = StyleSheet.create({
   list: {
     gap: 8,
   },
+  listCompact: {
+    gap: 4,
+  },
   schemeRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -215,7 +231,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     borderRadius: 12,
-    borderWidth: 1.5,
   },
   swatches: {
     flexDirection: 'row',

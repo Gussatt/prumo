@@ -75,7 +75,7 @@ function interpolate(template: string, vars: Record<string, string>): string {
 
 export default function TagsScreen() {
   const router = useRouter();
-  const { colors, isDark } = useAppTheme();
+  const { colors, isDark, colorScheme } = useAppTheme();
   const { language, t } = useLanguage();
   const { hideBalances, formatMoney } = usePrivacy();
   const { user, syncNow } = useAuth();
@@ -83,6 +83,7 @@ export default function TagsScreen() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const isDesktop = width >= DESKTOP_BREAKPOINT;
+  const isNarrow = width < 360;
 
   const [currentDate, setCurrentDate] = useState(() => new Date());
   const [searchQuery, setSearchQuery] = useState('');
@@ -144,10 +145,12 @@ export default function TagsScreen() {
     [transactions, tags, currentDate],
   );
 
-  const sparklineWidth = isDesktop ? 76 : 60;
+  const sparklineWidth = isDesktop ? 76 : isNarrow ? 44 : 60;
   const overColor = isDark ? colors.redDark : colors.red;
-  const overTextColor = isDark ? colors.redDark : '#BE123C';
-  const warningColor = isDark ? colors.amber : '#B45309';
+  const overTextColor = overColor;
+  // Use warm amber/brown tones for budget warnings across all schemes (avoiding green in matcha / red in berry / blue in cobalt).
+  const warningColor =
+    colorScheme === 'mango' ? colors.brandText : isDark ? colors.amber : colors.pink;
 
   const filteredTags = useMemo(
     () => tags.filter((tg) => tg.name.toLowerCase().includes(searchQuery.toLowerCase())),
@@ -382,7 +385,7 @@ export default function TagsScreen() {
             <View
               style={[
                 styles.monthPill,
-                { borderColor: colors.border, backgroundColor: colors.surface, overflow: 'hidden' },
+                { backgroundColor: colors.surface, overflow: 'hidden' },
               ]}
             >
               <FadeSlideIn
@@ -421,6 +424,7 @@ export default function TagsScreen() {
             accessibilityLabel={t('desktop.go_today')}
             onPress={() => setCurrentDate(new Date())}
             style={styles.todayContainer}
+            hitSlop={6}
           >
             <TodayCalendarIcon />
           </Pressable>
@@ -486,7 +490,7 @@ export default function TagsScreen() {
             <View
               style={[
                 styles.searchContainer,
-                { backgroundColor: colors.surface, borderColor: colors.border },
+                { backgroundColor: colors.surface },
               ]}
             >
               <Search size={17} color={colors.textSecondary} style={styles.searchIcon} />
@@ -500,7 +504,9 @@ export default function TagsScreen() {
             </View>
 
             <Pressable
+              accessibilityRole="button"
               accessibilityLabel={isPt ? 'Nova tag' : t('tags.create')}
+              hitSlop={4}
               onPress={() => {
                 setSelectedTag(undefined);
                 setIsModalOpen(true);
@@ -509,7 +515,6 @@ export default function TagsScreen() {
                 styles.addIconBtn,
                 {
                   backgroundColor: colors.surface,
-                  borderColor: colors.border,
                   opacity: pressed ? 0.75 : 1,
                 },
               ]}
@@ -523,17 +528,10 @@ export default function TagsScreen() {
             <View
               style={[
                 styles.emptyCardState,
-                { backgroundColor: colors.cardBg, borderColor: colors.border },
+                { backgroundColor: colors.cardBg },
               ]}
             >
-              <View
-                style={[
-                  styles.emptyIconCircle,
-                  { backgroundColor: colors.surface, borderColor: colors.border },
-                ]}
-              >
-                <TagIcon size={22} color={colors.brandText} />
-              </View>
+              <TagIcon size={24} color={colors.textSecondary} style={{ marginBottom: 4 }} />
               <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
                 {t('tags.empty_title')}
               </Text>
@@ -564,28 +562,39 @@ export default function TagsScreen() {
             <View
               style={[
                 styles.listCard,
-                { backgroundColor: colors.cardBg, borderColor: colors.border },
+                { backgroundColor: colors.cardBg },
               ]}
             >
               <View style={[styles.listHeaderRow, { borderBottomColor: colors.border }]}>
-                <Text style={[styles.listHeaderTag, { color: colors.textMuted }]}>
-                  {t('charts.tag_col')}
-                </Text>
-                <Text
+                <View
                   style={[
-                    styles.listHeaderSpark,
-                    { color: colors.textMuted, width: sparklineWidth },
+                    styles.listHeaderInner,
+                    isNarrow && styles.listHeaderInnerNarrow,
                   ]}
-                  numberOfLines={1}
                 >
-                  {t('charts.sparkline_col')}
-                </Text>
-                <Text
-                  style={[styles.listHeaderAmount, { color: colors.textMuted }]}
-                  numberOfLines={1}
-                >
-                  {formatMonthShort(currentDate, language)}
-                </Text>
+                  <Text style={[styles.listHeaderTag, { color: colors.textMuted }]}>
+                    {t('charts.tag_col')}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.listHeaderSpark,
+                      { color: colors.textMuted, width: sparklineWidth },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {t('charts.sparkline_col')}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.listHeaderAmount,
+                      { color: colors.textMuted },
+                      isNarrow && styles.tagAmountNarrow,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {formatMonthShort(currentDate, language)}
+                  </Text>
+                </View>
                 <View style={styles.listHeaderDotsSpacer} />
               </View>
 
@@ -635,7 +644,7 @@ export default function TagsScreen() {
 
                 const rowMainContent = (
                   <>
-                    <View style={styles.tagInfo}>
+                    <View style={[styles.tagInfo, isNarrow && styles.tagInfoNarrow]}>
                       <TagTrapezoid color={tag.color || '#ADE695'} size={18} />
                       <View style={styles.tagNameCol}>
                         <Text
@@ -667,7 +676,11 @@ export default function TagsScreen() {
                     )}
 
                     <Text
-                      style={[styles.tagAmount, { color: colors.textPrimary }]}
+                      style={[
+                        styles.tagAmount,
+                        { color: colors.textPrimary },
+                        isNarrow && styles.tagAmountNarrow,
+                      ]}
                       numberOfLines={1}
                     >
                       {formattedAmount}
@@ -682,7 +695,8 @@ export default function TagsScreen() {
                       styles.tagRow,
                       {
                         borderBottomColor: colors.border,
-                        borderBottomWidth: idx < filteredTags.length - 1 ? 1 : 0,
+                        borderBottomWidth:
+                          idx < filteredTags.length - 1 ? StyleSheet.hairlineWidth : 0,
                       },
                     ]}
                   >
@@ -699,6 +713,7 @@ export default function TagsScreen() {
                         hovered,
                       }: PressableStateCallbackType & { hovered?: boolean }) => [
                         budgetProgress ? styles.tagMainPressWithBudget : styles.tagMainPress,
+                        isNarrow && styles.tagMainPressNarrow,
                         {
                           opacity: pressed ? 0.75 : 1,
                           backgroundColor: hovered ? colors.surface : 'transparent',
@@ -707,14 +722,16 @@ export default function TagsScreen() {
                     >
                       {budgetProgress ? (
                         <View style={styles.tagMainCol}>
-                          <View style={styles.tagMainRow}>{rowMainContent}</View>
+                          <View style={[styles.tagMainRow, isNarrow && styles.tagMainRowNarrow]}>
+                            {rowMainContent}
+                          </View>
                           <View style={styles.budgetSection}>
                             <View style={[styles.budgetTrack, { backgroundColor: colors.surface }]}>
                               <AnimatedProgressBar
                                 percent={budgetProgress.clampedPercent}
                                 color={budgetBarColor}
                                 height={3}
-                                borderRadius={999}
+                                borderRadius={2}
                               />
                             </View>
                             <View style={styles.budgetCaptionRow}>
@@ -868,7 +885,7 @@ export default function TagsScreen() {
                           onPress={() => {
                             void handleApplySuggestion(cluster, matchedTag.id);
                           }}
-                          hitSlop={4}
+                          hitSlop={5}
                           style={({ pressed }) => [
                             styles.suggestActionPill,
                             {
@@ -897,7 +914,7 @@ export default function TagsScreen() {
                           })}
                           disabled={isApplyingSuggestion}
                           onPress={() => setPickerCluster(cluster)}
-                          hitSlop={4}
+                          hitSlop={5}
                           style={({ pressed }) => [
                             styles.suggestActionPill,
                             {
@@ -972,8 +989,8 @@ export default function TagsScreen() {
               }}
               style={styles.menuOption}
             >
-              <Trash2 size={16} color={colors.red} />
-              <Text style={[styles.menuOptionText, { color: colors.red }]}>
+              <Trash2 size={16} color={overColor} />
+              <Text style={[styles.menuOptionText, { color: overColor }]}>
                 {isPt ? 'Apagar' : 'Delete'}
               </Text>
             </Pressable>
@@ -1111,28 +1128,27 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   desktopPageTitle: { fontSize: 20, fontWeight: '700', minWidth: 120 },
   monthPill: {
     height: 30,
     paddingHorizontal: 14,
     borderRadius: 8,
-    borderWidth: 1,
     justifyContent: 'center',
   },
-  monthPillText: { fontSize: 13, fontWeight: '700' },
+  monthPillText: { fontSize: 13, fontWeight: '700', fontVariant: ['tabular-nums'] },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingHorizontal: 20,
     paddingVertical: 14,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   todayContainer: { width: 34, height: 34, justifyContent: 'center', alignItems: 'center' },
   monthSelector: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  monthText: { fontSize: 18, fontWeight: '700' },
+  monthText: { fontSize: 18, fontWeight: '700', fontVariant: ['tabular-nums'] },
   scrollContent: {
     paddingHorizontal: 16,
     paddingTop: 20,
@@ -1172,17 +1188,26 @@ const styles = StyleSheet.create({
   listHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingLeft: 16,
     paddingVertical: 9,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  listHeaderInner: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: 16,
+    paddingRight: 8,
     gap: 10,
+  },
+  listHeaderInnerNarrow: {
+    paddingLeft: 12,
+    paddingRight: 6,
+    gap: 6,
   },
   listHeaderTag: {
     flex: 1,
     fontSize: 11,
     fontWeight: '700',
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
   },
   listHeaderSpark: {
     fontSize: 11,
@@ -1194,7 +1219,6 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     textAlign: 'right',
-    paddingRight: 8,
   },
   listHeaderDotsSpacer: {
     width: 38,
@@ -1222,6 +1246,11 @@ const styles = StyleSheet.create({
     paddingTop: 10,
     paddingBottom: 10,
   },
+  tagMainPressNarrow: {
+    paddingLeft: 12,
+    paddingRight: 6,
+    gap: 6,
+  },
   tagMainCol: {
     gap: 7,
   },
@@ -1232,12 +1261,15 @@ const styles = StyleSheet.create({
     gap: 10,
     minHeight: 36,
   },
+  tagMainRowNarrow: {
+    gap: 6,
+  },
   budgetSection: {
     gap: 4,
   },
   budgetTrack: {
     height: 3,
-    borderRadius: 999,
+    borderRadius: 2,
     overflow: 'hidden',
   },
   budgetCaptionRow: {
@@ -1266,12 +1298,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
   },
+  tagInfoNarrow: {
+    gap: 8,
+  },
   tagNameCol: {
     flex: 1,
     minWidth: 0,
   },
   tagName: { fontSize: 15, fontWeight: '700' },
-  tagCount: { fontSize: 12, marginTop: 1 },
+  tagCount: { fontSize: 12, marginTop: 1, fontVariant: ['tabular-nums'] },
   tagAmount: {
     minWidth: 78,
     textAlign: 'right',
@@ -1279,6 +1314,9 @@ const styles = StyleSheet.create({
     fontSize: 14.5,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
+  },
+  tagAmountNarrow: {
+    minWidth: 66,
   },
   dotsBtn: {
     width: 38,
@@ -1293,14 +1331,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  suggestIconBadge: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
   },
   suggestHeaderTextCol: {
     flex: 1,
@@ -1445,37 +1475,29 @@ const styles = StyleSheet.create({
     lineHeight: 19,
   },
   emptyCardState: {
-    borderWidth: 1,
     borderRadius: 16,
     padding: 32,
     alignItems: 'center',
     gap: 8,
-  },
-  emptyIconCircle: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 4,
   },
   emptyTitle: { fontSize: 16, fontWeight: '700' },
   emptyDesc: { fontSize: 13, textAlign: 'center', lineHeight: 19 },
   createPillBtn: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 6,
+    minHeight: 44,
     paddingHorizontal: 18,
     paddingVertical: 10,
-    borderRadius: 999,
+    borderRadius: 12,
   },
   createPillText: { fontWeight: '700', fontSize: 14 },
   emptyText: { textAlign: 'center', paddingVertical: 32, fontSize: 14 },
   menuSheet: { padding: 16, gap: 4 },
   menuSheetTitle: { fontSize: 15, fontWeight: '700', paddingHorizontal: 8, paddingBottom: 6 },
   menuOption: {
-    minHeight: 42,
+    minHeight: 44,
     paddingHorizontal: 8,
     borderRadius: 10,
     flexDirection: 'row',

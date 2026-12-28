@@ -36,7 +36,7 @@ import {
   Trash2,
   CreditCard as CardIcon,
   Compass,
-  Sparkles,
+  Info,
   Palette,
   Bot,
   CalendarRange,
@@ -116,7 +116,7 @@ const SettingItem = ({
         styles.settingRow,
         {
           borderBottomColor: colors.border,
-          borderBottomWidth: isLast ? 0 : 1,
+          borderBottomWidth: isLast ? 0 : StyleSheet.hairlineWidth,
           opacity: disabled ? 0.55 : pressed ? 0.7 : 1,
           backgroundColor: hovered && !disabled ? colors.bg : 'transparent',
         },
@@ -148,6 +148,8 @@ const SettingItem = ({
 export default function MenuScreen() {
   const router = useRouter();
   const { colors, isDark } = useAppTheme();
+  const dangerColor = isDark ? colors.redDark : colors.red;
+  const successColor = isDark ? colors.greenDark : colors.green;
   const { toggleTheme } = useTheme();
   const { language, setLanguage, t } = useLanguage();
   const { hideBalances } = usePrivacy();
@@ -551,14 +553,14 @@ export default function MenuScreen() {
             onPress={openProfileModal}
             style={[
               styles.profileCard,
-              { backgroundColor: colors.surface, borderColor: colors.border },
+              { backgroundColor: colors.surface },
             ]}
           >
             {userPhoto ? (
               <Image source={{ uri: userPhoto }} style={styles.profileImage} />
             ) : (
               <View style={[styles.profileInitials, { backgroundColor: colors.primary }]}>
-                <User color={isDark ? '#000' : '#fff'} size={26} />
+                <User color={colors.bg} size={26} />
               </View>
             )}
             <View style={{ flexDirection: 'column', flex: 1 }}>
@@ -587,7 +589,7 @@ export default function MenuScreen() {
           <View
             style={[
               styles.sectionCard,
-              { backgroundColor: colors.surface, borderColor: colors.border },
+              { backgroundColor: colors.surface },
             ]}
           >
             {!user ? (
@@ -620,7 +622,7 @@ export default function MenuScreen() {
                   icon={Trash2}
                   label={t('cloud.delete_account')}
                   value={t('cloud.delete_account_sub')}
-                  color={colors.red}
+                  color={dangerColor}
                   onClick={handleDeleteCloudAccount}
                   isLast
                 />
@@ -634,7 +636,7 @@ export default function MenuScreen() {
           <View
             style={[
               styles.sectionCard,
-              { backgroundColor: colors.surface, borderColor: colors.border },
+              { backgroundColor: colors.surface },
             ]}
           >
             <SettingItem
@@ -665,14 +667,12 @@ export default function MenuScreen() {
               icon={Bot}
               label={t('menu.telegram')}
               value={t('menu.telegram_sub')}
-              color={colors.brandText}
               onClick={() => router.push('/telegram')}
             />
             <SettingItem
               icon={CalendarRange}
               label={t('menu.annual_report')}
               value={t('menu.annual_report_sub')}
-              color={colors.brandText}
               onClick={() => router.push('/annual-report')}
             />
             <SettingItem
@@ -681,9 +681,9 @@ export default function MenuScreen() {
               value={isDark ? t('menu.theme_dark') : t('menu.theme_light')}
               onClick={toggleTheme}
             />
-            <View style={{ borderBottomWidth: 1, borderBottomColor: colors.border }}>
+            <View style={{ borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingTop: 12 }}>
-                <Palette size={18} color={colors.brandText} />
+                <Palette size={18} color={colors.textSecondary} />
                 <Text style={{ fontSize: 15, fontWeight: '600', color: colors.textPrimary }}>
                   {language === 'pt' ? 'Paleta de cores' : 'Color palette'}
                 </Text>
@@ -697,7 +697,7 @@ export default function MenuScreen() {
               onClick={() => setLanguage(language === 'pt' ? 'en' : 'pt')}
             />
             <SettingItem
-              icon={Sparkles}
+              icon={Info}
               label={language === 'pt' ? 'O que há de novo' : "What's new"}
               onClick={() =>
                 appAlert(
@@ -717,7 +717,7 @@ export default function MenuScreen() {
           <View
             style={[
               styles.sectionCard,
-              { backgroundColor: colors.surface, borderColor: colors.border },
+              { backgroundColor: colors.surface },
             ]}
           >
             <SettingItem
@@ -767,7 +767,7 @@ export default function MenuScreen() {
               icon={AlertTriangle}
               label={t('menu.reset_account')}
               value={t('menu.reset_account_sub')}
-              color={colors.red}
+              color={dangerColor}
               onClick={handleReset}
               isLast
             />
@@ -775,8 +775,8 @@ export default function MenuScreen() {
         </View>
         </FadeSlideIn>
 
-        <View style={[styles.privacyFooter, { borderColor: colors.border }]}>
-          <ShieldCheck size={18} color={user ? colors.green : colors.brand} />
+        <View style={styles.privacyFooter}>
+          <ShieldCheck size={18} color={user ? successColor : colors.brandText} />
           <Text style={[styles.privacyText, { color: colors.textSecondary }]}>
             {user ? t('menu.cloud_sync_note') : t('menu.local_first_note')}
           </Text>
@@ -796,7 +796,7 @@ export default function MenuScreen() {
             <Text style={[styles.sheetTitle, { color: colors.textPrimary }]}>
               {t('menu.edit_profile')}
             </Text>
-            <Pressable onPress={() => setIsProfileOpen(false)} hitSlop={8}>
+            <Pressable onPress={() => setIsProfileOpen(false)} hitSlop={11}>
               <X size={22} color={colors.textPrimary} />
             </Pressable>
           </View>
@@ -835,7 +835,7 @@ export default function MenuScreen() {
             onPress={handleSaveProfile}
             style={[styles.saveBtn, { backgroundColor: colors.primary }]}
           >
-            <Text style={[styles.saveBtnText, { color: isDark ? '#000' : '#fff' }]}>
+            <Text style={[styles.saveBtnText, { color: colors.bg }]}>
               {t('common.save')}
             </Text>
           </Pressable>
@@ -852,7 +852,7 @@ export default function MenuScreen() {
             <Text style={[styles.sheetTitle, { color: colors.textPrimary }]}>
               {t('backup.modal_title')}
             </Text>
-            <Pressable onPress={closeImportModal} hitSlop={8} disabled={isRestoring}>
+            <Pressable onPress={closeImportModal} hitSlop={11} disabled={isRestoring}>
               <X size={22} color={colors.textPrimary} />
             </Pressable>
           </View>
@@ -913,11 +913,11 @@ export default function MenuScreen() {
                 <View
                   style={[
                     styles.errorBanner,
-                    { backgroundColor: `${colors.red}18`, borderColor: colors.red },
+                    { backgroundColor: colors.cardBg, borderColor: dangerColor },
                   ]}
                 >
-                  <AlertTriangle size={16} color={colors.red} />
-                  <Text style={[styles.errorBannerText, { color: colors.red }]}>
+                  <AlertTriangle size={16} color={dangerColor} />
+                  <Text style={[styles.errorBannerText, { color: dangerColor }]}>
                     {importError}
                   </Text>
                 </View>
@@ -935,7 +935,7 @@ export default function MenuScreen() {
                   },
                 ]}
               >
-                <Text style={[styles.saveBtnText, { color: isDark ? '#000' : '#fff' }]}>
+                <Text style={[styles.saveBtnText, { color: colors.bg }]}>
                   {t('backup.parse_btn')}
                 </Text>
               </Pressable>
@@ -953,7 +953,7 @@ export default function MenuScreen() {
                   <View
                     style={[
                       styles.summaryBox,
-                      { backgroundColor: colors.bg, borderColor: colors.border },
+                      { backgroundColor: colors.surface },
                     ]}
                   >
                     <View style={styles.summaryHeaderRow}>
@@ -966,6 +966,7 @@ export default function MenuScreen() {
                         </Text>
                       </View>
                       <Pressable
+                        hitSlop={12}
                         onPress={() => {
                           setParsedBackup(null);
                           setSelectedFileName(null);
@@ -992,7 +993,7 @@ export default function MenuScreen() {
                             {row.label}
                           </Text>
                           <Text
-                            style={{ fontSize: 14, fontWeight: '700', color: colors.textPrimary }}
+                            style={[styles.summaryCountValue, { color: colors.textPrimary }]}
                           >
                             {row.count}
                           </Text>
@@ -1009,7 +1010,7 @@ export default function MenuScreen() {
                     {(['merge', 'replace'] as const).map((modeOption) => {
                       const selected = importMode === modeOption;
                       const isReplace = modeOption === 'replace';
-                      const activeAccent = isReplace ? colors.red : colors.primary;
+                      const activeAccent = isReplace ? dangerColor : colors.primary;
                       return (
                         <Pressable
                           key={modeOption}
@@ -1018,8 +1019,9 @@ export default function MenuScreen() {
                           style={[
                             styles.modeCard,
                             {
-                              borderColor: selected ? activeAccent : colors.border,
-                              backgroundColor: selected ? `${activeAccent}12` : colors.bg,
+                              borderWidth: 1,
+                              borderColor: selected ? activeAccent : 'transparent',
+                              backgroundColor: selected ? colors.cardBg : colors.surface,
                             },
                           ]}
                         >
@@ -1028,14 +1030,18 @@ export default function MenuScreen() {
                               styles.modeRadio,
                               {
                                 borderColor: selected ? activeAccent : colors.textSecondary,
-                                backgroundColor: selected ? activeAccent : 'transparent',
+                                backgroundColor: selected
+                                  ? isReplace
+                                    ? colors.red
+                                    : colors.primary
+                                  : 'transparent',
                               },
                             ]}
                           >
                             {selected && (
                               <Check
                                 size={12}
-                                color={isReplace ? '#fff' : isDark ? '#000' : '#fff'}
+                                color={isReplace ? '#FFFFFF' : colors.bg}
                               />
                             )}
                           </View>
@@ -1044,7 +1050,7 @@ export default function MenuScreen() {
                               style={{
                                 fontSize: 15,
                                 fontWeight: '700',
-                                color: selected && isReplace ? colors.red : colors.textPrimary,
+                                color: selected && isReplace ? dangerColor : colors.textPrimary,
                               }}
                             >
                               {isReplace ? t('backup.mode_replace') : t('backup.mode_merge')}
@@ -1071,11 +1077,11 @@ export default function MenuScreen() {
                     <View
                       style={[
                         styles.errorBanner,
-                        { backgroundColor: `${colors.red}18`, borderColor: colors.red },
+                        { backgroundColor: colors.cardBg, borderColor: dangerColor },
                       ]}
                     >
-                      <AlertTriangle size={16} color={colors.red} />
-                      <Text style={[styles.errorBannerText, { color: colors.red }]}>
+                      <AlertTriangle size={16} color={dangerColor} />
+                      <Text style={[styles.errorBannerText, { color: dangerColor }]}>
                         {importError}
                       </Text>
                     </View>
@@ -1109,8 +1115,7 @@ export default function MenuScreen() {
                         style={{
                           fontSize: 15,
                           fontWeight: '700',
-                          color:
-                            importMode === 'replace' ? '#fff' : isDark ? '#000' : '#fff',
+                          color: importMode === 'replace' ? '#FFFFFF' : colors.bg,
                         }}
                       >
                         {isRestoring
@@ -1146,7 +1151,7 @@ const styles = StyleSheet.create({
   desktopTopBar: {
     paddingHorizontal: 24,
     paddingVertical: 14,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   desktopPageTitle: { fontSize: 22, fontWeight: '700' },
   scrollContent: {
@@ -1159,7 +1164,6 @@ const styles = StyleSheet.create({
   headerTitle: { fontSize: 24, fontWeight: 'bold' },
   profileCard: {
     borderRadius: 16,
-    borderWidth: 1,
     padding: 18,
     flexDirection: 'row',
     alignItems: 'center',
@@ -1176,10 +1180,8 @@ const styles = StyleSheet.create({
   },
   settingsGroup: { marginBottom: 16 },
   sectionTitle: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
-    textTransform: 'uppercase',
-    letterSpacing: 0.8,
     marginBottom: 8,
     marginLeft: 4,
   },
@@ -1239,8 +1241,8 @@ const styles = StyleSheet.create({
   },
   sheetTitle: { fontSize: 20, fontWeight: 'bold' },
   inputLabel: { fontSize: 13, marginBottom: 6 },
-  input: { fontSize: 17, paddingVertical: 10, borderBottomWidth: 1 },
-  saveBtn: { marginTop: 28, padding: 16, borderRadius: 30, alignItems: 'center' },
+  input: { fontSize: 16, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  saveBtn: { marginTop: 28, padding: 16, borderRadius: 12, alignItems: 'center' },
   saveBtnText: { fontSize: 17, fontWeight: 'bold' },
   importSub: { fontSize: 14, lineHeight: 20, marginBottom: 16, marginTop: -12 },
   filePickerBtn: {
@@ -1274,7 +1276,6 @@ const styles = StyleSheet.create({
   errorBannerText: { fontSize: 13, flex: 1 },
   summaryBox: {
     borderRadius: 14,
-    borderWidth: 1,
     padding: 14,
     gap: 12,
   },
@@ -1286,7 +1287,7 @@ const styles = StyleSheet.create({
   },
   summaryTitle: { fontSize: 15, fontWeight: '700' },
   summaryCountsGrid: {
-    borderTopWidth: 1,
+    borderTopWidth: StyleSheet.hairlineWidth,
     paddingTop: 10,
     gap: 6,
   },
@@ -1295,13 +1296,17 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
   },
+  summaryCountValue: {
+    fontSize: 14,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
   modeCard: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 12,
     padding: 14,
     borderRadius: 12,
-    borderWidth: 1.5,
   },
   modeRadio: {
     width: 20,
@@ -1320,7 +1325,7 @@ const styles = StyleSheet.create({
   cancelImportBtn: {
     flex: 1,
     paddingVertical: 14,
-    borderRadius: 28,
+    borderRadius: 12,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1328,7 +1333,7 @@ const styles = StyleSheet.create({
   confirmImportBtn: {
     flex: 1.4,
     paddingVertical: 14,
-    borderRadius: 28,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },

@@ -58,6 +58,9 @@ const Toggle = ({ active, onChange }: { active: boolean; onChange: (val: boolean
   const { t } = useLanguage();
   return (
     <Pressable
+      accessibilityRole="switch"
+      accessibilityState={{ checked: active }}
+      hitSlop={4}
       onPress={() => onChange(!active)}
       style={[
         styles.toggleContainer,
@@ -407,10 +410,10 @@ export const TagEditorModal: React.FC<Props> = ({
                       onPress={() => setSelectedColor(c.color)}
                       style={[
                         styles.colorBtn,
-                        { backgroundColor: isDark ? c.darkColor : c.color },
-                        selectedColor === c.color && {
+                        {
+                          backgroundColor: isDark ? c.darkColor : c.color,
                           borderWidth: 2,
-                          borderColor: colors.textPrimary,
+                          borderColor: selectedColor === c.color ? colors.textPrimary : 'transparent',
                         },
                       ]}
                     >
@@ -453,6 +456,9 @@ export const TagEditorModal: React.FC<Props> = ({
                     }}
                   />
                   <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('tags.keywords')}
+                    hitSlop={4}
                     onPress={() => {
                       addKeyword(keywordInput);
                       setKeywordInput('');
@@ -473,7 +479,13 @@ export const TagEditorModal: React.FC<Props> = ({
                         ]}
                       >
                         <Text style={[styles.chipText, { color: colors.textPrimary }]}>{kw}</Text>
-                        <Pressable onPress={() => removeKeyword(kw)} style={styles.chipX}>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`${t('common.delete')} ${kw}`}
+                          onPress={() => removeKeyword(kw)}
+                          style={styles.chipX}
+                          hitSlop={13}
+                        >
                           <X size={14} color={colors.textSecondary} />
                         </Pressable>
                       </View>
@@ -563,9 +575,9 @@ export const TagEditorModal: React.FC<Props> = ({
               {tag && (
                 <Pressable
                   onPress={handleDelete}
-                  style={[styles.deleteBtn, { borderColor: colors.red }]}
+                  style={[styles.deleteBtn, { borderColor: isDark ? colors.redDark : colors.red }]}
                 >
-                  <Text style={[styles.deleteText, { color: colors.red }]}>
+                  <Text style={[styles.deleteText, { color: isDark ? colors.redDark : colors.red }]}>
                     {t('common.delete')}
                   </Text>
                 </Pressable>
@@ -576,6 +588,7 @@ export const TagEditorModal: React.FC<Props> = ({
                   fontSize: 12,
                   color: colors.textMuted,
                   marginTop: 10,
+                  fontVariant: ['tabular-nums'],
                 }}
               >
                 {language === 'pt'
@@ -593,25 +606,25 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     padding: 20,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  title: { fontSize: 22, fontWeight: 'bold' },
+  title: { fontSize: 18, fontWeight: 'bold' },
   closeBtn: { padding: 4 },
   content: { padding: 24 },
   section: { marginBottom: 24 },
   label: { fontSize: 14, marginBottom: 8 },
-  input: { fontSize: 20, paddingVertical: 12, borderBottomWidth: 1 },
+  input: { fontSize: 16, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
   capHint: { fontSize: 12, marginTop: 6, lineHeight: 17 },
   keywordInputRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   addKeywordBtn: {
     width: 40,
     height: 40,
-    borderRadius: 20,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
   },
-  addKeywordText: { fontSize: 24, fontWeight: '300' },
+  addKeywordText: { fontSize: 22, fontWeight: '400' },
   chipsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 16 },
   chip: {
     flexDirection: 'row',
@@ -619,49 +632,55 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingVertical: 6,
     paddingHorizontal: 12,
-    borderRadius: 16,
+    borderRadius: 8,
     borderWidth: 1,
   },
   chipText: { fontSize: 14, fontWeight: '500' },
   chipX: { padding: 2 },
-  labelBold: { fontWeight: 'bold', fontSize: 18, marginBottom: 16 },
+  labelBold: { fontWeight: 'bold', fontSize: 15, marginBottom: 16 },
   colorGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   colorBtn: {
     height: 48,
-    width: '48%',
+    flexBasis: '45%',
+    flexGrow: 1,
     borderRadius: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
   },
-  colorName: { fontSize: 15, fontWeight: '600', color: '#1a1a1a' },
-  advancedSection: { marginTop: 20, paddingTop: 20, paddingBottom: 32, borderTopWidth: 1 },
+  colorName: { fontSize: 15, fontWeight: '600' },
+  advancedSection: {
+    marginTop: 20,
+    paddingTop: 20,
+    paddingBottom: 32,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
   advancedHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   advancedTextCol: { flex: 1, gap: 4, paddingRight: 16 },
-  advancedTitle: { fontWeight: 'bold', fontSize: 18 },
+  advancedTitle: { fontWeight: 'bold', fontSize: 15 },
   advancedDesc: { fontSize: 14 },
   togglesList: { gap: 16, marginTop: 20 },
-  toggleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  toggleLabel: { fontWeight: '500', fontSize: 16 },
+  toggleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12 },
+  toggleLabel: { flex: 1, minWidth: 0, fontWeight: '500', fontSize: 16 },
   toggleContainer: {
     flexDirection: 'row',
-    borderRadius: 20,
+    borderRadius: 10,
     padding: 4,
     width: 148,
     borderWidth: 1,
   },
-  toggleBtn: { flex: 1, paddingVertical: 6, alignItems: 'center', borderRadius: 16 },
-  footer: { padding: 20, borderTopWidth: 1 },
-  saveBtn: { width: '100%', padding: 18, borderRadius: 40, alignItems: 'center' },
-  saveText: { fontSize: 18, fontWeight: 'bold' },
+  toggleBtn: { flex: 1, paddingVertical: 6, alignItems: 'center', borderRadius: 8 },
+  footer: { padding: 20, borderTopWidth: StyleSheet.hairlineWidth },
+  saveBtn: { width: '100%', padding: 16, borderRadius: 12, alignItems: 'center' },
+  saveText: { fontSize: 15, fontWeight: 'bold' },
   deleteBtn: {
     width: '100%',
     padding: 14,
     marginTop: 12,
-    borderRadius: 40,
+    borderRadius: 12,
     borderWidth: 1,
     alignItems: 'center',
   },
-  deleteText: { fontSize: 17, fontWeight: 'bold' },
+  deleteText: { fontSize: 15, fontWeight: 'bold' },
 });
