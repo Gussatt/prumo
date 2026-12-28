@@ -50,6 +50,9 @@ export const ThemeSchemePicker: React.FC<ThemeSchemePickerProps> = ({
           ]}
         >
           <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: isDark }}
+            hitSlop={4}
             onPress={() => {
               if (!isDark) toggleTheme();
             }}
@@ -70,6 +73,9 @@ export const ThemeSchemePicker: React.FC<ThemeSchemePickerProps> = ({
           </Pressable>
 
           <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: !isDark }}
+            hitSlop={4}
             onPress={() => {
               if (isDark) toggleTheme();
             }}
@@ -101,6 +107,8 @@ export const ThemeSchemePicker: React.FC<ThemeSchemePickerProps> = ({
           return (
             <Pressable
               key={scheme.id}
+              accessibilityRole="radio"
+              accessibilityState={{ selected }}
               accessibilityLabel={isPt ? scheme.ptName : scheme.enName}
               onPress={() => setColorScheme(scheme.id)}
               style={({
@@ -109,7 +117,7 @@ export const ThemeSchemePicker: React.FC<ThemeSchemePickerProps> = ({
               }: PressableStateCallbackType & { hovered?: boolean }) => [
                 styles.schemeRow,
                 {
-                  borderWidth: compact ? 0 : selected ? 1 : 0,
+                  borderWidth: compact ? 0 : 1,
                   borderColor: !compact && selected ? colors.brand : 'transparent',
                   backgroundColor: selected
                     ? colors.brandSoft
@@ -202,7 +210,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    paddingVertical: 8,
+    minHeight: 40,
+    paddingVertical: 9,
     borderRadius: 9,
   },
   modeLabel: {

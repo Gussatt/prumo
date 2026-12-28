@@ -560,7 +560,7 @@ export default function MenuScreen() {
               <Image source={{ uri: userPhoto }} style={styles.profileImage} />
             ) : (
               <View style={[styles.profileInitials, { backgroundColor: colors.primary }]}>
-                <User color={isDark ? colors.bg : '#FFFFFF'} size={26} />
+                <User color={colors.bg} size={26} />
               </View>
             )}
             <View style={{ flexDirection: 'column', flex: 1 }}>
@@ -796,7 +796,7 @@ export default function MenuScreen() {
             <Text style={[styles.sheetTitle, { color: colors.textPrimary }]}>
               {t('menu.edit_profile')}
             </Text>
-            <Pressable onPress={() => setIsProfileOpen(false)} hitSlop={8}>
+            <Pressable onPress={() => setIsProfileOpen(false)} hitSlop={11}>
               <X size={22} color={colors.textPrimary} />
             </Pressable>
           </View>
@@ -835,7 +835,7 @@ export default function MenuScreen() {
             onPress={handleSaveProfile}
             style={[styles.saveBtn, { backgroundColor: colors.primary }]}
           >
-            <Text style={[styles.saveBtnText, { color: isDark ? colors.bg : '#FFFFFF' }]}>
+            <Text style={[styles.saveBtnText, { color: colors.bg }]}>
               {t('common.save')}
             </Text>
           </Pressable>
@@ -852,7 +852,7 @@ export default function MenuScreen() {
             <Text style={[styles.sheetTitle, { color: colors.textPrimary }]}>
               {t('backup.modal_title')}
             </Text>
-            <Pressable onPress={closeImportModal} hitSlop={8} disabled={isRestoring}>
+            <Pressable onPress={closeImportModal} hitSlop={11} disabled={isRestoring}>
               <X size={22} color={colors.textPrimary} />
             </Pressable>
           </View>
@@ -913,7 +913,7 @@ export default function MenuScreen() {
                 <View
                   style={[
                     styles.errorBanner,
-                    { backgroundColor: `${dangerColor}18`, borderColor: dangerColor },
+                    { backgroundColor: colors.cardBg, borderColor: dangerColor },
                   ]}
                 >
                   <AlertTriangle size={16} color={dangerColor} />
@@ -935,7 +935,7 @@ export default function MenuScreen() {
                   },
                 ]}
               >
-                <Text style={[styles.saveBtnText, { color: isDark ? colors.bg : '#FFFFFF' }]}>
+                <Text style={[styles.saveBtnText, { color: colors.bg }]}>
                   {t('backup.parse_btn')}
                 </Text>
               </Pressable>
@@ -966,6 +966,7 @@ export default function MenuScreen() {
                         </Text>
                       </View>
                       <Pressable
+                        hitSlop={12}
                         onPress={() => {
                           setParsedBackup(null);
                           setSelectedFileName(null);
@@ -1018,9 +1019,9 @@ export default function MenuScreen() {
                           style={[
                             styles.modeCard,
                             {
-                              borderWidth: selected ? 1 : 0,
+                              borderWidth: 1,
                               borderColor: selected ? activeAccent : 'transparent',
-                              backgroundColor: selected ? `${activeAccent}12` : colors.surface,
+                              backgroundColor: selected ? colors.cardBg : colors.surface,
                             },
                           ]}
                         >
@@ -1040,7 +1041,7 @@ export default function MenuScreen() {
                             {selected && (
                               <Check
                                 size={12}
-                                color={isReplace ? '#FFFFFF' : isDark ? colors.bg : '#FFFFFF'}
+                                color={isReplace ? '#FFFFFF' : colors.bg}
                               />
                             )}
                           </View>
@@ -1076,7 +1077,7 @@ export default function MenuScreen() {
                     <View
                       style={[
                         styles.errorBanner,
-                        { backgroundColor: `${dangerColor}18`, borderColor: dangerColor },
+                        { backgroundColor: colors.cardBg, borderColor: dangerColor },
                       ]}
                     >
                       <AlertTriangle size={16} color={dangerColor} />
@@ -1114,8 +1115,7 @@ export default function MenuScreen() {
                         style={{
                           fontSize: 15,
                           fontWeight: '700',
-                          color:
-                            importMode === 'replace' ? '#FFFFFF' : isDark ? colors.bg : '#FFFFFF',
+                          color: importMode === 'replace' ? '#FFFFFF' : colors.bg,
                         }}
                       >
                         {isRestoring
@@ -1241,7 +1241,7 @@ const styles = StyleSheet.create({
   },
   sheetTitle: { fontSize: 20, fontWeight: 'bold' },
   inputLabel: { fontSize: 13, marginBottom: 6 },
-  input: { fontSize: 17, paddingVertical: 10, borderBottomWidth: 1 },
+  input: { fontSize: 16, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
   saveBtn: { marginTop: 28, padding: 16, borderRadius: 12, alignItems: 'center' },
   saveBtnText: { fontSize: 17, fontWeight: 'bold' },
   importSub: { fontSize: 14, lineHeight: 20, marginBottom: 16, marginTop: -12 },

@@ -58,6 +58,9 @@ const Toggle = ({ active, onChange }: { active: boolean; onChange: (val: boolean
   const { t } = useLanguage();
   return (
     <Pressable
+      accessibilityRole="switch"
+      accessibilityState={{ checked: active }}
+      hitSlop={4}
       onPress={() => onChange(!active)}
       style={[
         styles.toggleContainer,
@@ -407,10 +410,10 @@ export const TagEditorModal: React.FC<Props> = ({
                       onPress={() => setSelectedColor(c.color)}
                       style={[
                         styles.colorBtn,
-                        { backgroundColor: isDark ? c.darkColor : c.color },
-                        selectedColor === c.color && {
+                        {
+                          backgroundColor: isDark ? c.darkColor : c.color,
                           borderWidth: 2,
-                          borderColor: colors.textPrimary,
+                          borderColor: selectedColor === c.color ? colors.textPrimary : 'transparent',
                         },
                       ]}
                     >
@@ -453,6 +456,9 @@ export const TagEditorModal: React.FC<Props> = ({
                     }}
                   />
                   <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('tags.keywords')}
+                    hitSlop={4}
                     onPress={() => {
                       addKeyword(keywordInput);
                       setKeywordInput('');
@@ -473,7 +479,13 @@ export const TagEditorModal: React.FC<Props> = ({
                         ]}
                       >
                         <Text style={[styles.chipText, { color: colors.textPrimary }]}>{kw}</Text>
-                        <Pressable onPress={() => removeKeyword(kw)} style={styles.chipX} hitSlop={10}>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`${t('common.delete')} ${kw}`}
+                          onPress={() => removeKeyword(kw)}
+                          style={styles.chipX}
+                          hitSlop={13}
+                        >
                           <X size={14} color={colors.textSecondary} />
                         </Pressable>
                       </View>
@@ -576,6 +588,7 @@ export const TagEditorModal: React.FC<Props> = ({
                   fontSize: 12,
                   color: colors.textMuted,
                   marginTop: 10,
+                  fontVariant: ['tabular-nums'],
                 }}
               >
                 {language === 'pt'
@@ -628,12 +641,13 @@ const styles = StyleSheet.create({
   colorGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   colorBtn: {
     height: 48,
-    width: '48%',
+    flexBasis: '45%',
+    flexGrow: 1,
     borderRadius: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
   },
   colorName: { fontSize: 15, fontWeight: '600' },
   advancedSection: {
@@ -647,8 +661,8 @@ const styles = StyleSheet.create({
   advancedTitle: { fontWeight: 'bold', fontSize: 15 },
   advancedDesc: { fontSize: 14 },
   togglesList: { gap: 16, marginTop: 20 },
-  toggleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  toggleLabel: { fontWeight: '500', fontSize: 16 },
+  toggleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12 },
+  toggleLabel: { flex: 1, minWidth: 0, fontWeight: '500', fontSize: 16 },
   toggleContainer: {
     flexDirection: 'row',
     borderRadius: 10,
