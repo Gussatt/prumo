@@ -1,8 +1,9 @@
+import { addDays, differenceInCalendarDays } from 'date-fns';
 import { describe, expect, it, vi } from 'vitest';
 import type { CreditCard } from '../db/db';
-import { computeCardFloatAdvisor } from './cardFloatAdvisor';
+import { computeCardFloatAdvisor, type CardUtilizationInput } from './cardFloatAdvisor';
 import { resolveCreditCardDueDate } from './creditCardCycle';
-import { toDateKey } from './dateKey';
+import { parseDateKey, toDateKey } from './dateKey';
 import { compositeHex, ensureBadgeTextTone, getContrastRatio } from './color';
 import { translations } from '../context/translations';
 
@@ -42,10 +43,18 @@ describe('computeCardFloatAdvisor', () => {
       makeCard({ id: 'missing-close', closingDay: null, dueDay: 10 }),
       makeCard({ id: 'missing-due', closingDay: 10, dueDay: undefined }),
       makeCard({ id: 'zero-close', closingDay: 0, dueDay: 10 }),
+      makeCard({ id: 'neg-zero-close', closingDay: -0, dueDay: 10 }),
       makeCard({ id: 'neg-due', closingDay: 10, dueDay: -3 }),
       makeCard({ id: 'over-31', closingDay: 32, dueDay: 10 }),
       makeCard({ id: 'nan-close', closingDay: Number.NaN, dueDay: 10 }),
       makeCard({ id: 'inf-due', closingDay: 10, dueDay: Number.POSITIVE_INFINITY }),
+      makeCard({ id: 'neg-inf-close', closingDay: Number.NEGATIVE_INFINITY, dueDay: 10 }),
+      makeCard({ id: 'frac-close', closingDay: 15.7, dueDay: 20 }),
+      makeCard({ id: 'frac-due', closingDay: 10, dueDay: 20.1 }),
+      makeCard({ id: 'frac-over', closingDay: 31.5, dueDay: 10 }),
+      makeCard({ id: 'bool-close', closingDay: true as unknown as number, dueDay: 10 }),
+      makeCard({ id: 'str-due', closingDay: 10, dueDay: '20' as unknown as number }),
+      makeCard({ id: 'arr-close', closingDay: [15] as unknown as number, dueDay: 20 }),
     ];
 
     const result = computeCardFloatAdvisor({
@@ -55,7 +64,7 @@ describe('computeCardFloatAdvisor', () => {
 
     expect(result.bestCard).toBeNull();
     expect(result.rankedCards).toEqual([]);
-    expect(result.unconfiguredCardCount).toBe(7);
+    expect(result.unconfiguredCardCount).toBe(15);
     expect(result.allConfiguredLimitsFull).toBe(false);
   });
 
@@ -311,7 +320,198 @@ describe('computeCardFloatAdvisor', () => {
     }
   });
 
-  it('meets WCAG AA (>= 4.5:1) contrast for advisor status chips across all 10 palettes', () => {
+  it('handles closingDay === dueDay across standard months, Feb non-leap, and Nov rollover', () => {
+    const sameMid = makeCard({ id: 'same-15', closingDay: 15, dueDay: 15 });
+
+    const onClose = computeCardFloatAdvisor({ cards: [sameMid], today: '2026-03-15' });
+    expect(onClose.bestCard?.windowState).toBe('closes_today');
+    expect(onClose.bestCard?.dueDateKey).toBe('2026-04-15');
+    expect(onClose.bestCard?.floatDays).toBe(31);
+    expect(onClose.bestCard?.nextBestBuyDateKey).toBe('2026-03-16');
+    expect(onClose.bestCard?.expectedPeakFloatDays).toBe(60);
+
+    const dayAfter = computeCardFloatAdvisor({ cards: [sameMid], today: '2026-03-16' });
+    expect(dayAfter.bestCard?.windowState).toBe('just_opened');
+    expect(dayAfter.bestCard?.dueDateKey).toBe('2026-05-15');
+    expect(dayAfter.bestCard?.floatDays).toBe(60);
+
+    const same31 = makeCard({ id: 'same-31', closingDay: 31, dueDay: 31 });
+
+    const feb28 = computeCardFloatAdvisor({ cards: [same31], today: '2026-02-28' });
+    expect(feb28.bestCard?.windowState).toBe('closes_today');
+    expect(feb28.bestCard?.dueDateKey).toBe('2026-03-31');
+    expect(feb28.bestCard?.floatDays).toBe(31);
+    expect(feb28.bestCard?.nextBestBuyDateKey).toBe('2026-03-01');
+    expect(feb28.bestCard?.expectedPeakFloatDays).toBe(60); // Mar 1 -> Apr 30
+
+    const nov30 = computeCardFloatAdvisor({ cards: [same31], today: '2026-11-30' });
+    expect(nov30.bestCard?.windowState).toBe('closes_today');
+    expect(nov30.bestCard?.dueDateKey).toBe('2026-12-31');
+    expect(nov30.bestCard?.floatDays).toBe(31);
+    expect(nov30.bestCard?.nextBestBuyDateKey).toBe('2026-12-01');
+    expect(nov30.bestCard?.expectedPeakFloatDays).toBe(61); // Dec 1 -> Jan 31
+
+    const dec1 = computeCardFloatAdvisor({ cards: [same31], today: '2026-12-01' });
+    expect(dec1.bestCard?.windowState).toBe('just_opened');
+    expect(dec1.bestCard?.dueDateKey).toBe('2027-01-31');
+    expect(dec1.bestCard?.floatDays).toBe(61);
+  });
+
+  it('handles closingDay = 30, dueDay = 31 (0-day float on Feb 28) and closingDay = 31 across full just_opened lookback after Feb 28/29', () => {
+    const c3031 = makeCard({ id: 'c3031', closingDay: 30, dueDay: 31 });
+    const feb28Zero = computeCardFloatAdvisor({ cards: [c3031], today: '2026-02-28' });
+    expect(feb28Zero.bestCard?.windowState).toBe('closes_today');
+    expect(feb28Zero.bestCard?.dueDateKey).toBe('2026-02-28');
+    expect(feb28Zero.bestCard?.floatDays).toBe(0);
+    expect(feb28Zero.bestCard?.nextBestBuyDateKey).toBe('2026-03-01');
+    expect(feb28Zero.bestCard?.expectedPeakFloatDays).toBe(30);
+
+    const c31 = makeCard({ id: 'c31', closingDay: 31, dueDay: 10 });
+    for (const dateKey of ['2026-03-01', '2026-03-02', '2026-03-03']) {
+      expect(computeCardFloatAdvisor({ cards: [c31], today: dateKey }).bestCard?.windowState).toBe('just_opened');
+    }
+    expect(computeCardFloatAdvisor({ cards: [c31], today: '2026-03-04' }).bestCard?.windowState).toBe('open');
+
+    for (const dateKey of ['2028-03-01', '2028-03-02', '2028-03-03']) {
+      expect(computeCardFloatAdvisor({ cards: [c31], today: dateKey }).bestCard?.windowState).toBe('just_opened');
+    }
+    expect(computeCardFloatAdvisor({ cards: [c31], today: '2028-03-04' }).bestCard?.windowState).toBe('open');
+  });
+
+  it('sanitizes NaN, Infinity, -Infinity, and -0 in utilizationPercent and availableAmount', () => {
+    const cards: CreditCard[] = [
+      makeCard({ id: 'nan-both', name: 'NanBoth', closingDay: 10, dueDay: 25 }),
+      makeCard({ id: 'inf-pct', name: 'InfPct', closingDay: 10, dueDay: 24 }),
+      makeCard({ id: 'neg-zero', name: 'NegZero', closingDay: 10, dueDay: 28 }),
+    ];
+
+    const result = computeCardFloatAdvisor({
+      cards,
+      today: '2026-03-11',
+      utilizationByCardId: {
+        'nan-both': { utilizationPercent: Number.NaN, availableAmount: Number.NaN },
+        'inf-pct': { utilizationPercent: Number.POSITIVE_INFINITY, availableAmount: Number.NEGATIVE_INFINITY },
+        'neg-zero': { utilizationPercent: 100, availableAmount: -0 },
+      },
+    });
+
+    expect(result.bestCard?.cardId).toBe('nan-both');
+    expect(result.bestCard?.availableAmount).toBeNull();
+    expect(result.bestCard?.isLimitFull).toBe(false);
+
+    const infCard = result.rankedCards.find((c) => c.cardId === 'inf-pct');
+    expect(infCard?.availableAmount).toBeNull();
+    expect(infCard?.isLimitFull).toBe(false);
+
+    const negZeroCard = result.rankedCards.find((c) => c.cardId === 'neg-zero');
+    expect(Object.is(negZeroCard?.availableAmount, 0)).toBe(true);
+    expect(negZeroCard?.isLimitFull).toBe(true);
+  });
+
+  it('preserves own-property lookup for __proto__ when utilizationByCardId is a null-prototype map', () => {
+    const map: Record<string, CardUtilizationInput> = Object.create(null);
+    map['__proto__'] = { utilizationPercent: 100, availableAmount: 0 };
+
+    const protoCard = makeCard({ id: '__proto__', name: 'ProtoCard', closingDay: 10, dueDay: 28 });
+    const otherCard = makeCard({ id: 'normal', name: 'Normal', closingDay: 10, dueDay: 20 });
+
+    const result = computeCardFloatAdvisor({
+      cards: [protoCard, otherCard],
+      today: '2026-03-11',
+      utilizationByCardId: map,
+    });
+
+    expect(result.bestCard?.cardId).toBe('normal');
+    const rankedProto = result.rankedCards.find((c) => c.cardId === '__proto__');
+    expect(rankedProto?.isLimitFull).toBe(true);
+    expect(rankedProto?.availableAmount).toBe(0);
+  });
+
+  it('handles invalid today input gracefully and late-night local timestamps under TZ=America/Sao_Paulo', () => {
+    const card = makeCard({ id: 'br', closingDay: 10, dueDay: 20 });
+
+    const lateNight = computeCardFloatAdvisor({
+      cards: [card],
+      today: new Date(2026, 2, 11, 23, 55, 0),
+    });
+    expect(lateNight.todayKey).toBe('2026-03-11');
+    expect(lateNight.bestCard?.windowState).toBe('just_opened');
+    expect(lateNight.bestCard?.floatDays).toBe(40);
+
+    const fromOffsetIso = computeCardFloatAdvisor({
+      cards: [card],
+      today: '2026-03-11T03:00:00.000Z',
+    });
+    expect(fromOffsetIso.todayKey).toBe('2026-03-11');
+
+    const fallbackInvalid = computeCardFloatAdvisor({
+      cards: [card],
+      today: 'not-a-valid-date',
+    });
+    expect(fallbackInvalid.todayKey).toBe(toDateKey(new Date()));
+  });
+
+  it('maintains cycle invariants across closing/due edge pairs and leap/non-leap boundaries', () => {
+    const edgePairs: Array<[number, number]> = [
+      [1, 1],
+      [1, 31],
+      [15, 15],
+      [28, 29],
+      [29, 30],
+      [30, 31],
+      [31, 1],
+      [31, 31],
+    ];
+    const boundaryDates = [
+      '2024-02-28',
+      '2024-02-29',
+      '2024-03-01',
+      '2026-01-31',
+      '2026-02-28',
+      '2026-03-01',
+      '2026-04-30',
+      '2026-05-01',
+      '2026-11-30',
+      '2026-12-01',
+      '2026-12-31',
+      '2027-01-01',
+      '2028-02-29',
+      '2028-03-01',
+    ];
+
+    for (const [closingDay, dueDay] of edgePairs) {
+      const card = makeCard({ id: `${closingDay}-${dueDay}`, closingDay, dueDay });
+      for (const dateKey of boundaryDates) {
+        const res = computeCardFloatAdvisor({ cards: [card], today: dateKey });
+        const best = res.bestCard!;
+        const today = parseDateKey(dateKey);
+        const expectedDue = resolveCreditCardDueDate(today, card);
+
+        expect(best.dueDateKey).toBe(toDateKey(expectedDue));
+        expect(best.floatDays).toBe(differenceInCalendarDays(expectedDue, today));
+        expect(best.floatDays).toBeGreaterThanOrEqual(0);
+        expect(best.daysUntilBestBuy).toBe(best.daysUntilClose + 1);
+
+        const nextBest = parseDateKey(best.nextBestBuyDateKey);
+        const nextDue = resolveCreditCardDueDate(nextBest, card);
+        const dayBeforeDue = resolveCreditCardDueDate(addDays(nextBest, -1), card);
+        expect(differenceInCalendarDays(nextDue, dayBeforeDue)).toBeGreaterThan(0);
+
+        if (best.windowState === 'closes_today') {
+          expect(best.daysUntilClose).toBe(0);
+          expect(best.daysUntilBestBuy).toBe(1);
+          const nextDay = computeCardFloatAdvisor({
+            cards: [card],
+            today: toDateKey(addDays(today, 1)),
+          }).bestCard!;
+          expect(nextDay.windowState).toBe('just_opened');
+          expect(nextDay.floatDays).toBe(best.expectedPeakFloatDays);
+        }
+      }
+    }
+  });
+
+  it('meets WCAG AA (>= 4.5:1) text contrast and >= 3:1 fallback dot contrast across all 10 palettes', () => {
     for (const scheme of COLOR_SCHEME_LIST) {
       for (const mode of ['light', 'dark'] as const) {
         const isDark = mode === 'dark';
@@ -319,6 +519,7 @@ describe('computeCardFloatAdvisor', () => {
         const pillAlpha = isDark ? 0.18 : 0.12;
         const healthyColor = isDark ? palette.greenDark : palette.green;
         const dangerColor = isDark ? palette.redDark : palette.red;
+        const fallbackColor = isDark ? palette.purpleDark : palette.purple;
 
         const healthyBg = compositeHex(healthyColor, palette.cardBg, pillAlpha);
         const healthyText = ensureBadgeTextTone(healthyColor, healthyBg, isDark);
@@ -334,14 +535,29 @@ describe('computeCardFloatAdvisor', () => {
           isDark,
         );
         expect(getContrastRatio(neutralText, palette.surface)).toBeGreaterThanOrEqual(4.5);
+
+        expect(getContrastRatio(dangerColor, palette.cardBg)).toBeGreaterThanOrEqual(4.5);
+        expect(getContrastRatio(palette.textPrimary, palette.cardBg)).toBeGreaterThanOrEqual(4.5);
+        expect(getContrastRatio(palette.textSecondary, palette.cardBg)).toBeGreaterThanOrEqual(4.5);
+        expect(getContrastRatio(palette.textMuted, palette.cardBg)).toBeGreaterThanOrEqual(4.5);
+        expect(getContrastRatio(fallbackColor, palette.cardBg)).toBeGreaterThanOrEqual(3);
       }
     }
   });
 
-  it('keeps card_advisor.* translation keys identical across pt and en', () => {
+  it('keeps card_advisor.* translation keys and interpolation placeholders identical across pt and en', () => {
     const ptKeys = Object.keys(translations.pt).filter((k) => k.startsWith('card_advisor.')).sort();
     const enKeys = Object.keys(translations.en).filter((k) => k.startsWith('card_advisor.')).sort();
     expect(ptKeys.length).toBeGreaterThan(0);
     expect(ptKeys).toEqual(enKeys);
+
+    const extractPlaceholders = (text: string) =>
+      [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+
+    for (const key of ptKeys) {
+      const ptText = translations.pt[key as keyof typeof translations.pt];
+      const enText = translations.en[key as keyof typeof translations.en];
+      expect(extractPlaceholders(ptText)).toEqual(extractPlaceholders(enText));
+    }
   });
 });

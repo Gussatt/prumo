@@ -162,7 +162,7 @@ export default function CreditCardsScreen() {
   );
 
   const utilizationByCardId = useMemo(() => {
-    const map: Record<string, CardUtilizationSummary> = {};
+    const map: Record<string, CardUtilizationSummary> = Object.create(null);
     for (const item of overview.cards) {
       map[item.card.id] = item.utilization;
     }

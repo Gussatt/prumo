@@ -55,12 +55,10 @@ const JUST_OPENED_LOOKBACK_DAYS = 3;
 const CLOSING_SOON_MAX_DAYS = 2;
 
 function parseValidCycleDay(raw: number | null | undefined): number | null {
-  if (raw == null) return null;
-  const num = Number(raw);
-  if (!Number.isFinite(num) || num < 1 || num > 31) {
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 31) {
     return null;
   }
-  return Math.floor(num);
+  return raw;
 }
 
 function getOwnUtilization(
@@ -171,7 +169,9 @@ export function computeCardFloatAdvisor(
       utilization != null &&
       typeof utilization.availableAmount === 'number' &&
       Number.isFinite(utilization.availableAmount)
-        ? utilization.availableAmount
+        ? utilization.availableAmount === 0
+          ? 0
+          : utilization.availableAmount
         : null;
     const utilizationPercent =
       utilization != null &&

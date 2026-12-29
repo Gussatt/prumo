@@ -14,7 +14,7 @@ import { ChevronDown } from 'lucide-react-native';
 import type { CreditCard } from '../../db/db';
 import { useLanguage } from '../../context/LanguageContext';
 import { usePrivacy } from '../../context/PrivacyContext';
-import type { Language, TranslationKey } from '../../context/translations';
+import type { Language } from '../../context/translations';
 import { useAppTheme } from '../../styles/theme';
 import {
   computeCardFloatAdvisor,
@@ -88,6 +88,16 @@ export const BestCardAdvisorCard: React.FC<BestCardAdvisorCardProps> = ({
     setExpanded((prev) => !prev);
   }, []);
 
+  const rawColorByCardId = useMemo(() => {
+    const map: Record<string, string | null> = Object.create(null);
+    for (const card of cards) {
+      if (!card || card.deletedAt != null) continue;
+      map[card.id] = card.color?.trim() || null;
+    }
+    return map;
+  }, [cards]);
+
+  const cardFallbackColor = isDark ? colors.purpleDark : colors.purple;
   const pillAlpha = isDark ? 0.18 : 0.12;
   const healthyColor = isDark ? colors.greenDark : colors.green;
   const dangerColor = isDark ? colors.redDark : colors.red;
@@ -128,19 +138,19 @@ export const BestCardAdvisorCard: React.FC<BestCardAdvisorCardProps> = ({
           return {
             bg: chipPalettes.healthyBg,
             text: chipPalettes.healthyText,
-            label: t('card_advisor.chip_just_opened' as TranslationKey),
+            label: t('card_advisor.chip_just_opened'),
           };
         case 'closes_today':
           return {
             bg: chipPalettes.dangerBg,
             text: chipPalettes.dangerText,
-            label: t('card_advisor.chip_closes_today' as TranslationKey),
+            label: t('card_advisor.chip_closes_today'),
           };
         case 'closing_soon':
           return {
             bg: chipPalettes.neutralBg,
             text: chipPalettes.neutralText,
-            label: t('card_advisor.chip_closing_soon' as TranslationKey),
+            label: t('card_advisor.chip_closing_soon'),
           };
         default:
           return null;
@@ -153,7 +163,7 @@ export const BestCardAdvisorCard: React.FC<BestCardAdvisorCardProps> = ({
     () => ({
       bg: chipPalettes.dangerBg,
       text: chipPalettes.dangerText,
-      label: t('card_advisor.chip_limit_full' as TranslationKey),
+      label: t('card_advisor.chip_limit_full'),
     }),
     [chipPalettes, t],
   );
@@ -167,17 +177,17 @@ export const BestCardAdvisorCard: React.FC<BestCardAdvisorCardProps> = ({
   const isSingleCard = rankedCards.length === 1;
 
   const collapsedSummaryText = isSingleCard
-    ? interpolate(t('card_advisor.single_card_summary' as TranslationKey), {
+    ? interpolate(t('card_advisor.single_card_summary'), {
         days: String(bestCard.floatDays),
         dueDate: formatShortDate(bestCard.dueDateKey, language),
         bestDate: formatShortDate(bestCard.nextBestBuyDateKey, language),
       })
     : allConfiguredLimitsFull
-      ? interpolate(t('card_advisor.all_full_summary' as TranslationKey), {
+      ? interpolate(t('card_advisor.all_full_summary'), {
           days: String(bestCard.floatDays),
           date: formatShortDate(bestCard.dueDateKey, language),
         })
-      : interpolate(t('card_advisor.best_today_summary' as TranslationKey), {
+      : interpolate(t('card_advisor.best_today_summary'), {
           days: String(bestCard.floatDays),
           date: formatShortDate(bestCard.dueDateKey, language),
         });
@@ -186,30 +196,34 @@ export const BestCardAdvisorCard: React.FC<BestCardAdvisorCardProps> = ({
     ? limitFullChip
     : getWindowChip(bestCard.windowState);
 
+  const bestDotColor = rawColorByCardId[bestCard.cardId] ?? cardFallbackColor;
+
   const maxFloatDays = Math.max(
     1,
     ...rankedCards.map((item) => item.floatDays),
   );
 
   const toggleA11yLabel = expanded
-    ? t('card_advisor.a11y_toggle_collapse' as TranslationKey)
-    : interpolate(t('card_advisor.a11y_toggle_expand' as TranslationKey), {
+    ? t('card_advisor.a11y_toggle_collapse')
+    : interpolate(t('card_advisor.a11y_toggle_expand'), {
         card: bestCard.cardName,
         summary: collapsedSummaryText,
       });
 
   const renderRow = (rec: CardFloatRecommendation, index: number) => {
-    const windowChip = getWindowChip(rec.windowState);
+    const rowChip = rec.isLimitFull
+      ? limitFullChip
+      : getWindowChip(rec.windowState);
     const barPercent =
       rec.floatDays > 0
         ? Math.max(8, Math.min(100, Math.round((rec.floatDays / maxFloatDays) * 100)))
         : 0;
-    const dotColor = rec.cardColor || colors.brand;
-    const dueLabel = interpolate(t('card_advisor.due_short' as TranslationKey), {
+    const dotColor = rawColorByCardId[rec.cardId] ?? cardFallbackColor;
+    const dueLabel = interpolate(t('card_advisor.due_short'), {
       date: formatShortDate(rec.dueDateKey, language),
     });
     const bestBuyLabel = interpolate(
-      t('card_advisor.next_best_buy' as TranslationKey),
+      t('card_advisor.next_best_buy'),
       {
         date: formatShortDate(rec.nextBestBuyDateKey, language),
         days: String(rec.expectedPeakFloatDays),
@@ -242,23 +256,24 @@ export const BestCardAdvisorCard: React.FC<BestCardAdvisorCardProps> = ({
             >
               {rec.cardName}
             </Text>
-            {rec.isLimitFull && (
-              <View style={[styles.chip, { backgroundColor: limitFullChip.bg }]}>
-                <Text style={[styles.chipText, { color: limitFullChip.text }]}>
-                  {limitFullChip.label}
-                </Text>
-              </View>
-            )}
-            {windowChip && (
-              <View style={[styles.chip, { backgroundColor: windowChip.bg }]}>
-                <Text style={[styles.chipText, { color: windowChip.text }]}>
-                  {windowChip.label}
+            {rowChip && (
+              <View style={[styles.chip, { backgroundColor: rowChip.bg }]}>
+                <Text
+                  style={[styles.chipText, { color: rowChip.text }]}
+                  numberOfLines={1}
+                >
+                  {rowChip.label}
                 </Text>
               </View>
             )}
           </View>
 
-          <View style={styles.rowRightMetric}>
+          <View
+            style={[
+              styles.rowRightMetric,
+              isUltraNarrow && styles.rowRightMetricNarrow,
+            ]}
+          >
             <Text
               style={[
                 styles.rowFloatValue,
@@ -270,7 +285,7 @@ export const BestCardAdvisorCard: React.FC<BestCardAdvisorCardProps> = ({
                 },
               ]}
             >
-              {interpolate(t('card_advisor.float_days_short' as TranslationKey), {
+              {interpolate(t('card_advisor.float_days_short'), {
                 days: String(rec.floatDays),
               })}
             </Text>
@@ -306,9 +321,13 @@ export const BestCardAdvisorCard: React.FC<BestCardAdvisorCardProps> = ({
                 },
               ]}
             >
-              {interpolate(t('card_advisor.available_short' as TranslationKey), {
-                amount: formatMoney(rec.availableAmount, language),
-              })}
+              {rec.availableAmount < 0
+                ? interpolate(t('cards.utilization_over'), {
+                    amount: formatMoney(Math.abs(rec.availableAmount), language),
+                  })
+                : interpolate(t('card_advisor.available_short'), {
+                    amount: formatMoney(rec.availableAmount, language),
+                  })}
             </Text>
           )}
         </View>
@@ -335,7 +354,7 @@ export const BestCardAdvisorCard: React.FC<BestCardAdvisorCardProps> = ({
           <View
             style={[
               styles.winnerDot,
-              { backgroundColor: bestCard.cardColor || colors.brand },
+              { backgroundColor: bestDotColor },
             ]}
           />
           <View style={styles.headerTextCol}>
@@ -348,7 +367,10 @@ export const BestCardAdvisorCard: React.FC<BestCardAdvisorCardProps> = ({
               </Text>
               {bestChip && (
                 <View style={[styles.chip, { backgroundColor: bestChip.bg }]}>
-                  <Text style={[styles.chipText, { color: bestChip.text }]}>
+                  <Text
+                    style={[styles.chipText, { color: bestChip.text }]}
+                    numberOfLines={1}
+                  >
                     {bestChip.label}
                   </Text>
                 </View>
@@ -356,7 +378,7 @@ export const BestCardAdvisorCard: React.FC<BestCardAdvisorCardProps> = ({
             </View>
             <Text
               style={[styles.summaryText, { color: colors.textSecondary }]}
-              numberOfLines={isUltraNarrow ? 3 : 2}
+              numberOfLines={3}
             >
               {collapsedSummaryText}
             </Text>
@@ -395,9 +417,9 @@ export const BestCardAdvisorCard: React.FC<BestCardAdvisorCardProps> = ({
             >
               <Text style={[styles.unconfiguredText, { color: colors.textMuted }]}>
                 {unconfiguredCardCount === 1
-                  ? t('card_advisor.unconfigured_one' as TranslationKey)
+                  ? t('card_advisor.unconfigured_one')
                   : interpolate(
-                      t('card_advisor.unconfigured_many' as TranslationKey),
+                      t('card_advisor.unconfigured_many'),
                       { count: String(unconfiguredCardCount) },
                     )}
               </Text>
@@ -473,6 +495,8 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     paddingHorizontal: 7,
     paddingVertical: 2,
+    flexShrink: 0,
+    maxWidth: '100%',
   },
   chipText: {
     fontSize: 11,
@@ -491,10 +515,9 @@ const styles = StyleSheet.create({
   },
   rowTop: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: 6,
+    gap: 10,
   },
   rowTitleGroup: {
     flexDirection: 'row',
@@ -502,7 +525,7 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 6,
     flex: 1,
-    minWidth: 130,
+    minWidth: 0,
   },
   rowDot: {
     width: 8,
@@ -519,6 +542,11 @@ const styles = StyleSheet.create({
     alignItems: 'baseline',
     gap: 6,
     flexShrink: 0,
+  },
+  rowRightMetricNarrow: {
+    flexDirection: 'column',
+    alignItems: 'flex-end',
+    gap: 1,
   },
   rowFloatValue: {
     fontSize: 13.5,
@@ -550,6 +578,7 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     fontWeight: '500',
     fontVariant: ['tabular-nums'],
+    flexShrink: 1,
   },
   unconfiguredRow: {
     paddingVertical: 10,
@@ -557,5 +586,6 @@ const styles = StyleSheet.create({
   unconfiguredText: {
     fontSize: 11.5,
     fontWeight: '500',
+    fontVariant: ['tabular-nums'],
   },
 });
