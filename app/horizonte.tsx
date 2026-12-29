@@ -43,6 +43,7 @@ export default function HorizonteScreen() {
   const [whatIfScenario, setWhatIfScenario] = useState<WhatIfScenario>(DEFAULT_WHAT_IF_SCENARIO);
   const [drawerDate, setDrawerDate] = useState<Date | null>(null);
   const [scrollToDateKey, setScrollToDateKey] = useState<string | null>(null);
+  const [scrollRequestId, setScrollRequestId] = useState(0);
   const [highlightedDateKey, setHighlightedDateKey] = useState<string | null>(null);
   const [modalState, setModalState] = useState<{
     visible: boolean;
@@ -149,27 +150,38 @@ export default function HorizonteScreen() {
   const handleJumpToDate = useCallback(
     (dateKey: string) => {
       if (!dateKey) return;
+      const parsed = parseDateKey(dateKey);
+
+      if (!isDesktop && !Number.isNaN(parsed.getTime())) {
+        const monthsAhead =
+          (parsed.getFullYear() - monthStart.getFullYear()) * 12 +
+          (parsed.getMonth() - monthStart.getMonth());
+        const requiredMonths = monthsAhead + 1;
+        if (requiredMonths > mobileMonthsCount) {
+          const expanded = HORIZON_OPTIONS.find((opt) => opt >= requiredMonths) ?? 12;
+          setMobileMonthsCount(expanded);
+        }
+      }
+
       setScrollToDateKey(dateKey);
+      setScrollRequestId((id) => id + 1);
       setHighlightedDateKey(dateKey);
 
       if (scrollResetTimerRef.current) clearTimeout(scrollResetTimerRef.current);
       scrollResetTimerRef.current = setTimeout(() => {
         setScrollToDateKey(null);
-      }, 300);
+      }, 450);
 
       if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
       highlightTimerRef.current = setTimeout(() => {
         setHighlightedDateKey(null);
       }, 2600);
 
-      if (isDesktop) {
-        const parsed = parseDateKey(dateKey);
-        if (!Number.isNaN(parsed.getTime())) {
-          setDrawerDate(parsed);
-        }
+      if (isDesktop && !Number.isNaN(parsed.getTime())) {
+        setDrawerDate(parsed);
       }
     },
-    [isDesktop],
+    [isDesktop, mobileMonthsCount, monthStart],
   );
 
   const handlePressUpcomingTransaction = useCallback(
@@ -306,6 +318,7 @@ export default function HorizonteScreen() {
         checkedDates={checkedDates}
         onToggleDay={toggleDate}
         scrollToDateKey={scrollToDateKey}
+        scrollRequestId={scrollRequestId}
         highlightedDateKey={highlightedDateKey}
         onSelectDate={(d) => {
           if (isDesktop) {

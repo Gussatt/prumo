@@ -6,6 +6,7 @@ import {
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
   type PressableStateCallbackType,
 } from 'react-native';
 import { format } from 'date-fns';
@@ -14,6 +15,7 @@ import {
   ArrowUpRight,
   ChevronDown,
   ChevronRight,
+  EyeOff,
   ShieldCheck,
   TrendingDown,
 } from 'lucide-react-native';
@@ -23,12 +25,13 @@ import { usePrivacy } from '../../context/PrivacyContext';
 import type { Language } from '../../context/translations';
 import { BALANCE_THRESHOLDS, getBalanceSemaphore } from '../../utils/balanceStatus';
 import { parseDateKey } from '../../utils/dateKey';
-import { getDateLocale } from '../../utils/format';
+import { getDateLocale, MASKED_CURRENCY } from '../../utils/format';
 import { interpolate } from '../../utils/interpolate';
 import type {
   ForecastDriver,
   ForecastRiskAnalysis,
   ForecastRiskEvent,
+  ForecastRiskKind,
 } from '../../utils/forecastAlerts';
 import { AnimatedChevron } from '../ui/Motion';
 
@@ -54,6 +57,13 @@ interface DetailRow {
 }
 
 const MAX_DETAIL_ROWS = 4;
+
+const DETAIL_SEVERITY_RANK: Record<ForecastRiskKind, number> = {
+  already_negative: 0,
+  critical_crossing: 1,
+  zero_crossing: 2,
+  warning_crossing: 3,
+};
 
 function formatShortDateKey(dateKey: string, language: Language): string {
   const parsed = parseDateKey(dateKey);
@@ -99,6 +109,7 @@ function getSemaphoreForStatus(
 
 function getSemaphoreForEvent(
   event: ForecastRiskEvent,
+  isCriticalStatus: boolean,
   isDark: boolean,
   colorScheme: Parameters<typeof getBalanceSemaphore>[2],
 ) {
@@ -108,7 +119,7 @@ function getSemaphoreForEvent(
     case 'already_negative':
     case 'zero_crossing':
       return getBalanceSemaphore(
-        event.projectedBalance < BALANCE_THRESHOLDS.criticalBelow
+        isCriticalStatus && event.projectedBalance < BALANCE_THRESHOLDS.criticalBelow
           ? BALANCE_THRESHOLDS.criticalBelow - 1
           : -1,
         isDark,
@@ -132,6 +143,24 @@ function getEventRowTitle(event: ForecastRiskEvent, t: (key: string) => string):
   }
 }
 
+function selectDetailEvents(events: ForecastRiskEvent[], limit: number): ForecastRiskEvent[] {
+  if (limit <= 0) return [];
+  if (events.length <= limit) return events;
+
+  const prioritized = [...events].sort((a, b) => {
+    const rankDiff = DETAIL_SEVERITY_RANK[a.kind] - DETAIL_SEVERITY_RANK[b.kind];
+    if (rankDiff !== 0) return rankDiff;
+    return a.daysUntil - b.daysUntil;
+  });
+
+  const picked = prioritized.slice(0, limit);
+  picked.sort((a, b) => {
+    if (a.daysUntil !== b.daysUntil) return a.daysUntil - b.daysUntil;
+    return DETAIL_SEVERITY_RANK[a.kind] - DETAIL_SEVERITY_RANK[b.kind];
+  });
+  return picked;
+}
+
 export function ForecastRiskBar({
   analysis,
   onJumpToDate,
@@ -140,7 +169,9 @@ export function ForecastRiskBar({
 }: ForecastRiskBarProps) {
   const { colors, isDark, colorScheme } = useAppTheme();
   const { language, t } = useLanguage();
-  const { formatMoney } = usePrivacy();
+  const { hideBalances, formatMoney } = usePrivacy();
+  const { width } = useWindowDimensions();
+  const isCompact = !isDesktop && width < 400;
 
   const [expanded, setExpanded] = useState(false);
 
@@ -168,6 +199,12 @@ export function ForecastRiskBar({
   }, [analysis.events]);
 
   const headlineSummary = useMemo(() => {
+    if (hideBalances) {
+      return interpolate(t('forecast_risk.privacy_summary'), {
+        days: String(analysis.horizonDays),
+      });
+    }
+
     if (analysis.status === 'healthy') {
       return interpolate(t('forecast_risk.healthy_summary'), {
         days: String(analysis.horizonDays),
@@ -179,25 +216,39 @@ export function ForecastRiskBar({
       if (headlineEvent.kind === 'already_negative') {
         whenPart = t('forecast_risk.negative_today');
       } else if (headlineEvent.kind === 'zero_crossing') {
-        whenPart = interpolate(t('forecast_risk.negative_in_days'), {
-          days: String(headlineEvent.daysUntil),
-        });
+        whenPart =
+          headlineEvent.daysUntil <= 0
+            ? t('forecast_risk.negative_today')
+            : interpolate(t('forecast_risk.negative_in_days'), {
+                days: String(headlineEvent.daysUntil),
+              });
       } else if (headlineEvent.kind === 'critical_crossing') {
         const hasEarlierNegative = analysis.events.some(
           (e) =>
             e !== headlineEvent &&
+            e.daysUntil < headlineEvent.daysUntil &&
             (e.kind === 'already_negative' || e.kind === 'zero_crossing'),
         );
-        whenPart = interpolate(
-          hasEarlierNegative || headlineEvent.projectedBalance >= 0
-            ? t('forecast_risk.critical_in_days')
-            : t('forecast_risk.negative_in_days'),
-          { days: String(headlineEvent.daysUntil) },
-        );
+        if (headlineEvent.daysUntil <= 0) {
+          whenPart =
+            hasEarlierNegative || headlineEvent.projectedBalance >= 0
+              ? t('forecast_risk.critical_today')
+              : t('forecast_risk.negative_today');
+        } else {
+          whenPart = interpolate(
+            hasEarlierNegative || headlineEvent.projectedBalance >= 0
+              ? t('forecast_risk.critical_in_days')
+              : t('forecast_risk.negative_in_days'),
+            { days: String(headlineEvent.daysUntil) },
+          );
+        }
       } else {
-        whenPart = interpolate(t('forecast_risk.warning_in_days'), {
-          days: String(headlineEvent.daysUntil),
-        });
+        whenPart =
+          headlineEvent.daysUntil <= 0
+            ? t('forecast_risk.warning_today')
+            : interpolate(t('forecast_risk.warning_in_days'), {
+                days: String(headlineEvent.daysUntil),
+              });
       }
 
       const datePart = formatShortDateKey(headlineEvent.dateKey, language);
@@ -217,22 +268,28 @@ export function ForecastRiskBar({
       ? formatDriverLabel(analysis.lowestDayDriver, t)
       : '';
     return [steadyPart, datePart, driverPart].filter(Boolean).join(' · ');
-  }, [analysis, headlineEvent, language, t]);
+  }, [analysis, headlineEvent, hideBalances, language, t]);
 
   const headlineBalance = headlineEvent
     ? headlineEvent.projectedBalance
     : analysis.lowestBalance;
-  const headlineBalanceText = formatMoney(headlineBalance, language);
+  const headlineBalanceText = hideBalances
+    ? MASKED_CURRENCY
+    : formatMoney(headlineBalance, language);
 
   const detailRows = useMemo<DetailRow[]>(() => {
+    if (hideBalances) return [];
+
     const rows: DetailRow[] = [];
+    const isCriticalStatus = analysis.status === 'critical';
     const hasLowestRow = Boolean(analysis.lowestBalanceDateKey);
     const hasRecoveryRow = Boolean(analysis.recoveryDateKey);
     const reservedSlots = (hasLowestRow ? 1 : 0) + (hasRecoveryRow ? 1 : 0);
     const eventSlots = Math.max(0, MAX_DETAIL_ROWS - reservedSlots);
+    const selectedEvents = selectDetailEvents(analysis.events, eventSlots);
 
-    for (const event of analysis.events.slice(0, eventSlots)) {
-      const sem = getSemaphoreForEvent(event, isDark, colorScheme);
+    for (const event of selectedEvents) {
+      const sem = getSemaphoreForEvent(event, isCriticalStatus, isDark, colorScheme);
       const title = getEventRowTitle(event, t);
       const dateStr = formatShortDateKey(event.dateKey, language);
       const relative = formatRelativeDay(event.daysUntil, t);
@@ -250,7 +307,7 @@ export function ForecastRiskBar({
         amountText,
         pillBg: sem.bg,
         pillText: sem.text,
-        dotColor: sem.accent,
+        dotColor: sem.text,
         a11yLabel: interpolate(t('forecast_risk.a11y_jump_row'), {
           title,
           date: dateStr,
@@ -288,7 +345,7 @@ export function ForecastRiskBar({
         amountText,
         pillBg: troughSem.bg,
         pillText: troughSem.text,
-        dotColor: troughSem.accent,
+        dotColor: troughSem.text,
         a11yLabel: interpolate(t('forecast_risk.a11y_jump_row'), {
           title: troughTitle,
           date: troughDateStr,
@@ -314,7 +371,7 @@ export function ForecastRiskBar({
         amountText: null,
         pillBg: recoverySem.bg,
         pillText: recoverySem.text,
-        dotColor: recoverySem.accent,
+        dotColor: recoverySem.text,
         a11yLabel: interpolate(t('forecast_risk.a11y_jump_recovery'), {
           date: recoveryDateStr,
         }),
@@ -322,13 +379,21 @@ export function ForecastRiskBar({
     }
 
     return rows.slice(0, MAX_DETAIL_ROWS);
-  }, [analysis, colorScheme, formatMoney, isDark, language, t]);
+  }, [analysis, colorScheme, formatMoney, hideBalances, isDark, language, t]);
 
   const toggleA11yLabel = expanded
     ? t('forecast_risk.a11y_toggle_collapse')
-    : interpolate(t('forecast_risk.a11y_toggle_expand'), {
-        summary: `${headlineSummary} ${headlineBalanceText}`,
-      });
+    : hideBalances
+      ? t('forecast_risk.a11y_privacy_toggle_expand')
+      : interpolate(t('forecast_risk.a11y_toggle_expand'), {
+          summary: `${headlineSummary} ${headlineBalanceText}`,
+        });
+
+  const neutralChipStyle = {
+    backgroundColor: colors.cardBg,
+    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+  };
 
   return (
     <View
@@ -355,10 +420,14 @@ export function ForecastRiskBar({
           <View
             style={[
               styles.statusIconWrap,
-              { backgroundColor: headerSemaphore.bg },
+              hideBalances
+                ? neutralChipStyle
+                : { backgroundColor: headerSemaphore.bg },
             ]}
           >
-            {analysis.status === 'healthy' ? (
+            {hideBalances ? (
+              <EyeOff size={13} color={colors.textSecondary} />
+            ) : analysis.status === 'healthy' ? (
               <ShieldCheck size={13} color={headerSemaphore.text} />
             ) : analysis.status === 'warning' ? (
               <TrendingDown size={13} color={headerSemaphore.text} />
@@ -369,7 +438,7 @@ export function ForecastRiskBar({
 
           <Text
             style={[styles.headerSummary, { color: colors.textPrimary }]}
-            numberOfLines={1}
+            numberOfLines={isCompact ? 2 : 1}
             ellipsizeMode="tail"
           >
             {headlineSummary}
@@ -399,11 +468,16 @@ export function ForecastRiskBar({
           <View
             style={[
               styles.balancePill,
-              { backgroundColor: headerSemaphore.bg },
+              hideBalances
+                ? neutralChipStyle
+                : { backgroundColor: headerSemaphore.bg },
             ]}
           >
             <Text
-              style={[styles.balancePillText, { color: headerSemaphore.text }]}
+              style={[
+                styles.balancePillText,
+                { color: hideBalances ? colors.textSecondary : headerSemaphore.text },
+              ]}
               numberOfLines={1}
             >
               {headlineBalanceText}
@@ -416,7 +490,25 @@ export function ForecastRiskBar({
         </View>
       </Pressable>
 
-      {expanded && detailRows.length > 0 && (
+      {expanded && hideBalances && (
+        <View
+          style={[
+            styles.privacyRow,
+            isDesktop && styles.detailRowDesktop,
+            { borderTopColor: colors.border },
+          ]}
+        >
+          <EyeOff size={13} color={colors.textMuted} />
+          <Text
+            style={[styles.privacyRowText, { color: colors.textSecondary }]}
+            numberOfLines={2}
+          >
+            {t('forecast_risk.privacy_detail_hidden')}
+          </Text>
+        </View>
+      )}
+
+      {expanded && !hideBalances && detailRows.length > 0 && (
         <View style={styles.body}>
           {detailRows.map((row) => (
             <Pressable
@@ -453,7 +545,7 @@ export function ForecastRiskBar({
                   </Text>
                   <Text
                     style={[styles.detailSubtitle, { color: colors.textSecondary }]}
-                    numberOfLines={1}
+                    numberOfLines={2}
                     ellipsizeMode="tail"
                   >
                     {row.subtitle}
@@ -480,6 +572,7 @@ export function ForecastRiskBar({
                   <View
                     style={[
                       styles.detailBalancePill,
+                      styles.recoveryIconPill,
                       { backgroundColor: row.pillBg },
                     ]}
                   >
@@ -488,12 +581,14 @@ export function ForecastRiskBar({
                 )}
 
                 <View style={styles.jumpCue}>
-                  <Text
-                    style={[styles.jumpCueText, { color: colors.textSecondary }]}
-                    numberOfLines={1}
-                  >
-                    {t('forecast_risk.jump_cta')}
-                  </Text>
+                  {!isCompact && (
+                    <Text
+                      style={[styles.jumpCueText, { color: colors.textSecondary }]}
+                      numberOfLines={1}
+                    >
+                      {t('forecast_risk.jump_cta')}
+                    </Text>
+                  )}
                   <ChevronRight size={14} color={colors.textMuted} />
                 </View>
               </View>
@@ -538,6 +633,7 @@ const styles = StyleSheet.create({
   },
   headerSummary: {
     fontSize: 13,
+    lineHeight: 17,
     fontWeight: '600',
     flex: 1,
     minWidth: 0,
@@ -552,11 +648,12 @@ const styles = StyleSheet.create({
   baseChip: {
     paddingHorizontal: 6,
     paddingVertical: 2,
-    borderRadius: 5,
+    borderRadius: 6,
     borderWidth: StyleSheet.hairlineWidth,
   },
   baseChipText: {
-    fontSize: 10,
+    fontSize: 11,
+    lineHeight: 14,
     fontWeight: '600',
   },
   balancePill: {
@@ -566,6 +663,7 @@ const styles = StyleSheet.create({
   },
   balancePillText: {
     fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
@@ -573,13 +671,27 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  privacyRow: {
+    minHeight: 44,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  privacyRowText: {
+    fontSize: 12,
+    lineHeight: 16,
+    flex: 1,
+  },
   body: {
     flexDirection: 'column',
   },
   detailRow: {
     minHeight: 44,
     paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingVertical: 9,
     borderTopWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
     alignItems: 'center',
@@ -605,14 +717,16 @@ const styles = StyleSheet.create({
   detailTextCol: {
     flex: 1,
     minWidth: 0,
-    gap: 1,
+    gap: 2,
   },
   detailTitle: {
     fontSize: 12,
+    lineHeight: 16,
     fontWeight: '600',
   },
   detailSubtitle: {
     fontSize: 11,
+    lineHeight: 15,
     fontVariant: ['tabular-nums'],
   },
   detailRight: {
@@ -626,8 +740,14 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     borderRadius: 6,
   },
+  recoveryIconPill: {
+    minHeight: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   detailBalanceText: {
     fontSize: 12,
+    lineHeight: 16,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },

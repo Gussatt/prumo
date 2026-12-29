@@ -11,6 +11,7 @@ interface Props {
   onToggleDay?: (dateKey: string) => void;
   onSelectDate?: (date: Date) => void;
   scrollToDateKey?: string | null;
+  scrollRequestId?: number;
   highlightedDateKey?: string | null;
 }
 
@@ -22,6 +23,7 @@ export const HorizonteGrid: React.FC<Props> = ({
   onToggleDay,
   onSelectDate,
   scrollToDateKey,
+  scrollRequestId = 0,
   highlightedDateKey,
 }) => {
   const { colors } = useAppTheme();
@@ -60,9 +62,13 @@ export const HorizonteGrid: React.FC<Props> = ({
     const targetX = Math.max(0, targetMonthIdx * colWidth - Math.max(0, (width - colWidth) / 2));
     const targetY = Math.max(0, targetDayIdx * rowHeight - rowHeight * 2);
 
-    horizontalScrollRef.current?.scrollTo({ x: targetX, animated: true });
-    verticalScrollRef.current?.scrollTo({ y: targetY, animated: true });
-  }, [scrollToDateKey, projections, colWidth, rowHeight, width]);
+    const rafId = requestAnimationFrame(() => {
+      horizontalScrollRef.current?.scrollTo({ x: targetX, animated: true });
+      verticalScrollRef.current?.scrollTo({ y: targetY, animated: true });
+    });
+
+    return () => cancelAnimationFrame(rafId);
+  }, [scrollToDateKey, scrollRequestId, projections, colWidth, rowHeight, width]);
 
   return (
     <ScrollView
@@ -129,7 +135,8 @@ export const HorizonteGrid: React.FC<Props> = ({
                   const dayNum = i + 1;
                   const dayData = month.days[i];
                   if (dayData && dayData.day === dayNum) {
-                    const dateKey = buildDateKey(month.year, month.month, dayData.day);
+                    const dateKey =
+                      dayData.dateKey || buildDateKey(month.year, month.month, dayData.day);
                     const isTodayCell =
                       month.year === now.getFullYear() &&
                       month.month === now.getMonth() &&
@@ -158,7 +165,7 @@ export const HorizonteGrid: React.FC<Props> = ({
                             pointerEvents="none"
                             style={[
                               styles.highlightRing,
-                              { borderColor: colors.brand },
+                              { borderColor: colors.textPrimary },
                             ]}
                           />
                         )}
@@ -226,6 +233,7 @@ const styles = StyleSheet.create({
     left: 0,
     borderWidth: 2,
     borderRadius: 3,
+    zIndex: 2,
   },
   emptyCell: {
     borderBottomWidth: 1,
