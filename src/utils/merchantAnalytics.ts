@@ -78,6 +78,7 @@ interface InternalTransactionRecord {
 interface MerchantBucket {
   merchantKey: string;
   totalCents: number;
+  approxCents: number;
   currWindowCents: number;
   visitCount: number;
   latestDateKey: string;
@@ -244,7 +245,7 @@ export function computeTopMerchants(input: TopMerchantsInput): TopMerchantsSumma
   const tagMap = new Map<string, Tag>();
   if (hasTagsFilter) {
     for (const tag of input.tags!) {
-      if (tag != null && tag.deletedAt == null && typeof tag.id === 'string') {
+      if (tag != null && !tag.deletedAt && typeof tag.id === 'string') {
         tagMap.set(tag.id, tag);
       }
     }
@@ -253,7 +254,7 @@ export function computeTopMerchants(input: TopMerchantsInput): TopMerchantsSumma
   const activeTransactions = Array.isArray(input.transactions)
     ? input.transactions.filter((tx): tx is Transaction => {
         if (tx == null || typeof tx !== 'object') return false;
-        if (tx.deletedAt != null) return false;
+        if (tx.deletedAt) return false;
         if (!isOutflowType(tx.type)) return false;
         if (toPositiveCents(tx.amount) <= 0) return false;
         if (hasTagsFilter && tx.tagId) {
@@ -283,6 +284,8 @@ export function computeTopMerchants(input: TopMerchantsInput): TopMerchantsSumma
 
   const buckets = new Map<string, MerchantBucket>();
   let totalTrackedSpendCents = 0;
+  let totalTrackedSpendApproxCents = 0;
+  let totalTrackedSpendOverflowed = false;
 
   for (const tx of currentExpanded) {
     const dateKey = getDateKey(tx.date);
@@ -291,7 +294,8 @@ export function computeTopMerchants(input: TopMerchantsInput): TopMerchantsSumma
     const cents = toPositiveCents(tx.amount);
     if (cents <= 0) continue;
 
-    const identity = extractMerchantIdentity(tx.description || '');
+    const rawDescription = typeof tx.description === 'string' ? tx.description : '';
+    const identity = extractMerchantIdentity(rawDescription);
     if (!identity) continue;
 
     const { merchantKey, cleanedLabel } = identity;
@@ -304,6 +308,7 @@ export function computeTopMerchants(input: TopMerchantsInput): TopMerchantsSumma
       bucket = {
         merchantKey,
         totalCents: 0,
+        approxCents: 0,
         currWindowCents: 0,
         visitCount: 0,
         latestDateKey: dateKey,
@@ -316,6 +321,7 @@ export function computeTopMerchants(input: TopMerchantsInput): TopMerchantsSumma
     }
 
     bucket.totalCents = addSafeCents(bucket.totalCents, cents);
+    bucket.approxCents += cents;
     if (inCurrentWindow) {
       bucket.currWindowCents = addSafeCents(bucket.currWindowCents, cents);
     }
@@ -337,17 +343,28 @@ export function computeTopMerchants(input: TopMerchantsInput): TopMerchantsSumma
       bucket.labelStats.set(cleanedLabel, { count: 1, latestDateKey: dateKey });
     }
 
+    const rawSourceId =
+      typeof tx.sourceId === 'string' && tx.sourceId.trim() ? tx.sourceId.trim() : '';
+    const rawId = typeof tx.id === 'string' && tx.id.trim() ? tx.id.trim() : '';
+
     bucket.transactions.push({
-      id: typeof tx.id === 'string' ? tx.id : '',
-      sourceId: typeof tx.sourceId === 'string' ? tx.sourceId : typeof tx.id === 'string' ? tx.id : '',
-      description: (tx.description || '').trim(),
+      id: rawId || rawSourceId,
+      sourceId: rawSourceId || rawId,
+      description: rawDescription.trim(),
       dateKey,
       amountCents: cents,
       type,
-      tagId: tx.tagId ? tx.tagId : null,
+      tagId: typeof tx.tagId === 'string' && tx.tagId ? tx.tagId : null,
     });
 
-    totalTrackedSpendCents = addSafeCents(totalTrackedSpendCents, cents);
+    const nextTotal = totalTrackedSpendCents + cents;
+    if (Number.isSafeInteger(nextTotal)) {
+      totalTrackedSpendCents = nextTotal;
+    } else {
+      totalTrackedSpendOverflowed = true;
+      totalTrackedSpendCents = Number.MAX_SAFE_INTEGER;
+    }
+    totalTrackedSpendApproxCents += cents;
   }
 
   if (buckets.size === 0 || totalTrackedSpendCents <= 0) {
@@ -375,7 +392,8 @@ export function computeTopMerchants(input: TopMerchantsInput): TopMerchantsSumma
       const cents = toPositiveCents(tx.amount);
       if (cents <= 0) continue;
 
-      const identity = extractMerchantIdentity(tx.description || '');
+      const rawDescription = typeof tx.description === 'string' ? tx.description : '';
+      const identity = extractMerchantIdentity(rawDescription);
       if (!identity) continue;
 
       prevWindowCentsByKey.set(
@@ -385,15 +403,19 @@ export function computeTopMerchants(input: TopMerchantsInput): TopMerchantsSumma
     }
   }
 
-  const rankedItems: (MerchantRankItem & { _totalCents: number })[] = [];
+  const rankedItems: (MerchantRankItem & { _totalCents: number; _approxCents: number })[] = [];
+  const shareDenom = totalTrackedSpendOverflowed
+    ? totalTrackedSpendApproxCents
+    : totalTrackedSpendCents;
 
   for (const bucket of buckets.values()) {
     const displayLabel = pickDisplayLabel(bucket.labelStats, bucket.merchantKey);
     const dominantType = pickDominantType(bucket.typeCents, bucket.typeCounts);
     const avgCents = bucket.visitCount > 0 ? Math.round(bucket.totalCents / bucket.visitCount) : 0;
+    const shareNumerator = totalTrackedSpendOverflowed ? bucket.approxCents : bucket.totalCents;
     const sharePercent =
-      totalTrackedSpendCents > 0
-        ? roundDecimal((bucket.totalCents / totalTrackedSpendCents) * 100, 1)
+      shareDenom > 0
+        ? roundDecimal(Math.min(100, Math.max(0, (shareNumerator / shareDenom) * 100)), 1)
         : 0;
 
     let prevWindowAmount = 0;
@@ -455,11 +477,13 @@ export function computeTopMerchants(input: TopMerchantsInput): TopMerchantsSumma
       latestDateKey: bucket.latestDateKey,
       transactions: sortedTxs,
       _totalCents: bucket.totalCents,
+      _approxCents: bucket.approxCents,
     });
   }
 
   rankedItems.sort((a, b) => {
     if (b._totalCents !== a._totalCents) return b._totalCents - a._totalCents;
+    if (b._approxCents !== a._approxCents) return b._approxCents - a._approxCents;
     if (b.visitCount !== a.visitCount) return b.visitCount - a.visitCount;
     if (b.latestDateKey !== a.latestDateKey) return b.latestDateKey > a.latestDateKey ? 1 : -1;
     if (a.displayLabel !== b.displayLabel) return a.displayLabel < b.displayLabel ? -1 : 1;
@@ -470,7 +494,7 @@ export function computeTopMerchants(input: TopMerchantsInput): TopMerchantsSumma
   const merchantCount = rankedItems.length;
   const items: MerchantRankItem[] = rankedItems
     .slice(0, limit)
-    .map(({ _totalCents: _unused, ...item }) => item);
+    .map(({ _totalCents: _unused, _approxCents: _unusedApprox, ...item }) => item);
 
   return {
     monthKey,

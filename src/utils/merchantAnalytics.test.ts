@@ -470,11 +470,13 @@ describe('computeTopMerchants', () => {
     expect(result.items[0].transactions[0].dateKey).toBe('2026-05-01');
   });
 
-  it('achieves WCAG AA contrast for MoM chip tones across all 10 palettes and has pt/en key parity', () => {
+  it('achieves WCAG AA contrast for MoM chip tones across all 10 palettes (surface, cardBg, bg) and has pt/en key parity', () => {
     for (const scheme of COLOR_SCHEME_LIST) {
       for (const mode of ['light', 'dark'] as const) {
         const isDark = mode === 'dark';
         const surface = scheme[mode].surface;
+        const cardBg = scheme[mode].cardBg;
+        const bg = scheme[mode].bg;
         const candidates = [
           isDark ? scheme.status.redDark : scheme.status.red,
           isDark ? scheme.status.greenDark : scheme.status.green,
@@ -484,13 +486,247 @@ describe('computeTopMerchants', () => {
         for (const raw of candidates) {
           const tuned = ensureBadgeTextTone(raw, surface, isDark);
           expect(getContrastRatio(tuned, surface)).toBeGreaterThanOrEqual(4.5);
+          expect(getContrastRatio(tuned, cardBg)).toBeGreaterThanOrEqual(4.5);
+          expect(getContrastRatio(tuned, bg)).toBeGreaterThanOrEqual(4.5);
         }
+        // Verify pressed/hovered row muted text remains AA-legible too
+        expect(getContrastRatio(scheme[mode].textMuted, surface)).toBeGreaterThanOrEqual(4.5);
+        expect(getContrastRatio(scheme[mode].textMuted, cardBg)).toBeGreaterThanOrEqual(4.5);
+        expect(getContrastRatio(scheme[mode].textMuted, bg)).toBeGreaterThanOrEqual(4.5);
       }
     }
 
     const ptKeys = Object.keys(translations.pt).filter((k) => k.startsWith('merchants.')).sort();
     const enKeys = Object.keys(translations.en).filter((k) => k.startsWith('merchants.')).sort();
-    expect(ptKeys.length).toBeGreaterThan(0);
+    expect(ptKeys).toContain('merchants.a11y_row_one');
+    expect(ptKeys).toContain('merchants.modal_mom_line_mtd');
+    expect(ptKeys).toContain('merchants.modal_new_line');
+    expect(ptKeys).toContain('merchants.modal_tap_hint_capped');
     expect(ptKeys).toEqual(enKeys);
+  });
+
+  it('normalizes sharePercent to ~100% and preserves sort order when bucket/total sums saturate MAX_SAFE_INTEGER', () => {
+    const halfMax = 5e13; // 5e15 cents (safe integer individually, sum exceeds MAX_SAFE_INTEGER)
+    const overflowRes = computeTopMerchants({
+      transactions: [
+        makeTx({ id: 'a1', type: 'expense', amount: halfMax, date: '2026-05-01', description: 'Alpha' }),
+        makeTx({ id: 'a2', type: 'expense', amount: halfMax, date: '2026-05-02', description: 'Alpha' }),
+        makeTx({ id: 'b1', type: 'expense', amount: halfMax, date: '2026-05-03', description: 'Beta' }),
+        makeTx({ id: 'o1', type: 'expense', amount: 1e16, date: '2026-05-03', description: 'TooBig16' }),
+        makeTx({ id: 'o2', type: 'expense', amount: 1e308, date: '2026-05-03', description: 'TooBig308' }),
+      ],
+      monthDate: '2026-05-10',
+      today: '2026-05-10',
+    });
+
+    expect(overflowRes.merchantCount).toBe(2);
+    expect(overflowRes.items.map((i) => i.merchantKey)).toEqual(['alpha', 'beta']);
+    expect(Number.isFinite(overflowRes.totalTrackedSpend)).toBe(true);
+    expect(Number.isSafeInteger(Math.round(overflowRes.totalTrackedSpend * 100))).toBe(true);
+
+    const shareSum = overflowRes.items.reduce((acc, i) => acc + i.sharePercent, 0);
+    expect(shareSum).toBeGreaterThanOrEqual(99.8);
+    expect(shareSum).toBeLessThanOrEqual(100.2);
+    for (const item of overflowRes.items) {
+      expect(item.sharePercent).toBeGreaterThanOrEqual(0);
+      expect(item.sharePercent).toBeLessThanOrEqual(100);
+      expect(Number.isFinite(item.totalAmount)).toBe(true);
+      expect(Number.isFinite(item.avgTicket)).toBe(true);
+    }
+
+    // Two saturated buckets still sort deterministically by true approx magnitude
+    const tiedSaturation = computeTopMerchants({
+      transactions: [
+        makeTx({ id: 'c1', type: 'expense', amount: halfMax, date: '2026-05-01', description: 'Smaller' }),
+        makeTx({ id: 'c2', type: 'expense', amount: halfMax, date: '2026-05-02', description: 'Smaller' }),
+        makeTx({ id: 'd1', type: 'expense', amount: halfMax, date: '2026-05-01', description: 'Larger' }),
+        makeTx({ id: 'd2', type: 'expense', amount: halfMax, date: '2026-05-02', description: 'Larger' }),
+        makeTx({ id: 'd3', type: 'expense', amount: halfMax, date: '2026-05-03', description: 'Larger' }),
+      ],
+      monthDate: '2026-05-10',
+      today: '2026-05-10',
+    });
+    expect(tiedSaturation.items.map((i) => i.merchantKey)).toEqual(['larger', 'smaller']);
+    expect(tiedSaturation.items[0].sharePercent).toBe(60);
+    expect(tiedSaturation.items[1].sharePercent).toBe(40);
+  });
+
+  it('prevents -0 in momDeltaPercent/momDeltaAmount/sharePercent and handles extreme positive jumps', () => {
+    const result = computeTopMerchants({
+      transactions: [
+        // -0.01% rounds to 0, never -0
+        makeTx({ id: 'n1', type: 'daily', amount: 99.99, date: '2026-05-02', description: 'NearFlat' }),
+        makeTx({ id: 'n2', type: 'daily', amount: 100.0, date: '2026-04-02', description: 'NearFlat' }),
+        // Exact equal spend
+        makeTx({ id: 'e1', type: 'daily', amount: 50, date: '2026-05-02', description: 'ExactFlat' }),
+        makeTx({ id: 'e2', type: 'daily', amount: 50, date: '2026-04-02', description: 'ExactFlat' }),
+        // Extreme jump (R$ 0,01 -> R$ 500,00 = +4999900%)
+        makeTx({ id: 'x1', type: 'daily', amount: 500, date: '2026-05-02', description: 'Spike' }),
+        makeTx({ id: 'x2', type: 'daily', amount: 0.01, date: '2026-04-02', description: 'Spike' }),
+      ],
+      monthDate: '2026-05-10',
+      today: '2026-05-10',
+    });
+
+    const nearFlat = result.items.find((i) => i.merchantKey === 'nearflat')!;
+    expect(nearFlat.direction).toBe('flat');
+    expect(Object.is(nearFlat.momDeltaPercent, -0)).toBe(false);
+    expect(Object.is(nearFlat.momDeltaPercent, 0)).toBe(true);
+    expect(nearFlat.momDeltaAmount).toBe(-0.01);
+
+    const exactFlat = result.items.find((i) => i.merchantKey === 'exactflat')!;
+    expect(exactFlat.direction).toBe('flat');
+    expect(Object.is(exactFlat.momDeltaAmount, -0)).toBe(false);
+    expect(Object.is(exactFlat.momDeltaPercent, -0)).toBe(false);
+    expect(Object.is(exactFlat.sharePercent, -0)).toBe(false);
+
+    const spike = result.items.find((i) => i.merchantKey === 'spike')!;
+    expect(spike.direction).toBe('up');
+    expect(Number.isFinite(spike.momDeltaPercent)).toBe(true);
+    expect(spike.momDeltaPercent).toBe(4999900);
+  });
+
+  it('handles scheduled future-day entries in the current month without falsely flagging them as new', () => {
+    const result = computeTopMerchants({
+      transactions: [
+        // Recurring bill scheduled on day 20 (after today=May 3), also present on Apr 20 (outside Apr 1..3 window)
+        makeTx({
+          id: 'netflix-rec',
+          type: 'expense',
+          amount: 55.9,
+          date: '2026-03-20',
+          isRecurring: true,
+          recurringFrequency: 'monthly',
+          recurringIndefinite: true,
+          description: 'Netflix',
+        }),
+        // Scheduled later this month (May 20), had spend in Apr 1..3 -> MTD delta is -100%
+        makeTx({ id: 'gym-may', type: 'expense', amount: 100, date: '2026-05-20', description: 'Academia' }),
+        makeTx({ id: 'gym-apr', type: 'expense', amount: 100, date: '2026-04-02', description: 'Academia' }),
+      ],
+      monthDate: '2026-05-03',
+      today: '2026-05-03',
+    });
+
+    const netflix = result.items.find((i) => i.merchantKey === 'netflix')!;
+    expect(netflix.totalAmount).toBe(55.9);
+    expect(netflix.direction).toBe('none');
+    expect(netflix.momDeltaPercent).toBeNull();
+    expect(netflix.momDeltaAmount).toBe(0);
+
+    const academia = result.items.find((i) => i.merchantKey === 'academia')!;
+    expect(academia.totalAmount).toBe(100);
+    expect(academia.prevWindowAmount).toBe(100);
+    expect(academia.momDeltaAmount).toBe(-100);
+    expect(academia.momDeltaPercent).toBe(-100);
+    expect(academia.direction).toBe('down');
+  });
+
+  it('keeps empty-string deletedAt rows, survives non-string descriptions, falls back sourceId/id, and blocks decorated prototype keys', () => {
+    const tags: Tag[] = [
+      makeTag({ id: 'live-empty-del', name: 'Live', calcCustoVida: false, deletedAt: '' }),
+      makeTag({ id: '__proto__', name: 'ProtoTag', calcCustoVida: true }),
+    ];
+
+    const transactions: Transaction[] = [
+      // Live transaction with deletedAt: '' and whitespace sourceId
+      {
+        ...makeTx({ id: 'live1', type: 'daily', amount: 42, date: '2026-05-02', description: 'Padaria' }),
+        deletedAt: '',
+        sourceId: '   ',
+        tagId: '__proto__',
+      } as Transaction,
+      // Excluded by tag with deletedAt: '' (tag is live, calcCustoVida=false)
+      makeTx({ id: 'excl1', type: 'daily', amount: 100, date: '2026-05-02', tagId: 'live-empty-del', description: 'Hidden' }),
+      // Corrupted non-string descriptions must not throw
+      {
+        ...makeTx({ id: 'bad-num', type: 'daily', amount: 25, date: '2026-05-02', description: 'x' }),
+        description: 12345 as unknown as string,
+      },
+      {
+        ...makeTx({ id: 'bad-obj', type: 'daily', amount: 25, date: '2026-05-02', description: 'x' }),
+        description: {} as unknown as string,
+      },
+      // Decorated prototype-polluting descriptions
+      makeTx({ id: 'pp1', type: 'daily', amount: 10, date: '2026-05-02', description: '__proto__ (1/2)' }),
+      makeTx({ id: 'pp2', type: 'daily', amount: 10, date: '2026-05-02', description: 'CONSTRUCTOR (2/3)' }),
+      makeTx({ id: 'pp3', type: 'daily', amount: 10, date: '2026-05-02', description: 'prototype.com.br' }),
+      makeTx({ id: 'pp4', type: 'daily', amount: 10, date: '2026-05-02', description: '__proto__ [div. 1/2 de R$ 20,00]' }),
+    ];
+
+    const result = computeTopMerchants({
+      transactions,
+      tags,
+      monthDate: '2026-05-10',
+      today: '2026-05-10',
+    });
+
+    expect(result.merchantCount).toBe(1);
+    expect(result.items[0].merchantKey).toBe('padaria');
+    expect(result.items[0].transactions[0].id).toBe('live1');
+    expect(result.items[0].transactions[0].sourceId).toBe('live1');
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it('expands weekly recurring transactions across pace windows and clamps month-end monthly recurrences', () => {
+    const weeklyRes = computeTopMerchants({
+      transactions: [
+        makeTx({
+          id: 'wk-coffee',
+          type: 'daily',
+          amount: 15,
+          date: '2026-04-02',
+          isRecurring: true,
+          recurringFrequency: 'weekly',
+          recurringIndefinite: true,
+          description: 'Cafeteria',
+        }),
+      ],
+      monthDate: '2026-05-15',
+      today: '2026-05-15',
+    });
+
+    // April 2026 Thursdays <= 15: Apr 2, 9 -> 2 * 15 = 30
+    // May 2026 Thursdays <= 15: Apr 30 + 7 = May 7, May 14 -> 2 * 15 = 30
+    // Full May 2026 Thursdays: May 7, 14, 21, 28 -> 4 * 15 = 60
+    expect(weeklyRes.items[0]).toMatchObject({
+      merchantKey: 'cafeteria',
+      visitCount: 4,
+      totalAmount: 60,
+      prevWindowAmount: 30,
+      momDeltaAmount: 0,
+      momDeltaPercent: 0,
+      direction: 'flat',
+    });
+    expect(weeklyRes.items[0].transactions.every((tx) => tx.sourceId === 'wk-coffee')).toBe(true);
+    expect(weeklyRes.items[0].transactions.some((tx) => tx.id.includes('__occ_'))).toBe(true);
+
+    // Month-end recurrence: Jan 31 clamps cleanly to Feb 28 (non-leap 2026)
+    const clampedRes = computeTopMerchants({
+      transactions: [
+        makeTx({
+          id: 'rent-31',
+          type: 'expense',
+          amount: 1800,
+          date: '2026-01-31',
+          isRecurring: true,
+          recurringFrequency: 'monthly',
+          recurringIndefinite: true,
+          description: 'Aluguel',
+        }),
+      ],
+      monthDate: '2026-02-28',
+      today: '2026-02-28',
+    });
+    expect(clampedRes.items[0]).toMatchObject({
+      totalAmount: 1800,
+      prevWindowAmount: 0, // Jan 31 is outside Jan 1..28 pace window
+      direction: 'new',
+    });
+    expect(clampedRes.items[0].transactions[0]).toMatchObject({
+      id: 'rent-31__occ_2026-02-28',
+      sourceId: 'rent-31',
+      dateKey: '2026-02-28',
+    });
   });
 });
