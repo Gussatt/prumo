@@ -26,7 +26,7 @@ export interface QuickTemplateCandidate {
   createdAt?: string;
 }
 
-export type AddQuickTemplateStatus = 'added' | 'duplicate' | 'limit_reached';
+export type AddQuickTemplateStatus = 'added' | 'duplicate' | 'limit_reached' | 'invalid';
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const VALID_TYPES = new Set<Transaction['type']>([
@@ -80,9 +80,34 @@ function parseOptionalId(raw: unknown): { valid: boolean; value: string | null }
   return { valid: true, value: trimmed };
 }
 
+function replaceControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 31 || code === 127) {
+      out += ' ';
+    } else {
+      out += raw[i];
+    }
+  }
+  return out;
+}
+
+function sliceSafeUtf16(text: string, maxLength: number): string {
+  if (text.length <= maxLength) return text;
+  let sliced = text.slice(0, maxLength);
+  const lastCode = sliced.charCodeAt(sliced.length - 1);
+  // Avoid splitting a UTF-16 surrogate pair when truncating emoji-ending descriptions.
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    sliced = sliced.slice(0, -1);
+  }
+  return sliced;
+}
+
 function normalizeDescription(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim().slice(0, MAX_TEMPLATE_DESCRIPTION_LENGTH).trim();
+  const sanitized = replaceControlChars(raw).trim();
+  const trimmed = sliceSafeUtf16(sanitized, MAX_TEMPLATE_DESCRIPTION_LENGTH).trim();
   return trimmed ? trimmed : null;
 }
 
@@ -99,8 +124,12 @@ function normalizeAmount(raw: unknown): number | null {
   return cents / 100;
 }
 
+export function isValidQuickTemplateAmount(raw: unknown): boolean {
+  return normalizeAmount(raw) !== null;
+}
+
 function normalizeSignatureText(text: string): string {
-  return text
+  return replaceControlChars(text)
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/\s+/g, ' ')
@@ -111,21 +140,25 @@ function normalizeSignatureText(text: string): string {
 export function getTemplateSignature(
   template: Pick<QuickTemplate, 'description' | 'amount' | 'type' | 'tagId' | 'cardId'>,
 ): string {
+  const rawDesc = typeof template?.description === 'string' ? template.description : '';
   const desc = normalizeSignatureText(
-    String(template.description ?? '').trim().slice(0, MAX_TEMPLATE_DESCRIPTION_LENGTH),
+    sliceSafeUtf16(replaceControlChars(rawDesc).trim(), MAX_TEMPLATE_DESCRIPTION_LENGTH),
   );
-  const cents = Number.isFinite(template.amount) ? Math.round(template.amount * 100) : 0;
+  const rawAmount = template?.amount;
+  const scaled = typeof rawAmount === 'number' && Number.isFinite(rawAmount) ? rawAmount * 100 : Number.NaN;
+  const rounded = Number.isFinite(scaled) ? Math.round(scaled) : Number.NaN;
+  const cents = Number.isSafeInteger(rounded) ? rounded : null;
   const tagId =
-    typeof template.tagId === 'string' && !FORBIDDEN_KEYS.has(template.tagId.trim())
+    typeof template?.tagId === 'string' && !FORBIDDEN_KEYS.has(template.tagId.trim())
       ? template.tagId.trim()
       : '';
   const cardId =
-    template.type === 'credit' &&
-    typeof template.cardId === 'string' &&
+    template?.type === 'credit' &&
+    typeof template?.cardId === 'string' &&
     !FORBIDDEN_KEYS.has(template.cardId.trim())
       ? template.cardId.trim()
       : '';
-  return JSON.stringify([desc, cents, template.type, tagId, cardId]);
+  return JSON.stringify([desc, cents, template?.type ?? '', tagId, cardId]);
 }
 
 function normalizeStoredEntry(entry: unknown): QuickTemplate | null {
@@ -215,14 +248,18 @@ export function addOrUpdateQuickTemplate(
   list: QuickTemplate[],
   candidate: QuickTemplateCandidate,
 ): { list: QuickTemplate[]; status: AddQuickTemplateStatus } {
-  const description = normalizeDescription(candidate?.description);
-  const amount = normalizeAmount(candidate?.amount);
-  const rawType = candidate?.type;
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate) || hasForbiddenOwnKey(candidate)) {
+    return { list, status: 'invalid' };
+  }
+
+  const description = normalizeDescription(candidate.description);
+  const amount = normalizeAmount(candidate.amount);
+  const rawType = candidate.type;
   const isValidType =
     typeof rawType === 'string' && VALID_TYPES.has(rawType as Transaction['type']);
 
   if (!description || amount === null || !isValidType) {
-    return { list, status: 'duplicate' };
+    return { list, status: 'invalid' };
   }
 
   const type = rawType as Transaction['type'];
@@ -231,8 +268,14 @@ export function addOrUpdateQuickTemplate(
   const tagId = rawTagResult.valid ? rawTagResult.value : null;
   const cardId = type === 'credit' && rawCardResult.valid ? rawCardResult.value : null;
 
+  const existingIds = new Set(list.map((item) => item.id));
+  let resolvedId = parseRequiredId(candidate.id) ?? generateFallbackId();
+  while (existingIds.has(resolvedId)) {
+    resolvedId = generateFallbackId();
+  }
+
   const normalized: QuickTemplate = {
-    id: parseRequiredId(candidate.id) ?? generateFallbackId(),
+    id: resolvedId,
     description,
     amount,
     type,
@@ -294,7 +337,7 @@ export function resolveTemplateForInsert(
   validCardIds: ReadonlySet<string>,
   dateYmd: string,
 ): QuickTransactionInput | null {
-  if (!tpl || typeof tpl !== 'object') return null;
+  if (!tpl || typeof tpl !== 'object' || Array.isArray(tpl) || hasForbiddenOwnKey(tpl)) return null;
 
   const description = normalizeDescription(tpl.description);
   const amount = normalizeAmount(tpl.amount);

@@ -37,15 +37,15 @@ const TYPE_ICON_MAP: Record<Transaction['type'], AppIconName> = {
   credit: 'cartao',
 };
 
-export interface QuickTemplatesStripProps {
-  dateYmd: string;
-  onQuickLogged?: () => void;
+export interface QuickTemplatesManagePanelProps {
+  focusedTemplateId?: string | null;
+  onClose: () => void;
   onPrefillTemplate: (template: QuickTemplate) => void;
 }
 
-export const QuickTemplatesStrip: React.FC<QuickTemplatesStripProps> = ({
-  dateYmd,
-  onQuickLogged,
+export const QuickTemplatesManagePanel: React.FC<QuickTemplatesManagePanelProps> = ({
+  focusedTemplateId = null,
+  onClose,
   onPrefillTemplate,
 }) => {
   const { colors, isDark } = useAppTheme();
@@ -61,71 +61,24 @@ export const QuickTemplatesStrip: React.FC<QuickTemplatesStripProps> = ({
     templatesRef.current = templates;
   }, [templates]);
 
-  const validTagIds = useMemo(() => new Set(tags.map((tg) => tg.id)), [tags]);
-  const validCardIds = useMemo(() => new Set(creditCards.map((c) => c.id)), [creditCards]);
   const tagNameById = useMemo(() => new Map(tags.map((tg) => [tg.id, tg.name])), [tags]);
   const cardNameById = useMemo(() => new Map(creditCards.map((c) => [c.id, c.name])), [creditCards]);
 
-  const busyRef = useRef(false);
   const mutatingRef = useRef(false);
-  const [manageOpen, setManageOpen] = useState(false);
-  const [focusedTemplateId, setFocusedTemplateId] = useState<string | null>(null);
-
-  const openManageModal = useCallback((focusId?: string) => {
-    setFocusedTemplateId(focusId ?? null);
-    setManageOpen(true);
-  }, []);
-
-  const closeManageModal = useCallback(() => {
-    setManageOpen(false);
-    setFocusedTemplateId(null);
-  }, []);
-
-  const handleChipPress = useCallback(
-    async (tpl: QuickTemplate) => {
-      if (busyRef.current) return;
-      const input = resolveTemplateForInsert(tpl, validTagIds, validCardIds, dateYmd);
-      if (!input) {
-        appAlert(t('common.error'), t('tx.save_error'));
-        return;
-      }
-
-      busyRef.current = true;
-      try {
-        const createdIds = await createQuickTransaction(input);
-        onQuickLogged?.();
-        const formattedAmount = formatMoney(input.amount, language);
-        showToast({
-          message: interpolate(t('toast.quick_added'), {
-            description: input.description,
-            amount: formattedAmount,
-          }),
-          actionLabel: t('toast.undo'),
-          durationMs: 5000,
-          onAction: () => {
-            void softDeleteActiveTransactions(createdIds).catch((err) => {
-              console.error('Failed to undo quick template entry:', err);
-            });
-          },
-        });
-      } catch (err) {
-        appAlert(t('common.error'), err instanceof Error ? err.message : t('tx.save_error'));
-      } finally {
-        busyRef.current = false;
-      }
-    },
-    [validTagIds, validCardIds, dateYmd, onQuickLogged, formatMoney, language, t],
-  );
 
   const persistTemplates = useCallback(
-    async (nextList: QuickTemplate[]) => {
-      if (mutatingRef.current) return;
+    async (nextList: QuickTemplate[]): Promise<boolean> => {
+      if (mutatingRef.current) return false;
       mutatingRef.current = true;
+      const prev = templatesRef.current;
       templatesRef.current = nextList;
       try {
         await setConfigValue(QUICK_TEMPLATES_CONFIG_KEY, serializeQuickTemplatesConfig(nextList));
+        return true;
       } catch (err) {
+        templatesRef.current = prev;
         appAlert(t('common.error'), err instanceof Error ? err.message : String(err));
+        return false;
       } finally {
         mutatingRef.current = false;
       }
@@ -135,6 +88,7 @@ export const QuickTemplatesStrip: React.FC<QuickTemplatesStripProps> = ({
 
   const handleMove = useCallback(
     async (id: string, direction: 'up' | 'down') => {
+      if (mutatingRef.current) return;
       const current = templatesRef.current;
       const next = moveQuickTemplate(current, id, direction);
       if (next === current) return;
@@ -145,29 +99,310 @@ export const QuickTemplatesStrip: React.FC<QuickTemplatesStripProps> = ({
 
   const handleRemove = useCallback(
     async (id: string) => {
+      if (mutatingRef.current) return;
       const next = removeQuickTemplate(templatesRef.current, id);
-      await persistTemplates(next);
+      const ok = await persistTemplates(next);
+      if (!ok) return;
       showToast({ message: t('quick_tpl.toast_removed') });
       if (next.length === 0) {
-        closeManageModal();
+        onClose();
       }
     },
-    [persistTemplates, t, closeManageModal],
+    [persistTemplates, t, onClose],
   );
 
   const handlePrefill = useCallback(
     (tpl: QuickTemplate) => {
-      closeManageModal();
+      onClose();
       onPrefillTemplate(tpl);
     },
-    [closeManageModal, onPrefillTemplate],
+    [onClose, onPrefillTemplate],
   );
 
-  if (templates.length === 0 && !manageOpen) {
-    return null;
-  }
-
   const dangerColor = isDark ? colors.redDark : colors.red;
+
+  return (
+    <>
+      <View style={[styles.modalHeader, { borderBottomColor: colors.border }]}>
+        <View style={styles.modalHeaderText}>
+          <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
+            {t('quick_tpl.manage_title')}
+          </Text>
+          <Text style={[styles.modalSubtitle, { color: colors.textMuted }]}>
+            {t('quick_tpl.manage_subtitle')}
+          </Text>
+        </View>
+        <Pressable
+          onPress={onClose}
+          accessibilityRole="button"
+          accessibilityLabel={t('common.close')}
+          style={({ pressed }) => [styles.modalCloseBtn, { opacity: pressed ? 0.7 : 1 }]}
+        >
+          <X size={20} color={colors.textPrimary} />
+        </Pressable>
+      </View>
+
+      <ScrollView
+        style={styles.modalScroll}
+        contentContainerStyle={styles.modalBody}
+        keyboardShouldPersistTaps="handled"
+      >
+        {templates.length === 0 ? (
+          <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+            {t('quick_tpl.empty')}
+          </Text>
+        ) : (
+          templates.map((tpl, index) => {
+            const isFirst = index === 0;
+            const isLast = index === templates.length - 1;
+            const isFocused = focusedTemplateId === tpl.id;
+            const tagName = tpl.tagId ? tagNameById.get(tpl.tagId) : undefined;
+            const cardName =
+              tpl.type === 'credit' && tpl.cardId ? cardNameById.get(tpl.cardId) : undefined;
+            const metaParts = [formatMoney(tpl.amount, language), tagName, cardName].filter(
+              Boolean,
+            );
+
+            return (
+              <View
+                key={tpl.id}
+                style={[
+                  styles.manageRow,
+                  {
+                    backgroundColor: isFocused ? colors.brandSoft : colors.surface,
+                    borderColor: isFocused ? colors.brandText : colors.border,
+                  },
+                ]}
+              >
+                <View style={styles.manageRowInfo}>
+                  <AppIcon name={TYPE_ICON_MAP[tpl.type]} size={18} />
+                  <View style={styles.manageRowLabels}>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.manageRowTitle, { color: colors.textPrimary }]}
+                    >
+                      {tpl.description}
+                    </Text>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.manageRowMeta, { color: colors.textSecondary }]}
+                    >
+                      {metaParts.join(' · ')}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.manageActions}>
+                  <Pressable
+                    onPress={() => handlePrefill(tpl)}
+                    accessibilityRole="button"
+                    accessibilityLabel={interpolate(t('quick_tpl.prefill_a11y'), {
+                      description: tpl.description,
+                    })}
+                    style={({ pressed }) => [
+                      styles.prefillBtn,
+                      {
+                        backgroundColor: colors.cardBg,
+                        borderColor: colors.border,
+                        opacity: pressed ? 0.78 : 1,
+                      },
+                    ]}
+                  >
+                    <ArrowUpLeft size={14} color={colors.textPrimary} />
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.prefillText, { color: colors.textPrimary }]}
+                    >
+                      {t('quick_tpl.prefill')}
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => {
+                      void handleMove(tpl.id, 'up');
+                    }}
+                    disabled={isFirst}
+                    accessibilityRole="button"
+                    accessibilityState={{ disabled: isFirst }}
+                    accessibilityLabel={interpolate(t('quick_tpl.move_up_a11y'), {
+                      description: tpl.description,
+                    })}
+                    style={({ pressed }) => [
+                      styles.actionIconBtn,
+                      {
+                        borderColor: colors.border,
+                        backgroundColor: colors.cardBg,
+                        opacity: isFirst ? 0.35 : pressed ? 0.75 : 1,
+                      },
+                    ]}
+                  >
+                    <ArrowUp size={15} color={colors.textPrimary} />
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => {
+                      void handleMove(tpl.id, 'down');
+                    }}
+                    disabled={isLast}
+                    accessibilityRole="button"
+                    accessibilityState={{ disabled: isLast }}
+                    accessibilityLabel={interpolate(t('quick_tpl.move_down_a11y'), {
+                      description: tpl.description,
+                    })}
+                    style={({ pressed }) => [
+                      styles.actionIconBtn,
+                      {
+                        borderColor: colors.border,
+                        backgroundColor: colors.cardBg,
+                        opacity: isLast ? 0.35 : pressed ? 0.75 : 1,
+                      },
+                    ]}
+                  >
+                    <ArrowDown size={15} color={colors.textPrimary} />
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => {
+                      void handleRemove(tpl.id);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={interpolate(t('quick_tpl.remove_a11y'), {
+                      description: tpl.description,
+                    })}
+                    style={({ pressed }) => [
+                      styles.actionIconBtn,
+                      {
+                        borderColor: colors.border,
+                        backgroundColor: colors.cardBg,
+                        opacity: pressed ? 0.75 : 1,
+                      },
+                    ]}
+                  >
+                    <Trash2 size={15} color={dangerColor} />
+                  </Pressable>
+                </View>
+              </View>
+            );
+          })
+        )}
+      </ScrollView>
+    </>
+  );
+};
+
+export interface QuickTemplatesStripProps {
+  dateYmd: string;
+  active?: boolean;
+  parentBusyRef?: React.MutableRefObject<boolean>;
+  onQuickLogged?: () => void;
+  onPrefillTemplate: (template: QuickTemplate) => void;
+  onOpenManage?: (focusId?: string) => void;
+}
+
+export const QuickTemplatesStrip: React.FC<QuickTemplatesStripProps> = ({
+  dateYmd,
+  active = true,
+  parentBusyRef,
+  onQuickLogged,
+  onPrefillTemplate,
+  onOpenManage,
+}) => {
+  const { colors } = useAppTheme();
+  const { language, t } = useLanguage();
+  const { formatMoney } = usePrivacy();
+  const { tags, creditCards } = useFinanceData();
+
+  const rawConfig = useConfigValue(QUICK_TEMPLATES_CONFIG_KEY, '');
+  const templates = useMemo(() => parseQuickTemplatesConfig(rawConfig), [rawConfig]);
+
+  const validTagIds = useMemo(() => new Set(tags.map((tg) => tg.id)), [tags]);
+  const validCardIds = useMemo(() => new Set(creditCards.map((c) => c.id)), [creditCards]);
+
+  const busyRef = useRef(false);
+  const [manageOpen, setManageOpen] = useState(false);
+  const [focusedTemplateId, setFocusedTemplateId] = useState<string | null>(null);
+
+  const openManageModal = useCallback(
+    (focusId?: string) => {
+      if (!active) return;
+      if (onOpenManage) {
+        onOpenManage(focusId);
+        return;
+      }
+      setFocusedTemplateId(focusId ?? null);
+      setManageOpen(true);
+    },
+    [active, onOpenManage],
+  );
+
+  const closeManageModal = useCallback(() => {
+    setManageOpen(false);
+    setFocusedTemplateId(null);
+  }, []);
+
+  const handleChipPress = useCallback(
+    async (tpl: QuickTemplate) => {
+      if (!active || busyRef.current || parentBusyRef?.current) return;
+      const input = resolveTemplateForInsert(tpl, validTagIds, validCardIds, dateYmd);
+      if (!input) {
+        appAlert(t('common.error'), t('tx.save_error'));
+        return;
+      }
+
+      busyRef.current = true;
+      if (parentBusyRef) {
+        parentBusyRef.current = true;
+      }
+      try {
+        const createdIds = await createQuickTransaction(input);
+        onQuickLogged?.();
+        const formattedAmount = formatMoney(input.amount, language);
+        showToast({
+          message: interpolate(t('toast.quick_added'), {
+            description: input.description,
+            amount: formattedAmount,
+          }),
+          durationMs: 5000,
+          ...(createdIds.length > 0
+            ? {
+                actionLabel: t('toast.undo'),
+                onAction: () => {
+                  void softDeleteActiveTransactions(createdIds).catch((err) => {
+                    console.error('Failed to undo quick template entry:', err);
+                    appAlert(t('common.error'), t('tx.delete_error'));
+                  });
+                },
+              }
+            : {}),
+        });
+      } catch (err) {
+        appAlert(t('common.error'), err instanceof Error ? err.message : t('tx.save_error'));
+      } finally {
+        busyRef.current = false;
+        if (parentBusyRef) {
+          parentBusyRef.current = false;
+        }
+      }
+    },
+    [active, parentBusyRef, validTagIds, validCardIds, dateYmd, onQuickLogged, formatMoney, language, t],
+  );
+
+  if (templates.length === 0 && (Boolean(onOpenManage) || !manageOpen)) {
+    return onOpenManage ? null : (
+      <ResponsiveModal
+        visible={manageOpen}
+        onClose={closeManageModal}
+        maxWidth={460}
+        maxHeight="78%"
+      >
+        <QuickTemplatesManagePanel
+          focusedTemplateId={focusedTemplateId}
+          onClose={closeManageModal}
+          onPrefillTemplate={onPrefillTemplate}
+        />
+      </ResponsiveModal>
+    );
+  }
 
   return (
     <>
@@ -214,7 +449,10 @@ export const QuickTemplatesStrip: React.FC<QuickTemplatesStripProps> = ({
                     >
                       {tpl.description}
                     </Text>
-                    <Text style={[styles.chipAmount, { color: colors.textSecondary }]}>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.chipAmount, { color: colors.textSecondary }]}
+                    >
                       {formattedAmount}
                     </Text>
                   </Pressable>
@@ -241,169 +479,20 @@ export const QuickTemplatesStrip: React.FC<QuickTemplatesStripProps> = ({
         </View>
       )}
 
-      <ResponsiveModal
-        visible={manageOpen}
-        onClose={closeManageModal}
-        maxWidth={460}
-        maxHeight="78%"
-      >
-        <View style={[styles.modalHeader, { borderBottomColor: colors.border }]}>
-          <View style={styles.modalHeaderText}>
-            <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
-              {t('quick_tpl.manage_title')}
-            </Text>
-            <Text style={[styles.modalSubtitle, { color: colors.textMuted }]}>
-              {t('quick_tpl.manage_subtitle')}
-            </Text>
-          </View>
-          <Pressable
-            onPress={closeManageModal}
-            accessibilityRole="button"
-            accessibilityLabel={t('common.close')}
-            style={({ pressed }) => [styles.modalCloseBtn, { opacity: pressed ? 0.7 : 1 }]}
-          >
-            <X size={20} color={colors.textPrimary} />
-          </Pressable>
-        </View>
-
-        <ScrollView contentContainerStyle={styles.modalBody}>
-          {templates.length === 0 ? (
-            <Text style={[styles.emptyText, { color: colors.textMuted }]}>
-              {t('quick_tpl.empty')}
-            </Text>
-          ) : (
-            templates.map((tpl, index) => {
-              const isFirst = index === 0;
-              const isLast = index === templates.length - 1;
-              const isFocused = focusedTemplateId === tpl.id;
-              const tagName = tpl.tagId ? tagNameById.get(tpl.tagId) : undefined;
-              const cardName =
-                tpl.type === 'credit' && tpl.cardId ? cardNameById.get(tpl.cardId) : undefined;
-              const metaParts = [formatMoney(tpl.amount, language), tagName, cardName].filter(
-                Boolean,
-              );
-
-              return (
-                <View
-                  key={tpl.id}
-                  style={[
-                    styles.manageRow,
-                    {
-                      backgroundColor: isFocused ? colors.brandSoft : colors.surface,
-                      borderColor: isFocused ? colors.brand : colors.border,
-                    },
-                  ]}
-                >
-                  <View style={styles.manageRowInfo}>
-                    <AppIcon name={TYPE_ICON_MAP[tpl.type]} size={18} />
-                    <View style={styles.manageRowLabels}>
-                      <Text
-                        numberOfLines={1}
-                        style={[styles.manageRowTitle, { color: colors.textPrimary }]}
-                      >
-                        {tpl.description}
-                      </Text>
-                      <Text
-                        numberOfLines={1}
-                        style={[styles.manageRowMeta, { color: colors.textSecondary }]}
-                      >
-                        {metaParts.join(' · ')}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <View style={styles.manageActions}>
-                    <Pressable
-                      onPress={() => handlePrefill(tpl)}
-                      accessibilityRole="button"
-                      accessibilityLabel={interpolate(t('quick_tpl.prefill_a11y'), {
-                        description: tpl.description,
-                      })}
-                      style={({ pressed }) => [
-                        styles.prefillBtn,
-                        {
-                          backgroundColor: colors.cardBg,
-                          borderColor: colors.border,
-                          opacity: pressed ? 0.78 : 1,
-                        },
-                      ]}
-                    >
-                      <ArrowUpLeft size={14} color={colors.textPrimary} />
-                      <Text style={[styles.prefillText, { color: colors.textPrimary }]}>
-                        {t('quick_tpl.prefill')}
-                      </Text>
-                    </Pressable>
-
-                    <Pressable
-                      onPress={() => {
-                        void handleMove(tpl.id, 'up');
-                      }}
-                      disabled={isFirst}
-                      accessibilityRole="button"
-                      accessibilityState={{ disabled: isFirst }}
-                      accessibilityLabel={interpolate(t('quick_tpl.move_up_a11y'), {
-                        description: tpl.description,
-                      })}
-                      style={({ pressed }) => [
-                        styles.actionIconBtn,
-                        {
-                          borderColor: colors.border,
-                          backgroundColor: colors.cardBg,
-                          opacity: isFirst ? 0.35 : pressed ? 0.75 : 1,
-                        },
-                      ]}
-                    >
-                      <ArrowUp size={15} color={colors.textPrimary} />
-                    </Pressable>
-
-                    <Pressable
-                      onPress={() => {
-                        void handleMove(tpl.id, 'down');
-                      }}
-                      disabled={isLast}
-                      accessibilityRole="button"
-                      accessibilityState={{ disabled: isLast }}
-                      accessibilityLabel={interpolate(t('quick_tpl.move_down_a11y'), {
-                        description: tpl.description,
-                      })}
-                      style={({ pressed }) => [
-                        styles.actionIconBtn,
-                        {
-                          borderColor: colors.border,
-                          backgroundColor: colors.cardBg,
-                          opacity: isLast ? 0.35 : pressed ? 0.75 : 1,
-                        },
-                      ]}
-                    >
-                      <ArrowDown size={15} color={colors.textPrimary} />
-                    </Pressable>
-
-                    <Pressable
-                      onPress={() => {
-                        void handleRemove(tpl.id);
-                      }}
-                      accessibilityRole="button"
-                      accessibilityLabel={interpolate(t('quick_tpl.remove_a11y'), {
-                        description: tpl.description,
-                      })}
-                      style={({ pressed }) => [
-                        styles.actionIconBtn,
-                        {
-                          borderColor: colors.border,
-                          backgroundColor: colors.cardBg,
-                          opacity: pressed ? 0.75 : 1,
-                        },
-                      ]}
-                    >
-                      <Trash2 size={15} color={dangerColor} />
-                    </Pressable>
-                  </View>
-                </View>
-              );
-            })
-          )}
-        </ScrollView>
-      </ResponsiveModal>
+      {!onOpenManage && (
+        <ResponsiveModal
+          visible={manageOpen}
+          onClose={closeManageModal}
+          maxWidth={460}
+          maxHeight="78%"
+        >
+          <QuickTemplatesManagePanel
+            focusedTemplateId={focusedTemplateId}
+            onClose={closeManageModal}
+            onPrefillTemplate={onPrefillTemplate}
+          />
+        </ResponsiveModal>
+      )}
     </>
   );
 };
@@ -456,6 +545,7 @@ const styles = StyleSheet.create({
   chipAmount: {
     fontSize: 12,
     fontWeight: '700',
+    flexShrink: 0,
     fontVariant: ['tabular-nums'],
   },
   manageBtn: {
@@ -471,8 +561,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-start',
     justifyContent: 'space-between',
+    flexShrink: 0,
     gap: 12,
-    paddingHorizontal: 20,
+    paddingHorizontal: 16,
     paddingVertical: 14,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
@@ -497,8 +588,13 @@ const styles = StyleSheet.create({
     marginRight: -8,
     marginTop: -6,
   },
+  modalScroll: {
+    flexShrink: 1,
+    minHeight: 0,
+  },
   modalBody: {
-    padding: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
     gap: 10,
   },
   emptyText: {
@@ -534,23 +630,26 @@ const styles = StyleSheet.create({
   },
   manageActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 6,
   },
   prefillBtn: {
     flex: 1,
+    minWidth: 96,
     minHeight: 44,
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
     borderRadius: 8,
     borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 4,
   },
   prefillText: {
     fontSize: 13,
     fontWeight: '600',
+    flexShrink: 1,
   },
   actionIconBtn: {
     minWidth: 44,

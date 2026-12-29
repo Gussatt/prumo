@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -49,6 +49,7 @@ import {
   MAX_QUICK_TEMPLATES,
   QUICK_TEMPLATES_CONFIG_KEY,
   addOrUpdateQuickTemplate,
+  isValidQuickTemplateAmount,
   parseQuickTemplatesConfig,
   serializeQuickTemplatesConfig,
   type QuickTemplate,
@@ -89,6 +90,7 @@ interface Props {
   onDelete?: () => void;
   onDuplicate?: () => void;
   onQuickLogged?: () => void;
+  parentBusyRef?: React.MutableRefObject<boolean>;
 }
 
 const TYPE_OPTIONS: {
@@ -174,6 +176,7 @@ export const TransactionForm: React.FC<Props> = ({
   onDelete,
   onDuplicate,
   onQuickLogged,
+  parentBusyRef,
 }) => {
   const { colors, isDark } = useAppTheme();
   const splitErrorColor = isDark ? colors.redDark : colors.red;
@@ -303,8 +306,14 @@ export const TransactionForm: React.FC<Props> = ({
     () => parseQuickTemplatesConfig(rawTemplatesConfig),
     [rawTemplatesConfig],
   );
+  const pinnedTemplatesRef = useRef<QuickTemplate[]>(pinnedTemplates);
+  const pinBusyRef = useRef(false);
+  useEffect(() => {
+    pinnedTemplatesRef.current = pinnedTemplates;
+  }, [pinnedTemplates]);
+
   const isDraftPinnable =
-    !initialData?.id && amount > 0 && description.trim().length > 0;
+    !initialData?.id && isValidQuickTemplateAmount(amount) && description.trim().length > 0;
 
   const handlePrefillTemplate = useCallback(
     (tpl: QuickTemplate) => {
@@ -323,7 +332,11 @@ export const TransactionForm: React.FC<Props> = ({
   );
 
   const handlePinTemplate = useCallback(async () => {
-    if (initialData?.id || amount <= 0 || !description.trim()) return;
+    if (pinBusyRef.current || initialData?.id || !description.trim()) return;
+    if (!isValidQuickTemplateAmount(amount)) {
+      appAlert(t('common.error'), t('tx.save_error'));
+      return;
+    }
     const resolvedTagId =
       tagId && validTagIds.has(tagId)
         ? tagId
@@ -333,7 +346,8 @@ export const TransactionForm: React.FC<Props> = ({
     const resolvedCardId =
       type === 'credit' && cardId && validCardIds.has(cardId) ? cardId : null;
 
-    const result = addOrUpdateQuickTemplate(pinnedTemplates, {
+    const prevTemplates = pinnedTemplatesRef.current;
+    const result = addOrUpdateQuickTemplate(prevTemplates, {
       id: Crypto.randomUUID(),
       description: description.trim().slice(0, 80),
       amount: Math.round(amount * 100) / 100,
@@ -343,6 +357,10 @@ export const TransactionForm: React.FC<Props> = ({
       createdAt: new Date().toISOString(),
     });
 
+    if (result.status === 'invalid') {
+      appAlert(t('common.error'), t('tx.save_error'));
+      return;
+    }
     if (result.status === 'duplicate') {
       showToast({ message: t('quick_tpl.toast_duplicate') });
       return;
@@ -354,6 +372,8 @@ export const TransactionForm: React.FC<Props> = ({
       return;
     }
 
+    pinBusyRef.current = true;
+    pinnedTemplatesRef.current = result.list;
     try {
       await setConfigValue(
         QUICK_TEMPLATES_CONFIG_KEY,
@@ -361,7 +381,10 @@ export const TransactionForm: React.FC<Props> = ({
       );
       showToast({ message: t('quick_tpl.toast_pinned') });
     } catch (err) {
+      pinnedTemplatesRef.current = prevTemplates;
       appAlert(t('common.error'), err instanceof Error ? err.message : String(err));
+    } finally {
+      pinBusyRef.current = false;
     }
   }, [
     initialData?.id,
@@ -373,7 +396,6 @@ export const TransactionForm: React.FC<Props> = ({
     type,
     cardId,
     validCardIds,
-    pinnedTemplates,
     t,
   ]);
 
@@ -572,11 +594,12 @@ export const TransactionForm: React.FC<Props> = ({
         </ScrollView>
 
         {/* Pinned Quick Templates (Add mode) */}
-        {!initialData?.id && pinnedTemplates.length > 0 && (
+        {!initialData?.id && (
           <QuickTemplatesStrip
             dateYmd={toDateKey(pickerDate)}
             onQuickLogged={onQuickLogged}
             onPrefillTemplate={handlePrefillTemplate}
+            parentBusyRef={parentBusyRef}
           />
         )}
 
