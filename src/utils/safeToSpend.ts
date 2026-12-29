@@ -13,6 +13,13 @@ export const MAX_PAYDAY_LOOKAHEAD_DAYS = 62;
  */
 const TIGHT_SAFE_PER_DAY_CENTS = 2000;
 const CARD_TITLE_FALLBACK = 'Credit Card';
+const VALID_TRANSACTION_TYPES = new Set<Transaction['type']>([
+  'income',
+  'expense',
+  'daily',
+  'savings',
+  'credit',
+]);
 
 export type SafeToSpendWindowSource =
   | 'recurring_income'
@@ -115,6 +122,10 @@ function centsToAmount(cents: number): number {
   return cents === 0 ? 0 : cents / 100;
 }
 
+function compareStrings(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function isSyntheticOrDeletedTransaction(tx: Transaction | null | undefined): boolean {
   if (!tx || tx.deletedAt != null) return true;
   if (typeof tx.id !== 'string') return true;
@@ -208,6 +219,7 @@ function resolveWindow(
  * Pure integer-cent calculation of Safe-to-Spend Today & Payday Countdown.
  *
  * Computes available cash as of today (opening balance before today + today's income),
+ * intentionally excluding future unreceived income within `(today, windowEnd]`,
  * subtracts today's daily spending and all committed outflows up to the end of the
  * payday window (excluding income received today when scanning for the next payday),
  * and divides the remaining positive cash evenly across `daysRemaining` using floor rounding.
@@ -243,7 +255,11 @@ export function computeSafeToSpend({
   }
 
   const activeCards = (creditCards ?? []).filter(
-    (card) => card != null && card.deletedAt == null,
+    (card) =>
+      card != null &&
+      card.deletedAt == null &&
+      typeof card.id === 'string' &&
+      card.id.trim() !== '',
   );
   const cardById = new Map<string, CreditCard>();
   for (const card of activeCards) {
@@ -253,6 +269,7 @@ export function computeSafeToSpend({
   const cleanTransactions: Transaction[] = [];
   for (const tx of transactions ?? []) {
     if (isSyntheticOrDeletedTransaction(tx)) continue;
+    if (!VALID_TRANSACTION_TYPES.has(tx.type)) continue;
     if (toPositiveSafeCents(tx.amount) <= 0) continue;
     if (!getDateKey(tx.date)) continue;
     cleanTransactions.push(tx);
@@ -344,7 +361,7 @@ export function computeSafeToSpend({
       );
       const rawCardId = typeof tx.cardId === 'string' ? tx.cardId.trim() : '';
       if (rawCardId) {
-        const groupKey = `${rawCardId}__${dateKey}`;
+        const groupKey = `${rawCardId}\0${dateKey}`;
         const existing = cardDueGroups.get(groupKey);
         if (existing) {
           existing.amountCents = safeAddCents(existing.amountCents, cents);
@@ -400,10 +417,10 @@ export function computeSafeToSpend({
   }
 
   obligations.sort((a, b) => {
-    const dateCmp = a.dateKey.localeCompare(b.dateKey);
+    const dateCmp = compareStrings(a.dateKey, b.dateKey);
     if (dateCmp !== 0) return dateCmp;
     if (b.amount !== a.amount) return b.amount - a.amount;
-    return a.id.localeCompare(b.id);
+    return compareStrings(a.id, b.id);
   });
 
   const withTodayIncomeCents = safeAddCents(todayOpeningCents, todayIncomeCents);

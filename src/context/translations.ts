@@ -1084,6 +1084,7 @@ export const translations = {
     'safe_spend.a11y_bar': 'Livre para gastar hoje: {amount} por dia, janela {window}. Toque para ver detalhes.',
     'safe_spend.a11y_bar_deficit': 'Atenção: déficit previsto de {amount}, janela {window}. Toque para ver detalhes.',
     'safe_spend.a11y_obligation': '{title}, {kind} em {date}, {amount}',
+    'safe_spend.a11y_obligation_today': '{title}, {kind} hoje, {amount}',
   },
   en: {
     // Tabs
@@ -2166,6 +2167,7 @@ export const translations = {
     'safe_spend.a11y_bar': 'Safe to spend today: {amount} per day, window {window}. Tap for breakdown.',
     'safe_spend.a11y_bar_deficit': 'Warning: projected deficit of {amount}, window {window}. Tap for breakdown.',
     'safe_spend.a11y_obligation': '{title}, {kind} on {date}, {amount}',
+    'safe_spend.a11y_obligation_today': '{title}, {kind} today, {amount}',
   },
 } as const;
 

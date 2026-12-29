@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { CreditCard, Transaction } from '../db/db';
+import { toDateKey, parseDateKey } from './dateKey';
+import { computeDailyLedger } from './ledgerEngine';
+import { calculateOpeningBalance } from './recurrence';
 import {
   computeSafeToSpend,
   DEFAULT_PAYDAY_LOOKAHEAD_DAYS,
@@ -469,5 +472,442 @@ describe('computeSafeToSpend', () => {
     expect(result.committedOutflowsTotal).toBe(150);
     expect(result.safeRemainingTotal).toBe(500);
     expect(result.safePerDay).toBe(100);
+  });
+
+  it('matches computeDailyLedger openingBalance and closingBalance when no future income falls inside the window', () => {
+    const cards = [
+      makeCard({ id: 'card-wrap', name: 'C6', closingDay: 28, dueDay: 5 }),
+      makeCard({ id: 'card-std', name: 'Itau', closingDay: 5, dueDay: 12 }),
+    ];
+    const transactions: Transaction[] = [
+      makeTx({ id: 'seed-inc', type: 'income', amount: 4500, date: '2026-11-01' }),
+      makeTx({
+        id: 'rec-rent',
+        type: 'expense',
+        amount: 1200,
+        date: '2026-11-12',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        description: 'Rent',
+      }),
+      makeTx({
+        id: 'rec-sav',
+        type: 'savings',
+        amount: 250.35,
+        date: '2026-11-10',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        description: 'Reserve',
+      }),
+      makeTx({
+        id: 'rec-daily',
+        type: 'daily',
+        amount: 22.15,
+        date: '2026-12-08',
+        isRecurring: true,
+        recurringFrequency: 'daily',
+        description: 'Coffee',
+      }),
+      // Purchased Oct 30 (> closingDay 28) -> shifts to Dec 5 (past relative to Dec 10)
+      makeTx({
+        id: 'card-past-due',
+        type: 'credit',
+        cardId: 'card-wrap',
+        amount: 310.4,
+        date: '2026-10-30',
+        description: 'Hotel',
+      }),
+      // Purchased Dec 3 (<= closingDay 5, dueDay 12) -> shifts to Dec 12 (in window)
+      makeTx({
+        id: 'card-window-1',
+        type: 'credit',
+        cardId: 'card-std',
+        amount: 180.25,
+        date: '2026-12-03',
+        description: 'Groceries',
+      }),
+      // Purchased Dec 2 (<= closingDay 5) -> shifts to Dec 12 (grouped with card-window-1)
+      makeTx({
+        id: 'card-window-2',
+        type: 'credit',
+        cardId: 'card-std',
+        amount: 19.75,
+        date: '2026-12-02',
+        description: 'Snacks',
+      }),
+      // Recurring income on Dec 20 (payday)
+      makeTx({
+        id: 'salary',
+        type: 'income',
+        amount: 5000,
+        date: '2026-11-20',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        description: 'Salary',
+      }),
+    ];
+
+    const today = '2026-12-10';
+    const result = computeSafeToSpend({ transactions, creditCards: cards, today });
+    const ledger = computeDailyLedger({
+      transactions,
+      creditCards: cards,
+      startDate: parseDateKey(today),
+      endDate: parseDateKey(result.windowEndKey),
+      dailyAllowance: 0,
+      today: parseDateKey(today),
+    });
+
+    expect(result.todayOpeningBalance).toBe(ledger.openingBalance);
+    expect(result.safeRemainingTotal).toBe(ledger.closingBalance);
+    expect(
+      Math.round(
+        (result.todayOpeningBalance +
+          result.todayIncome -
+          result.todayDailySpent -
+          result.committedOutflowsTotal) *
+          100,
+      ) / 100,
+    ).toBe(result.safeRemainingTotal);
+    expect(
+      Math.round(
+        result.obligations.reduce((sum, ob) => sum + Math.round(ob.amount * 100), 0),
+      ) / 100,
+    ).toBe(result.committedOutflowsTotal);
+  });
+
+  it('excludes future unreceived one-off income inside (today, windowEnd] from available cash', () => {
+    const result = computeSafeToSpend({
+      transactions: [
+        makeTx({ id: 'open', type: 'income', amount: 500, date: '2026-12-01' }),
+        makeTx({ id: 'freelance-soon', type: 'income', amount: 900, date: '2026-12-13' }),
+        makeTx({ id: 'bill', type: 'expense', amount: 100, date: '2026-12-14', description: 'Water' }),
+        makeTx({
+          id: 'salary',
+          type: 'income',
+          amount: 4000,
+          date: '2026-12-20',
+          isRecurring: true,
+          recurringFrequency: 'monthly',
+        }),
+      ],
+      today: '2026-12-10',
+    });
+
+    expect(result.windowSource).toBe('recurring_income');
+    expect(result.paydayDateKey).toBe('2026-12-20');
+    expect(result.todayOpeningBalance).toBe(500);
+    expect(result.todayIncome).toBe(0);
+    expect(result.committedOutflowsTotal).toBe(100);
+    // Future R$ 900 one-off income is conservatively excluded until received
+    expect(result.safeRemainingTotal).toBe(400);
+    expect(result.daysRemaining).toBe(10);
+    expect(result.safePerDay).toBe(40);
+  });
+
+  it('handles recurring daily/weekly income, exhausted recurringCount, and recurring income past lookahead', () => {
+    const dailyIncome = computeSafeToSpend({
+      transactions: [
+        makeTx({ id: 'open', type: 'income', amount: 100, date: '2026-12-01' }),
+        makeTx({
+          id: 'daily-gig',
+          type: 'income',
+          amount: 50,
+          date: '2026-12-10',
+          isRecurring: true,
+          recurringFrequency: 'daily',
+        }),
+      ],
+      today: '2026-12-10',
+    });
+    expect(dailyIncome.windowSource).toBe('recurring_income');
+    expect(dailyIncome.paydayDateKey).toBe('2026-12-11');
+    expect(dailyIncome.daysRemaining).toBe(1);
+    expect(dailyIncome.todayIncome).toBe(50);
+    expect(dailyIncome.safePerDay).toBe(150);
+
+    const exhaustedAndFarRecurring = computeSafeToSpend({
+      transactions: [
+        makeTx({ id: 'open', type: 'income', amount: 800, date: '2026-12-01' }),
+        makeTx({
+          id: 'ended-rec',
+          type: 'income',
+          amount: 3000,
+          date: '2026-12-05',
+          isRecurring: true,
+          recurringFrequency: 'monthly',
+          recurringIndefinite: false,
+          recurringCount: 1,
+        }),
+        makeTx({
+          id: 'far-rec',
+          type: 'income',
+          amount: 5000,
+          date: '2027-02-15', // > 45 days out
+          isRecurring: true,
+          recurringFrequency: 'monthly',
+        }),
+        makeTx({ id: 'sched', type: 'income', amount: 400, date: '2026-12-18' }),
+      ],
+      today: '2026-12-10',
+    });
+    expect(exhaustedAndFarRecurring.windowSource).toBe('scheduled_income');
+    expect(exhaustedAndFarRecurring.paydayDateKey).toBe('2026-12-18');
+    expect(exhaustedAndFarRecurring.daysRemaining).toBe(8);
+  });
+
+  it('handles credit charges due today vs yesterday, missing/whitespace cardId, deleted multi-charge cards, and unconfigured cycles', () => {
+    const dueTodayCard = makeCard({ id: 'card-today', name: 'Bradesco', closingDay: 5, dueDay: 10 });
+    const unconfiguredCard = makeCard({ id: 'card-nocycle', name: 'Prepaid', closingDay: undefined, dueDay: undefined });
+    const deletedCard = makeCard({ id: 'card-old', name: 'Deleted', closingDay: 5, dueDay: 12, deletedAt: '2026-11-01' });
+
+    const result = computeSafeToSpend({
+      creditCards: [dueTodayCard, unconfiguredCard, deletedCard],
+      transactions: [
+        makeTx({ id: 'open', type: 'income', amount: 1000, date: '2026-12-01' }),
+        // Purchased Nov 3 -> due Nov 10 (past -> opening balance)
+        makeTx({ id: 'past-card', type: 'credit', cardId: 'card-today', amount: 200, date: '2026-11-03' }),
+        // Purchased Dec 3 -> due Dec 10 (TODAY -> committed obligation, NOT opening balance)
+        makeTx({ id: 'today-card', type: 'credit', cardId: 'card-today', amount: 125, date: '2026-12-03' }),
+        // Whitespace-only cardId -> standalone card_due retaining description and sourceId
+        makeTx({ id: 'blank-card', type: 'credit', cardId: '   ', amount: 40, date: '2026-12-11', description: 'Mystery Card' }),
+        // Deleted card with two charges on same day -> grouped cleanly
+        makeTx({ id: 'del-1', type: 'credit', cardId: 'card-old', amount: 30, date: '2026-12-12' }),
+        makeTx({ id: 'del-2', type: 'credit', cardId: 'card-old', amount: 20, date: '2026-12-12' }),
+        // Unconfigured cycle keeps purchase date (Dec 13)
+        makeTx({ id: 'nocyc-1', type: 'credit', cardId: 'card-nocycle', amount: 60, date: '2026-12-13' }),
+        makeTx({ id: 'pay', type: 'income', amount: 2000, date: '2026-12-15', isRecurring: true, recurringFrequency: 'monthly' }),
+      ],
+      today: '2026-12-10',
+    });
+
+    expect(result.todayOpeningBalance).toBe(800);
+    // 125 + 40 + (30+20) + 60 = 275
+    expect(result.committedOutflowsTotal).toBe(275);
+    expect(result.safeRemainingTotal).toBe(525);
+    expect(result.obligations).toEqual([
+      {
+        id: 'card_due__card-today__2026-12-10',
+        sourceId: 'card-today',
+        kind: 'card_due',
+        title: 'Bradesco',
+        dateKey: '2026-12-10',
+        amount: 125,
+        cardId: 'card-today',
+      },
+      {
+        id: 'blank-card',
+        sourceId: 'blank-card',
+        kind: 'card_due',
+        title: 'Mystery Card',
+        dateKey: '2026-12-11',
+        amount: 40,
+      },
+      {
+        id: 'card_due__card-old__2026-12-12',
+        sourceId: 'card-old',
+        kind: 'card_due',
+        title: 'Credit Card',
+        dateKey: '2026-12-12',
+        amount: 50,
+        cardId: 'card-old',
+      },
+      {
+        id: 'card_due__card-nocycle__2026-12-13',
+        sourceId: 'card-nocycle',
+        kind: 'card_due',
+        title: 'Prepaid',
+        dateKey: '2026-12-13',
+        amount: 60,
+        cardId: 'card-nocycle',
+      },
+    ]);
+  });
+
+  it('stays safe with prototype keys (__proto__, constructor, toString) on card and transaction IDs', () => {
+    const protoCard = makeCard({ id: '__proto__', name: 'ProtoCard', closingDay: 5, dueDay: 12 });
+    const ctorCard = makeCard({ id: 'constructor', name: 'CtorCard', closingDay: 5, dueDay: 12 });
+
+    const result = computeSafeToSpend({
+      creditCards: [protoCard, ctorCard],
+      transactions: [
+        makeTx({ id: 'open', type: 'income', amount: 1000, date: '2026-12-01' }),
+        makeTx({ id: 'tx-proto', type: 'credit', cardId: '__proto__', amount: 100, date: '2026-12-02' }),
+        makeTx({ id: 'tx-ctor', type: 'credit', cardId: 'constructor', amount: 80, date: '2026-12-03' }),
+        makeTx({ id: 'toString', type: 'credit', cardId: 'hasOwnProperty', amount: 25, date: '2026-12-13' }),
+        makeTx({ id: 'pay', type: 'income', amount: 2000, date: '2026-12-15', isRecurring: true, recurringFrequency: 'monthly' }),
+      ],
+      today: '2026-12-10',
+    });
+
+    expect(result.committedOutflowsTotal).toBe(205);
+    expect(result.obligations.find((o) => o.cardId === '__proto__')?.title).toBe('ProtoCard');
+    expect(result.obligations.find((o) => o.cardId === 'constructor')?.title).toBe('CtorCard');
+    expect(result.obligations.find((o) => o.cardId === 'hasOwnProperty')?.title).toBe('Credit Card');
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it('ignores unknown tx.type consistently and handles extreme numbers, numeric strings, invalid calendar dates, and null cards', () => {
+    const badTypeTx = Object.assign(
+      makeTx({ id: 'bad-type', amount: 999, date: '2026-12-01' }),
+      { type: 'transfer' as Transaction['type'] },
+    );
+    const result = computeSafeToSpend({
+      creditCards: [null as unknown as CreditCard, makeCard({ id: '   ', name: 'BlankId' })],
+      transactions: [
+        badTypeTx,
+        makeTx({ id: 'open-str', type: 'income', amount: '250.50' as unknown as number, date: '2026-12-01' }),
+        makeTx({ id: 'ws-str', type: 'expense', amount: '   ' as unknown as number, date: '2026-12-11' }),
+        makeTx({ id: 'max-val', type: 'income', amount: Number.MAX_VALUE, date: '2026-12-01' }),
+        makeTx({ id: 'huge-exp', type: 'expense', amount: 1e308, date: '2026-12-11' }),
+        makeTx({ id: 'neg-inf', type: 'expense', amount: Number.NEGATIVE_INFINITY, date: '2026-12-11' }),
+        makeTx({ id: 'neg-zero', type: 'expense', amount: -0, date: '2026-12-11' }),
+        makeTx({ id: 'sub-cent', type: 'expense', amount: 0.001, date: '2026-12-11' }),
+        makeTx({ id: 'bad-leap', type: 'expense', amount: 50, date: '2026-02-29' }),
+        makeTx({ id: 'pay', type: 'income', amount: 1000, date: '2026-12-15', isRecurring: true, recurringFrequency: 'monthly' }),
+      ],
+      today: '2026-12-10',
+    });
+
+    expect(result.todayOpeningBalance).toBe(250.5);
+    expect(result.committedOutflowsTotal).toBe(0);
+    expect(result.safeRemainingTotal).toBe(250.5);
+    expect(result.obligations).toEqual([]);
+  });
+
+  it('guards against opening-balance overflow from huge recurring income without producing NaN/Infinity', () => {
+    const hugeSafeAmount = 80_000_000_000_000; // 8e15 cents
+    const result = computeSafeToSpend({
+      transactions: [
+        makeTx({
+          id: 'huge-daily',
+          type: 'income',
+          amount: hugeSafeAmount,
+          date: '2026-12-01',
+          isRecurring: true,
+          recurringFrequency: 'daily',
+        }),
+      ],
+      today: '2026-12-10',
+    });
+
+    expect(Number.isFinite(result.todayOpeningBalance)).toBe(true);
+    expect(Number.isFinite(result.safeRemainingTotal)).toBe(true);
+    expect(Number.isFinite(result.safePerDay)).toBe(true);
+    expect(result.todayOpeningBalance).toBe(Number.MAX_SAFE_INTEGER / 100);
+    expect(calculateOpeningBalance([], parseDateKey('2026-12-10'))).toBe(0);
+  });
+
+  it('classifies exact status boundaries: 20.00 comfortable, 19.99 tight, 0.00 tight (+0), and -0.01 deficit', () => {
+    const mk = (openAmt: number) =>
+      computeSafeToSpend({
+        transactions: [
+          makeTx({ id: 'open', type: 'income', amount: openAmt, date: '2026-12-01' }),
+          makeTx({ id: 'pay', type: 'income', amount: 1000, date: '2026-12-11', isRecurring: true, recurringFrequency: 'monthly' }),
+        ],
+        today: '2026-12-10',
+      });
+
+    expect(mk(20).status).toBe('comfortable');
+    expect(mk(20).safePerDay).toBe(20);
+
+    expect(mk(19.99).status).toBe('tight');
+    expect(mk(19.99).safePerDay).toBe(19.99);
+
+    const exactZero = computeSafeToSpend({
+      transactions: [
+        makeTx({ id: 'open', type: 'income', amount: 100, date: '2026-12-01' }),
+        makeTx({ id: 'bill', type: 'expense', amount: 100, date: '2026-12-10' }),
+        makeTx({ id: 'pay', type: 'income', amount: 1000, date: '2026-12-11', isRecurring: true, recurringFrequency: 'monthly' }),
+      ],
+      today: '2026-12-10',
+    });
+    expect(exactZero.status).toBe('tight');
+    expect(Object.is(exactZero.safeRemainingTotal, 0)).toBe(true);
+    expect(Object.is(exactZero.safePerDay, 0)).toBe(true);
+    expect(exactZero.deficitAmount).toBe(0);
+
+    const oneCentDeficit = computeSafeToSpend({
+      transactions: [
+        makeTx({ id: 'open', type: 'income', amount: 100, date: '2026-12-01' }),
+        makeTx({ id: 'bill', type: 'expense', amount: 100.01, date: '2026-12-10' }),
+        makeTx({ id: 'pay', type: 'income', amount: 1000, date: '2026-12-11', isRecurring: true, recurringFrequency: 'monthly' }),
+      ],
+      today: '2026-12-10',
+    });
+    expect(oneCentDeficit.status).toBe('deficit');
+    expect(oneCentDeficit.safeRemainingTotal).toBe(-0.01);
+    expect(oneCentDeficit.deficitAmount).toBe(0.01);
+    expect(Object.is(oneCentDeficit.safePerDay, 0)).toBe(true);
+  });
+
+  it('handles Dec 31 month-end rollover, Jan 31 monthly payday clamping in Feb leap/non-leap years, and card dueDay 31 clamping', () => {
+    const dec31 = computeSafeToSpend({
+      transactions: [makeTx({ id: 'open', type: 'income', amount: 1000, date: '2026-12-01' })],
+      today: '2026-12-31',
+    });
+    expect(dec31.windowSource).toBe('month_end');
+    expect(dec31.paydayDateKey).toBe('2027-01-31');
+    expect(dec31.daysRemaining).toBe(32);
+
+    const leapPayday = computeSafeToSpend({
+      transactions: [
+        makeTx({
+          id: 'salary-31',
+          type: 'income',
+          amount: 3000,
+          date: '2024-01-31',
+          isRecurring: true,
+          recurringFrequency: 'monthly',
+        }),
+      ],
+      today: '2024-02-20',
+    });
+    expect(leapPayday.windowSource).toBe('recurring_income');
+    expect(leapPayday.paydayDateKey).toBe('2024-02-29');
+    expect(leapPayday.daysRemaining).toBe(9);
+
+    const nonLeapCardClamp = computeSafeToSpend({
+      creditCards: [makeCard({ id: 'c31', name: 'Card31', closingDay: 20, dueDay: 31 })],
+      transactions: [
+        makeTx({ id: 'open', type: 'income', amount: 1000, date: '2026-02-01' }),
+        // Purchased Feb 10 (<= closingDay 20, dueDay 31 > 20) -> clamped to Feb 28
+        makeTx({ id: 'charge-feb', type: 'credit', cardId: 'c31', amount: 250, date: '2026-02-10' }),
+      ],
+      today: '2026-02-20',
+    });
+    expect(nonLeapCardClamp.obligations[0]).toMatchObject({
+      cardId: 'c31',
+      dateKey: '2026-02-28',
+      amount: 250,
+    });
+  });
+
+  it('uses local calendar day for Date instances across timezone boundaries', () => {
+    const instant = new Date('2026-12-10T01:00:00.000Z');
+    const expectedTodayKey = toDateKey(instant);
+
+    const result = computeSafeToSpend({
+      transactions: [
+        makeTx({ id: 'open', type: 'income', amount: 400, date: '2026-12-01' }),
+        makeTx({ id: 'dec9-inc', type: 'income', amount: 100, date: '2026-12-09' }),
+        makeTx({ id: 'pay', type: 'income', amount: 2000, date: '2026-12-15', isRecurring: true, recurringFrequency: 'monthly' }),
+      ],
+      today: instant,
+    });
+
+    expect(result.todayKey).toBe(expectedTodayKey);
+    if (instant.getTimezoneOffset() === 180) {
+      // America/Sao_Paulo (UTC-3): 2026-12-10T01:00Z is 2026-12-09 22:00 local
+      expect(result.todayKey).toBe('2026-12-09');
+    }
+    if (expectedTodayKey === '2026-12-09') {
+      expect(result.todayOpeningBalance).toBe(400);
+      expect(result.todayIncome).toBe(100);
+    } else {
+      expect(result.todayKey).toBe('2026-12-10');
+      expect(result.todayOpeningBalance).toBe(500);
+      expect(result.todayIncome).toBe(0);
+    }
   });
 });

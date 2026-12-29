@@ -1,10 +1,12 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
   type PressableStateCallbackType,
 } from 'react-native';
 import { format } from 'date-fns';
@@ -27,6 +29,7 @@ import { ensureBadgeTextTone } from '../../utils/color';
 import { parseDateKey } from '../../utils/dateKey';
 import { getDateLocale } from '../../utils/format';
 import { interpolate } from '../../utils/interpolate';
+import { MOTION } from '../../utils/motionConfig';
 import type {
   SafeToSpendObligation,
   SafeToSpendResult,
@@ -76,10 +79,22 @@ export function SafeToSpendBar({
   onPressCard,
   isDesktop = false,
 }: SafeToSpendBarProps) {
+  const { width } = useWindowDimensions();
+  const isCompact = !isDesktop && width < 360;
   const { colors, isDark, colorScheme } = useAppTheme();
   const { language, t } = useLanguage();
   const { hideBalances, formatMoney } = usePrivacy();
   const [modalOpen, setModalOpen] = useState(false);
+  const handoffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearHandoffTimer = useCallback(() => {
+    if (handoffTimerRef.current !== null) {
+      clearTimeout(handoffTimerRef.current);
+      handoffTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearHandoffTimer, [clearHandoffTimer]);
 
   const cardById = useMemo(() => {
     const map = new Map<string, CreditCard>();
@@ -92,25 +107,46 @@ export function SafeToSpendBar({
   }, [creditCards]);
 
   const handleOpen = useCallback(() => {
+    clearHandoffTimer();
     setModalOpen(true);
-  }, []);
+  }, [clearHandoffTimer]);
 
   const handleClose = useCallback(() => {
+    clearHandoffTimer();
     setModalOpen(false);
-  }, []);
+  }, [clearHandoffTimer]);
+
+  const navigateAfterModalClose = useCallback(
+    (action: () => void) => {
+      clearHandoffTimer();
+      setModalOpen(false);
+      // Avoid iOS modal dismissal colliding with route push animation
+      if (Platform.OS === 'ios') {
+        handoffTimerRef.current = setTimeout(() => {
+          handoffTimerRef.current = null;
+          action();
+        }, MOTION.modalExit + 80);
+        return;
+      }
+      action();
+    },
+    [clearHandoffTimer],
+  );
 
   const handlePressObligation = useCallback(
     (ob: SafeToSpendObligation) => {
-      setModalOpen(false);
       if (ob.kind === 'card_due' && ob.cardId) {
-        onPressCard(ob.cardId);
+        if (!cardById.has(ob.cardId)) return;
+        const cardId = ob.cardId;
+        navigateAfterModalClose(() => onPressCard(cardId));
         return;
       }
       if (ob.sourceId) {
-        onPressTransaction(ob.sourceId);
+        const sourceId = ob.sourceId;
+        navigateAfterModalClose(() => onPressTransaction(sourceId));
       }
     },
-    [onPressCard, onPressTransaction],
+    [cardById, navigateAfterModalClose, onPressCard, onPressTransaction],
   );
 
   if (result.status === 'no_data') {
@@ -120,8 +156,11 @@ export function SafeToSpendBar({
   const isDeficit = result.status === 'deficit';
   const isTight = result.status === 'tight';
 
+  const deficitBalanceProbe = hideBalances
+    ? BALANCE_THRESHOLDS.negativeBelow - 1
+    : BALANCE_THRESHOLDS.negativeBelow - Math.max(1, result.deficitAmount);
   const deficitSem = getBalanceSemaphore(
-    BALANCE_THRESHOLDS.negativeBelow - Math.max(1, result.deficitAmount),
+    deficitBalanceProbe,
     isDark,
     colorScheme,
   );
@@ -189,13 +228,20 @@ export function SafeToSpendBar({
       : interpolate(t('safe_spend.countdown_days'), {
           days: String(result.daysUntilPayday),
         });
+  const barCountdownLabel =
+    isCompact && result.windowSource === 'month_end'
+      ? interpolate(t('safe_spend.countdown_days'), {
+          days: String(result.daysRemaining),
+        })
+      : countdownLabel;
 
   const safePerDayFormatted = `${formatMoney(result.safePerDay, language)}${t('safe_spend.per_day_suffix')}`;
-  const deficitFormatted = formatMoney(-result.deficitAmount, language);
+  const deficitHeroFormatted = formatMoney(-result.deficitAmount, language);
+  const deficitMagnitudeFormatted = formatMoney(result.deficitAmount, language);
 
   const barA11yLabel = isDeficit
     ? interpolate(t('safe_spend.a11y_bar_deficit'), {
-        amount: deficitFormatted,
+        amount: deficitMagnitudeFormatted,
         window: countdownLabel,
       })
     : interpolate(t('safe_spend.a11y_bar'), {
@@ -259,6 +305,7 @@ export function SafeToSpendBar({
           accessibilityLabel={barA11yLabel}
           style={({ pressed, hovered }: WebPressableState) => [
             styles.barRow,
+            isCompact && styles.barRowCompact,
             isDesktop && styles.barRowDesktop,
             {
               opacity: pressed ? 0.72 : hovered ? 0.9 : 1,
@@ -266,16 +313,20 @@ export function SafeToSpendBar({
           ]}
         >
           <View style={styles.barLeft}>
-            <Wallet size={14} color={colors.textSecondary} />
+            {!isCompact && <Wallet size={14} color={colors.textSecondary} />}
             <Text
-              style={[styles.barLabel, { color: colors.textSecondary }]}
+              style={[
+                styles.barLabel,
+                isCompact && styles.barLabelCompact,
+                { color: colors.textSecondary },
+              ]}
               numberOfLines={1}
             >
               {t('safe_spend.label')}
             </Text>
           </View>
 
-          <View style={styles.barRight}>
+          <View style={[styles.barRight, isCompact && styles.barRightCompact]}>
             {isDeficit ? (
               <View
                 style={[
@@ -284,21 +335,30 @@ export function SafeToSpendBar({
                 ]}
               >
                 <Text
-                  style={[styles.deficitBadgeText, { color: deficitBadgeText }]}
+                  style={[
+                    styles.deficitBadgeText,
+                    isCompact && styles.deficitBadgeTextCompact,
+                    { color: deficitBadgeText },
+                  ]}
                   numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.78}
                 >
-                  {t('safe_spend.deficit_badge')} · {deficitFormatted}
+                  {t('safe_spend.deficit_badge')} · {deficitMagnitudeFormatted}
                 </Text>
               </View>
             ) : (
               <Text
                 style={[
                   styles.safePerDayText,
+                  isCompact && styles.safePerDayTextCompact,
                   {
                     color: isTight ? barTightValueText : colors.textPrimary,
                   },
                 ]}
                 numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.78}
               >
                 {safePerDayFormatted}
               </Text>
@@ -320,7 +380,7 @@ export function SafeToSpendBar({
                 ]}
                 numberOfLines={1}
               >
-                {countdownLabel}
+                {barCountdownLabel}
               </Text>
             </View>
 
@@ -370,7 +430,6 @@ export function SafeToSpendBar({
         <ScrollView
           style={styles.modalScroll}
           contentContainerStyle={styles.modalContent}
-          showsVerticalScrollIndicator={false}
         >
           <View
             style={[
@@ -423,11 +482,17 @@ export function SafeToSpendBar({
               style={[
                 styles.heroAmount,
                 {
-                  color: isDeficit ? outflowAccent : colors.textPrimary,
+                  color:
+                    isDeficit && !hideBalances
+                      ? outflowAccent
+                      : colors.textPrimary,
                 },
               ]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.75}
             >
-              {isDeficit ? deficitFormatted : safePerDayFormatted}
+              {isDeficit ? deficitHeroFormatted : safePerDayFormatted}
             </Text>
           </View>
 
@@ -458,7 +523,7 @@ export function SafeToSpendBar({
                   styles.mathValue,
                   {
                     color:
-                      result.todayIncome > 0
+                      !hideBalances && result.todayIncome > 0
                         ? incomeAccent
                         : colors.textSecondary,
                   },
@@ -477,7 +542,7 @@ export function SafeToSpendBar({
                   styles.mathValue,
                   {
                     color:
-                      result.todayDailySpent > 0
+                      !hideBalances && result.todayDailySpent > 0
                         ? outflowAccent
                         : colors.textSecondary,
                   },
@@ -496,7 +561,7 @@ export function SafeToSpendBar({
                   styles.mathValue,
                   {
                     color:
-                      result.committedOutflowsTotal > 0
+                      !hideBalances && result.committedOutflowsTotal > 0
                         ? outflowAccent
                         : colors.textSecondary,
                   },
@@ -526,7 +591,7 @@ export function SafeToSpendBar({
                   styles.mathTotalValue,
                   {
                     color:
-                      result.safeRemainingTotal < 0
+                      !hideBalances && result.safeRemainingTotal < 0
                         ? outflowAccent
                         : colors.textPrimary,
                   },
@@ -572,6 +637,9 @@ export function SafeToSpendBar({
                   const linkedCard = ob.cardId
                     ? cardById.get(ob.cardId)
                     : undefined;
+                  const isOrphanCard =
+                    ob.kind === 'card_due' && Boolean(ob.cardId) && !linkedCard;
+                  const isTodayObligation = ob.dateKey === result.todayKey;
                   const displayTitle =
                     ob.kind === 'card_due'
                       ? linkedCard?.name?.trim() ||
@@ -586,24 +654,31 @@ export function SafeToSpendBar({
                       : displayTitle;
 
                   const kindLabel = getObligationKindLabel(ob.kind, t);
-                  const dateLabel =
-                    ob.dateKey === result.todayKey
-                      ? t('safe_spend.today_tag')
-                      : formatShortDate(ob.dateKey, language);
+                  const dateLabel = isTodayObligation
+                    ? t('safe_spend.today_tag')
+                    : formatShortDate(ob.dateKey, language);
                   const amountFormatted = formatMoney(ob.amount, language);
-                  const rowA11yLabel = interpolate(
-                    t('safe_spend.a11y_obligation'),
-                    {
-                      title: resolvedTitle,
-                      kind: kindLabel,
-                      date: dateLabel,
-                      amount: amountFormatted,
-                    },
-                  );
+                  const rowA11yLabel = isTodayObligation
+                    ? interpolate(t('safe_spend.a11y_obligation_today'), {
+                        title: resolvedTitle,
+                        kind: kindLabel,
+                        amount: amountFormatted,
+                      })
+                    : interpolate(t('safe_spend.a11y_obligation'), {
+                        title: resolvedTitle,
+                        kind: kindLabel,
+                        date: dateLabel,
+                        amount: amountFormatted,
+                      });
 
                   const iconColor =
                     ob.kind === 'card_due'
-                      ? linkedCard?.color || cardFallbackColor
+                      ? ensureBadgeTextTone(
+                          linkedCard?.color?.trim() || cardFallbackColor,
+                          colors.surface,
+                          isDark,
+                          3.0,
+                        )
                       : ob.kind === 'savings'
                         ? isDark
                           ? colors.pinkDark
@@ -612,21 +687,8 @@ export function SafeToSpendBar({
                           ? colors.brandText
                           : colors.textSecondary;
 
-                  return (
-                    <Pressable
-                      key={ob.id}
-                      onPress={() => handlePressObligation(ob)}
-                      accessibilityRole="button"
-                      accessibilityLabel={rowA11yLabel}
-                      style={({ pressed, hovered }: WebPressableState) => [
-                        styles.obligationRow,
-                        {
-                          backgroundColor: colors.cardBg,
-                          borderColor: colors.border,
-                          opacity: pressed ? 0.76 : hovered ? 0.94 : 1,
-                        },
-                      ]}
-                    >
+                  const rowInner = (
+                    <>
                       <View
                         style={[
                           styles.obligationIconBox,
@@ -675,8 +737,47 @@ export function SafeToSpendBar({
                         >
                           {amountFormatted}
                         </Text>
-                        <ChevronRight size={14} color={colors.textMuted} />
+                        {!isOrphanCard && (
+                          <ChevronRight size={14} color={colors.textMuted} />
+                        )}
                       </View>
+                    </>
+                  );
+
+                  if (isOrphanCard) {
+                    return (
+                      <View
+                        key={ob.id}
+                        accessibilityLabel={rowA11yLabel}
+                        style={[
+                          styles.obligationRow,
+                          {
+                            backgroundColor: colors.cardBg,
+                            borderColor: colors.border,
+                          },
+                        ]}
+                      >
+                        {rowInner}
+                      </View>
+                    );
+                  }
+
+                  return (
+                    <Pressable
+                      key={ob.id}
+                      onPress={() => handlePressObligation(ob)}
+                      accessibilityRole="button"
+                      accessibilityLabel={rowA11yLabel}
+                      style={({ pressed, hovered }: WebPressableState) => [
+                        styles.obligationRow,
+                        {
+                          backgroundColor: colors.cardBg,
+                          borderColor: colors.border,
+                          opacity: pressed ? 0.76 : hovered ? 0.94 : 1,
+                        },
+                      ]}
+                    >
+                      {rowInner}
                     </Pressable>
                   );
                 })}
@@ -694,13 +795,17 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   barRow: {
-    height: 44,
     minHeight: 44,
     paddingHorizontal: 14,
+    paddingVertical: 6,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
+  },
+  barRowCompact: {
+    paddingHorizontal: 12,
+    gap: 6,
   },
   barRowDesktop: {
     paddingHorizontal: 16,
@@ -708,7 +813,7 @@ const styles = StyleSheet.create({
   barLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    flex: 1,
+    flexShrink: 1,
     minWidth: 0,
     gap: 6,
   },
@@ -717,32 +822,50 @@ const styles = StyleSheet.create({
     fontWeight: '500',
     flexShrink: 1,
   },
+  barLabelCompact: {
+    fontSize: 12,
+  },
   barRight: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'flex-end',
     gap: 6,
-    flexShrink: 0,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  barRightCompact: {
+    gap: 5,
   },
   safePerDayText: {
     fontSize: 13,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
+    flexShrink: 1,
+  },
+  safePerDayTextCompact: {
+    fontSize: 12,
   },
   deficitBadge: {
     borderRadius: 6,
     paddingHorizontal: 7,
     paddingVertical: 3,
+    flexShrink: 1,
+    minWidth: 0,
   },
   deficitBadgeText: {
     fontSize: 12,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
+  deficitBadgeTextCompact: {
+    fontSize: 11,
+  },
   countdownChip: {
     borderRadius: 6,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 7,
     paddingVertical: 2,
+    flexShrink: 0,
   },
   countdownChipText: {
     fontSize: 11,
@@ -771,6 +894,7 @@ const styles = StyleSheet.create({
   modalSubtitle: {
     fontSize: 12,
     fontWeight: '500',
+    fontVariant: ['tabular-nums'],
   },
   closeBtn: {
     width: 44,
@@ -781,6 +905,7 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   modalScroll: {
+    flexGrow: 0,
     flexShrink: 1,
   },
   modalContent: {
@@ -830,11 +955,13 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '500',
     flex: 1,
+    minWidth: 0,
   },
   mathValue: {
     fontSize: 13,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
+    flexShrink: 0,
   },
   mathDivider: {
     height: StyleSheet.hairlineWidth,
@@ -844,11 +971,13 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     flex: 1,
+    minWidth: 0,
   },
   mathTotalValue: {
     fontSize: 14,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
+    flexShrink: 0,
   },
   obligationsSection: {
     gap: 8,
@@ -858,6 +987,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     textTransform: 'uppercase',
     letterSpacing: 0.4,
+    fontVariant: ['tabular-nums'],
   },
   emptyObligationsCard: {
     borderRadius: 12,
