@@ -9,6 +9,7 @@ import {
   type WhatIfScenario,
 } from '../src/utils/whatIfSimulator';
 import { WhatIfSimulatorPanel } from '../src/components/Horizonte/WhatIfSimulatorPanel';
+import { ForecastRiskBar } from '../src/components/Horizonte/ForecastRiskBar';
 import { HorizonteGrid } from '../src/components/Ledger/HorizonteGrid';
 import { BalanceMovementsDrawer } from '../src/components/Ledger/BalanceMovementsDrawer';
 import { UpcomingBillsStrip } from '../src/components/Ledger/UpcomingBillsStrip';
@@ -16,6 +17,7 @@ import { MovementModal } from '../src/components/Forms/MovementModal';
 import { calculateDailyBudget } from '../src/utils/budgetCalc';
 import { calculateOpeningBalance } from '../src/utils/recurrence';
 import { aggregateUpcomingBills } from '../src/utils/upcomingBills';
+import { analyzeForecastCashflowRisks } from '../src/utils/forecastAlerts';
 import { useRouter } from 'expo-router';
 import { ArrowLeft, ChevronLeft, Plus } from 'lucide-react-native';
 import { useFilteredTransactions } from '../src/hooks/useFilteredTransactions';
@@ -24,7 +26,7 @@ import { useAppTheme } from '../src/styles/theme';
 import { useLanguage } from '../src/context/LanguageContext';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useDailyStatus } from '../src/hooks/useDailyStatus';
-import { toDateKey } from '../src/utils/dateKey';
+import { parseDateKey, toDateKey } from '../src/utils/dateKey';
 
 const HORIZON_OPTIONS = [4, 6, 12] as const;
 
@@ -40,6 +42,8 @@ export default function HorizonteScreen() {
   const [mobileMonthsCount, setMobileMonthsCount] = useState<4 | 6 | 12>(4);
   const [whatIfScenario, setWhatIfScenario] = useState<WhatIfScenario>(DEFAULT_WHAT_IF_SCENARIO);
   const [drawerDate, setDrawerDate] = useState<Date | null>(null);
+  const [scrollToDateKey, setScrollToDateKey] = useState<string | null>(null);
+  const [highlightedDateKey, setHighlightedDateKey] = useState<string | null>(null);
   const [modalState, setModalState] = useState<{
     visible: boolean;
     editId?: string;
@@ -47,10 +51,14 @@ export default function HorizonteScreen() {
     initialDateKey?: string;
   }>({ visible: false, initialType: 'expense' });
   const modalHandoffTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const scrollResetTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => {
     return () => {
       if (modalHandoffTimerRef.current) clearTimeout(modalHandoffTimerRef.current);
+      if (scrollResetTimerRef.current) clearTimeout(scrollResetTimerRef.current);
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
     };
   }, []);
 
@@ -125,6 +133,43 @@ export default function HorizonteScreen() {
         today: now,
       }),
     [filteredTransactions, creditCards, now],
+  );
+
+  const forecastRiskAnalysis = useMemo(
+    () =>
+      analyzeForecastCashflowRisks({
+        transactions: filteredTransactions,
+        creditCards,
+        dailyAllowance: dailyPlanned,
+        today: now,
+      }),
+    [filteredTransactions, creditCards, dailyPlanned, now],
+  );
+
+  const handleJumpToDate = useCallback(
+    (dateKey: string) => {
+      if (!dateKey) return;
+      setScrollToDateKey(dateKey);
+      setHighlightedDateKey(dateKey);
+
+      if (scrollResetTimerRef.current) clearTimeout(scrollResetTimerRef.current);
+      scrollResetTimerRef.current = setTimeout(() => {
+        setScrollToDateKey(null);
+      }, 300);
+
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = setTimeout(() => {
+        setHighlightedDateKey(null);
+      }, 2600);
+
+      if (isDesktop) {
+        const parsed = parseDateKey(dateKey);
+        if (!Number.isNaN(parsed.getTime())) {
+          setDrawerDate(parsed);
+        }
+      }
+    },
+    [isDesktop],
   );
 
   const handlePressUpcomingTransaction = useCallback(
@@ -249,10 +294,19 @@ export default function HorizonteScreen() {
         isDesktop={isDesktop}
       />
 
+      <ForecastRiskBar
+        analysis={forecastRiskAnalysis}
+        onJumpToDate={handleJumpToDate}
+        isSimulated={scenarioActive}
+        isDesktop={isDesktop}
+      />
+
       <HorizonteGrid
         projections={simulation.simulatedProjections}
         checkedDates={checkedDates}
         onToggleDay={toggleDate}
+        scrollToDateKey={scrollToDateKey}
+        highlightedDateKey={highlightedDateKey}
         onSelectDate={(d) => {
           if (isDesktop) {
             setDrawerDate(d);

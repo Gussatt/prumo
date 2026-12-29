@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { View, Text, StyleSheet, ScrollView, useWindowDimensions } from 'react-native';
 import { HorizonteCell } from './HorizonteCell';
 import type { MonthProjection } from '../../utils/projection';
@@ -10,6 +10,8 @@ interface Props {
   checkedDates?: Set<string>;
   onToggleDay?: (dateKey: string) => void;
   onSelectDate?: (date: Date) => void;
+  scrollToDateKey?: string | null;
+  highlightedDateKey?: string | null;
 }
 
 const MAX_DAYS = 31;
@@ -19,6 +21,8 @@ export const HorizonteGrid: React.FC<Props> = ({
   checkedDates,
   onToggleDay,
   onSelectDate,
+  scrollToDateKey,
+  highlightedDateKey,
 }) => {
   const { colors } = useAppTheme();
   const { width } = useWindowDimensions();
@@ -28,8 +32,41 @@ export const HorizonteGrid: React.FC<Props> = ({
   const headerHeight = isDesktop ? 34 : 42;
   const now = new Date();
 
+  const horizontalScrollRef = useRef<ScrollView>(null);
+  const verticalScrollRef = useRef<ScrollView>(null);
+
+  useEffect(() => {
+    if (!scrollToDateKey) return;
+
+    let targetMonthIdx = -1;
+    let targetDayIdx = -1;
+
+    for (let m = 0; m < projections.length; m++) {
+      const month = projections[m];
+      for (let d = 0; d < month.days.length; d++) {
+        const dayData = month.days[d];
+        const key = dayData.dateKey || buildDateKey(month.year, month.month, dayData.day);
+        if (key === scrollToDateKey) {
+          targetMonthIdx = m;
+          targetDayIdx = d;
+          break;
+        }
+      }
+      if (targetMonthIdx !== -1) break;
+    }
+
+    if (targetMonthIdx === -1 || targetDayIdx === -1) return;
+
+    const targetX = Math.max(0, targetMonthIdx * colWidth - Math.max(0, (width - colWidth) / 2));
+    const targetY = Math.max(0, targetDayIdx * rowHeight - rowHeight * 2);
+
+    horizontalScrollRef.current?.scrollTo({ x: targetX, animated: true });
+    verticalScrollRef.current?.scrollTo({ y: targetY, animated: true });
+  }, [scrollToDateKey, projections, colWidth, rowHeight, width]);
+
   return (
     <ScrollView
+      ref={horizontalScrollRef}
       horizontal
       style={styles.horizontalScroll}
       showsHorizontalScrollIndicator={isDesktop}
@@ -70,7 +107,11 @@ export const HorizonteGrid: React.FC<Props> = ({
         </View>
 
         {/* Single Synchronized Vertical ScrollView so days 1..31 stay aligned across all months */}
-        <ScrollView style={styles.verticalScroll} showsVerticalScrollIndicator={false}>
+        <ScrollView
+          ref={verticalScrollRef}
+          style={styles.verticalScroll}
+          showsVerticalScrollIndicator={false}
+        >
           <View style={styles.columnsRow}>
             {projections.map((month) => (
               <View
@@ -93,22 +134,35 @@ export const HorizonteGrid: React.FC<Props> = ({
                       month.year === now.getFullYear() &&
                       month.month === now.getMonth() &&
                       dayData.day === now.getDate();
+                    const isHighlighted = Boolean(
+                      highlightedDateKey && dateKey === highlightedDateKey,
+                    );
 
                     return (
-                      <HorizonteCell
-                        key={dateKey}
-                        day={dayData.day}
-                        balance={dayData.balance}
-                        isTodayCell={isTodayCell}
-                        compact={isDesktop}
-                        isChecked={checkedDates?.has(dateKey)}
-                        onToggle={onToggleDay ? () => onToggleDay(dateKey) : undefined}
-                        onPressBalance={
-                          onSelectDate
-                            ? () => onSelectDate(new Date(month.year, month.month, dayData.day, 12))
-                            : undefined
-                        }
-                      />
+                      <View key={dateKey} style={styles.cellSlot}>
+                        <HorizonteCell
+                          day={dayData.day}
+                          balance={dayData.balance}
+                          isTodayCell={isTodayCell}
+                          compact={isDesktop}
+                          isChecked={checkedDates?.has(dateKey)}
+                          onToggle={onToggleDay ? () => onToggleDay(dateKey) : undefined}
+                          onPressBalance={
+                            onSelectDate
+                              ? () => onSelectDate(new Date(month.year, month.month, dayData.day, 12))
+                              : undefined
+                          }
+                        />
+                        {isHighlighted && (
+                          <View
+                            pointerEvents="none"
+                            style={[
+                              styles.highlightRing,
+                              { borderColor: colors.brand },
+                            ]}
+                          />
+                        )}
+                      </View>
                     );
                   }
                   return (
@@ -159,6 +213,19 @@ const styles = StyleSheet.create({
   },
   monthCol: {
     borderRightWidth: 1,
+  },
+  cellSlot: {
+    position: 'relative',
+    width: '100%',
+  },
+  highlightRing: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    borderWidth: 2,
+    borderRadius: 3,
   },
   emptyCell: {
     borderBottomWidth: 1,
