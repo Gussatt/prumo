@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Keyboard,
   Platform,
   Pressable,
   ScrollView,
@@ -99,6 +100,15 @@ const TYPE_OPTIONS: { type: McpTransactionType; labelKey: TranslationKey }[] = [
   { type: 'savings', labelKey: 'type.savings' },
 ];
 
+function getDeviceTimezone(): string {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof tz === 'string' && tz.trim() ? tz.trim() : 'America/Sao_Paulo';
+  } catch {
+    return 'America/Sao_Paulo';
+  }
+}
+
 function formatShortTimestamp(iso: string | null, language: 'pt' | 'en'): string {
   if (!iso) return '';
   const dt = new Date(iso);
@@ -115,16 +125,24 @@ function formatShortDateOnly(iso: string | null, language: 'pt' | 'en'): string 
   return format(dt, pattern, { locale: getDateLocale(language) });
 }
 
-async function copyTextWithShareFallback(text: string, toastMessage: string): Promise<void> {
+async function copyTextWithShareFallback(
+  text: string,
+  successToast: string,
+  failureToast: string,
+): Promise<void> {
   try {
-    if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      showToast({ message: toastMessage });
+    if (Platform.OS === 'web') {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        showToast({ message: successToast });
+        return;
+      }
+      showToast({ message: failureToast });
       return;
     }
     await Share.share({ message: text });
   } catch {
-    showToast({ message: toastMessage });
+    showToast({ message: failureToast });
   }
 }
 
@@ -139,6 +157,16 @@ export default function McpConnectScreen() {
 
   const userId = user?.id ?? null;
   const requestIdRef = useRef(0);
+  const mountedRef = useRef(true);
+  const revokingInFlightRef = useRef(false);
+  const undoingInFlightRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [loading, setLoading] = useState(Boolean(userId));
   const [schemaMissing, setSchemaMissing] = useState(false);
@@ -192,6 +220,7 @@ export default function McpConnectScreen() {
   const loadStatus = useCallback(async () => {
     const reqId = ++requestIdRef.current;
     if (!userId) {
+      if (!mountedRef.current) return;
       setLoading(false);
       setSchemaMissing(false);
       setTokens([]);
@@ -202,17 +231,17 @@ export default function McpConnectScreen() {
     setLoading(true);
     try {
       const res = await fetchMcpStatus(userId);
-      if (reqId !== requestIdRef.current) return;
+      if (!mountedRef.current || reqId !== requestIdRef.current) return;
       setNowMs(Date.now());
       setSchemaMissing(res.schemaMissing);
       setTokens(res.tokens);
       setAuditLogs(res.auditLogs);
       setError(res.error);
     } catch (e) {
-      if (reqId !== requestIdRef.current) return;
+      if (!mountedRef.current || reqId !== requestIdRef.current) return;
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      if (reqId === requestIdRef.current) {
+      if (mountedRef.current && reqId === requestIdRef.current) {
         setLoading(false);
       }
     }
@@ -221,28 +250,32 @@ export default function McpConnectScreen() {
   useEffect(() => {
     let cancelled = false;
     const reqId = ++requestIdRef.current;
+
+    Promise.resolve().then(() => {
+      if (cancelled || !mountedRef.current) return;
+      setSchemaMissing(false);
+      setTokens([]);
+      setAuditLogs([]);
+      setError(null);
+      setCreatedToken(null);
+      setCreateModalVisible(false);
+      setModalError(null);
+      setRevokingId(null);
+      setUndoingAuditId(null);
+      revokingInFlightRef.current = false;
+      undoingInFlightRef.current = false;
+      setLoading(Boolean(userId));
+    });
+
     if (!userId) {
-      Promise.resolve().then(() => {
-        if (cancelled) return;
-        setLoading(false);
-        setSchemaMissing(false);
-        setTokens([]);
-        setAuditLogs([]);
-        setError(null);
-        setCreatedToken(null);
-      });
       return () => {
         cancelled = true;
       };
     }
 
-    Promise.resolve().then(() => {
-      if (!cancelled) setLoading(true);
-    });
-
     fetchMcpStatus(userId)
       .then((res) => {
-        if (cancelled || reqId !== requestIdRef.current) return;
+        if (cancelled || !mountedRef.current || reqId !== requestIdRef.current) return;
         setNowMs(Date.now());
         setSchemaMissing(res.schemaMissing);
         setTokens(res.tokens);
@@ -250,11 +283,11 @@ export default function McpConnectScreen() {
         setError(res.error);
       })
       .catch((e) => {
-        if (cancelled || reqId !== requestIdRef.current) return;
+        if (cancelled || !mountedRef.current || reqId !== requestIdRef.current) return;
         setError(e instanceof Error ? e.message : String(e));
       })
       .finally(() => {
-        if (!cancelled && reqId === requestIdRef.current) {
+        if (!cancelled && mountedRef.current && reqId === requestIdRef.current) {
           setLoading(false);
         }
       });
@@ -275,7 +308,9 @@ export default function McpConnectScreen() {
   const handleRefresh = async () => {
     if (loading || !userId) return;
     await loadStatus();
-    showToast({ message: t('mcp.synced') });
+    if (mountedRef.current) {
+      showToast({ message: t('mcp.synced') });
+    }
   };
 
   const openCreateModal = () => {
@@ -285,6 +320,12 @@ export default function McpConnectScreen() {
     setDefaultType('daily');
     setModalError(null);
     setCreateModalVisible(true);
+  };
+
+  const closeCreateModal = () => {
+    if (submittingToken) return;
+    Keyboard.dismiss();
+    setCreateModalVisible(false);
   };
 
   const toggleScope = (scope: McpScope) => {
@@ -298,6 +339,7 @@ export default function McpConnectScreen() {
 
   const handleCreateToken = async () => {
     if (submittingToken) return;
+    Keyboard.dismiss();
     const labelCheck = validateMcpTokenLabel(labelInput);
     if (!labelCheck.ok) {
       setModalError(
@@ -323,19 +365,25 @@ export default function McpConnectScreen() {
         scopes,
         expiresInDays: validExpiry,
         defaultType,
+        timezone: getDeviceTimezone(),
       });
+      if (!mountedRef.current) return;
       setCreatedToken(created);
+      setLabelInput('');
       setCreateModalVisible(false);
       await loadStatus();
     } catch (e) {
+      if (!mountedRef.current) return;
       setModalError(e instanceof Error ? e.message : String(e));
     } finally {
-      setSubmittingToken(false);
+      if (mountedRef.current) {
+        setSubmittingToken(false);
+      }
     }
   };
 
   const handleRevokeToken = (token: McpTokenInfo) => {
-    if (revokingId) return;
+    if (revokingInFlightRef.current) return;
     appAlert(
       t('mcp.revoke_title'),
       interpolate(t('mcp.revoke_confirm'), { label: token.label }),
@@ -345,18 +393,35 @@ export default function McpConnectScreen() {
           text: t('mcp.revoke_btn'),
           style: 'destructive',
           onPress: async () => {
+            if (revokingInFlightRef.current) return;
+            revokingInFlightRef.current = true;
             setRevokingId(token.id);
             try {
-              await revokeMcpToken(token.id);
+              const revoked = await revokeMcpToken(token.id);
+              if (!mountedRef.current) return;
+              if (!revoked) {
+                await loadStatus();
+                if (mountedRef.current) {
+                  setCreatedToken((curr) => (curr?.id === token.id ? null : curr));
+                  showToast({ message: t('mcp.revoke_not_found') });
+                }
+                return;
+              }
               const revokedAt = new Date().toISOString();
               setTokens((prev) =>
                 prev.map((item) => (item.id === token.id ? { ...item, revokedAt } : item)),
               );
+              setCreatedToken((curr) => (curr?.id === token.id ? null : curr));
               showToast({ message: t('mcp.revoked_toast') });
             } catch (e) {
-              showToast({ message: e instanceof Error ? e.message : String(e) });
+              if (mountedRef.current) {
+                showToast({ message: e instanceof Error ? e.message : String(e) });
+              }
             } finally {
-              setRevokingId(null);
+              revokingInFlightRef.current = false;
+              if (mountedRef.current) {
+                setRevokingId(null);
+              }
             }
           },
         },
@@ -365,7 +430,7 @@ export default function McpConnectScreen() {
   };
 
   const handleUndoAudit = (item: McpAuditLogItem) => {
-    if (undoingAuditId || item.transactionIds.length === 0) return;
+    if (undoingInFlightRef.current || item.transactionIds.length === 0) return;
     appAlert(
       t('mcp.audit_undo_title'),
       interpolate(t('mcp.audit_undo_confirm'), {
@@ -378,9 +443,12 @@ export default function McpConnectScreen() {
           text: t('mcp.audit_undo'),
           style: 'destructive',
           onPress: async () => {
+            if (undoingInFlightRef.current) return;
+            undoingInFlightRef.current = true;
             setUndoingAuditId(item.id);
             try {
               const deleted = await undoMcpAuditTransactions(item.transactionIds);
+              if (!mountedRef.current) return;
               if (deleted.length === 0) {
                 showToast({ message: t('mcp.audit_none_active') });
               } else {
@@ -392,9 +460,14 @@ export default function McpConnectScreen() {
                 });
               }
             } catch (e) {
-              showToast({ message: e instanceof Error ? e.message : String(e) });
+              if (mountedRef.current) {
+                showToast({ message: e instanceof Error ? e.message : String(e) });
+              }
             } finally {
-              setUndoingAuditId(null);
+              undoingInFlightRef.current = false;
+              if (mountedRef.current) {
+                setUndoingAuditId(null);
+              }
             }
           },
         },
@@ -496,10 +569,10 @@ export default function McpConnectScreen() {
     }
   };
 
-  const renderSoftChip = (label: string, accentHex: string) => {
-    const fg = ensureBadgeTextTone(accentHex, colors.surface, isDark);
+  const renderSoftChip = (label: string, accentHex: string, chipBg: string = colors.surface) => {
+    const fg = ensureBadgeTextTone(accentHex, chipBg, isDark);
     return (
-      <View style={[styles.chip, { backgroundColor: colors.surface }]}>
+      <View style={[styles.chip, { backgroundColor: chipBg }]}>
         <Text style={[styles.chipText, { color: fg }]}>{label}</Text>
       </View>
     );
@@ -519,7 +592,11 @@ export default function McpConnectScreen() {
         </Pressable>
         <View style={styles.headerTitleWrap}>
           <Plug size={18} color={colors.textSecondary} />
-          <Text style={[styles.headerTitle, { color: colors.textPrimary }]} numberOfLines={1}>
+          <Text
+            accessibilityRole="header"
+            style={[styles.headerTitle, { color: colors.textPrimary }]}
+            numberOfLines={1}
+          >
             {t('mcp.title')}
           </Text>
         </View>
@@ -543,6 +620,7 @@ export default function McpConnectScreen() {
       </View>
 
       <ScrollView
+        keyboardDismissMode="on-drag"
         contentContainerStyle={[
           styles.scrollContent,
           { paddingBottom: Math.max(32, insets.bottom + 24) },
@@ -610,12 +688,7 @@ export default function McpConnectScreen() {
             <View style={styles.sectionBody}>
               {/* 1-Time Raw Token Banner */}
               {createdToken && (
-                <View
-                  style={[
-                    styles.tokenBanner,
-                    { backgroundColor: colors.surface, borderColor: colors.border },
-                  ]}
-                >
+                <View style={[styles.tokenBanner, { backgroundColor: colors.surface }]}>
                   <View style={styles.tokenBannerHeader}>
                     <View style={styles.tokenBannerTitleWrap}>
                       <KeyRound size={16} color={colors.brandText} />
@@ -641,13 +714,24 @@ export default function McpConnectScreen() {
                       { backgroundColor: colors.cardBg, borderColor: colors.border },
                     ]}
                   >
-                    <Text selectable style={[styles.monoText, { color: colors.textPrimary }]}>
+                    <Text
+                      selectable
+                      style={[
+                        styles.monoText,
+                        styles.rawTokenWrap,
+                        { color: colors.textPrimary },
+                      ]}
+                    >
                       {createdToken.rawToken}
                     </Text>
                   </View>
                   <Pressable
                     onPress={() =>
-                      void copyTextWithShareFallback(createdToken.rawToken, t('mcp.token_copied'))
+                      void copyTextWithShareFallback(
+                        createdToken.rawToken,
+                        t('mcp.token_copied'),
+                        t('mcp.copy_failed'),
+                      )
                     }
                     accessibilityRole="button"
                     style={({ pressed }) => [
@@ -663,7 +747,7 @@ export default function McpConnectScreen() {
                 </View>
               )}
 
-              {error && (
+              {Boolean(error) && (
                 <Text style={[styles.errorText, { color: dangerColor }]}>{error}</Text>
               )}
 
@@ -712,7 +796,10 @@ export default function McpConnectScreen() {
                               </Text>
                               {renderSoftChip(statusLabel, statusAccent)}
                             </View>
-                            <Text style={[styles.monoMuted, { color: colors.textSecondary }]}>
+                            <Text
+                              style={[styles.monoMuted, { color: colors.textSecondary }]}
+                              numberOfLines={1}
+                            >
                               {maskMcpToken(tok.tokenPrefix)}
                             </Text>
                           </View>
@@ -860,17 +947,29 @@ export default function McpConnectScreen() {
 
           <View
             style={[
-              styles.codeBox,
+              styles.codeBoxScrollWrap,
               { backgroundColor: colors.surface, borderColor: colors.border, marginTop: 12 },
             ]}
           >
-            <Text selectable style={[styles.monoText, { color: colors.textPrimary }]}>
-              {clientSnippet}
-            </Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator
+              contentContainerStyle={styles.codeScrollContent}
+            >
+              <Text selectable style={[styles.monoText, { color: colors.textPrimary }]}>
+                {clientSnippet}
+              </Text>
+            </ScrollView>
           </View>
 
           <Pressable
-            onPress={() => void copyTextWithShareFallback(clientSnippet, t('mcp.config_copied'))}
+            onPress={() =>
+              void copyTextWithShareFallback(
+                clientSnippet,
+                t('mcp.config_copied'),
+                t('mcp.copy_failed'),
+              )
+            }
             accessibilityRole="button"
             style={({ pressed }) => [
               styles.secondaryBtn,
@@ -924,7 +1023,6 @@ export default function McpConnectScreen() {
                       styles.segmentBtnText,
                       { color: active ? colors.brandOn : colors.textPrimary },
                     ]}
-                    numberOfLines={1}
                   >
                     {t(tab.labelKey)}
                   </Text>
@@ -936,6 +1034,7 @@ export default function McpConnectScreen() {
           <TextInput
             value={playgroundInput}
             onChangeText={setPlaygroundInput}
+            accessibilityLabel={t('mcp.playground_title')}
             multiline
             numberOfLines={playgroundMode === 'statement' ? 4 : 3}
             placeholder={
@@ -956,12 +1055,7 @@ export default function McpConnectScreen() {
             ]}
           />
 
-          <View
-            style={[
-              styles.previewBox,
-              { backgroundColor: colors.surface, borderColor: colors.border },
-            ]}
-          >
+          <View style={[styles.previewBox, { backgroundColor: colors.surface }]}>
             {playgroundResult.kind === 'empty' ? (
               <Text style={[styles.captionText, { color: colors.textMuted }]}>
                 {t('mcp.playground_empty')}
@@ -1015,7 +1109,7 @@ export default function McpConnectScreen() {
                       {playgroundResult.item.tagName || t('mcp.playground_untagged')}
                     </Text>
                   </View>
-                  {playgroundResult.item.cardName && (
+                  {Boolean(playgroundResult.item.cardName) && (
                     <View style={styles.previewCell}>
                       <Text style={[styles.metaLabel, { color: colors.textMuted }]}>
                         {t('mcp.playground_field_card')}
@@ -1025,18 +1119,19 @@ export default function McpConnectScreen() {
                       </Text>
                     </View>
                   )}
-                  {playgroundResult.item.installments && playgroundResult.item.installments >= 2 && (
-                    <View style={styles.previewCell}>
-                      <Text style={[styles.metaLabel, { color: colors.textMuted }]}>
-                        {t('mcp.playground_field_installments')}
-                      </Text>
-                      <Text
-                        style={[styles.metaValue, styles.tabularText, { color: colors.textPrimary }]}
-                      >
-                        {playgroundResult.item.installments}x
-                      </Text>
-                    </View>
-                  )}
+                  {playgroundResult.item.installments != null &&
+                    playgroundResult.item.installments >= 2 && (
+                      <View style={styles.previewCell}>
+                        <Text style={[styles.metaLabel, { color: colors.textMuted }]}>
+                          {t('mcp.playground_field_installments')}
+                        </Text>
+                        <Text
+                          style={[styles.metaValue, styles.tabularText, { color: colors.textPrimary }]}
+                        >
+                          {playgroundResult.item.installments}x
+                        </Text>
+                      </View>
+                    )}
                 </View>
               </View>
             ) : (
@@ -1045,6 +1140,7 @@ export default function McpConnectScreen() {
                   {renderSoftChip(
                     t(`bank_import.kind_${playgroundResult.statementKind}`),
                     colors.brandText,
+                    colors.cardBg,
                   )}
                   <Text style={[styles.captionText, styles.tabularText, { color: colors.textSecondary }]}>
                     {interpolate(t('mcp.playground_stmt_summary'), {
@@ -1109,16 +1205,23 @@ export default function McpConnectScreen() {
                 const statusLabel =
                   row.status === 'undone'
                     ? t('mcp.audit_status_undone')
-                    : row.status === 'error'
-                      ? t('mcp.audit_status_error')
-                      : t('mcp.audit_status_ok');
+                    : row.status === 'processing'
+                      ? t('mcp.audit_status_processing')
+                      : row.status === 'error'
+                        ? t('mcp.audit_status_error')
+                        : t('mcp.audit_status_ok');
                 const statusAccent =
                   row.status === 'error'
                     ? dangerColor
-                    : row.status === 'undone'
-                      ? colors.textSecondary
-                      : successColor;
-                const canUndo = row.transactionIds.length > 0 && row.status !== 'undone';
+                    : row.status === 'processing'
+                      ? colors.brandText
+                      : row.status === 'undone'
+                        ? colors.textSecondary
+                        : successColor;
+                const canUndo =
+                  row.transactionIds.length > 0 &&
+                  row.status !== 'undone' &&
+                  row.status !== 'processing';
 
                 return (
                   <View
@@ -1135,7 +1238,7 @@ export default function McpConnectScreen() {
                       <View style={styles.titleChipRow}>
                         <Text
                           style={[styles.rowTitle, { color: colors.textPrimary }]}
-                          numberOfLines={1}
+                          numberOfLines={2}
                         >
                           {row.toolName}
                         </Text>
@@ -1189,23 +1292,31 @@ export default function McpConnectScreen() {
       {/* Create Token Modal */}
       <ResponsiveModal
         visible={createModalVisible}
-        onClose={() => {
-          if (!submittingToken) setCreateModalVisible(false);
-        }}
+        onClose={closeCreateModal}
         maxWidth={460}
       >
-        <ScrollView contentContainerStyle={styles.modalBody} keyboardShouldPersistTaps="handled">
+        <ScrollView
+          contentContainerStyle={styles.modalBody}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+        >
           <View style={styles.modalHeader}>
-            <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
+            <Text
+              accessibilityRole="header"
+              style={[styles.modalTitle, { color: colors.textPrimary }]}
+            >
               {t('mcp.modal_title')}
             </Text>
             <Pressable
-              onPress={() => {
-                if (!submittingToken) setCreateModalVisible(false);
-              }}
+              onPress={closeCreateModal}
+              disabled={submittingToken}
               accessibilityRole="button"
               accessibilityLabel={t('common.close')}
-              style={({ pressed }) => [styles.iconTouchTarget, { opacity: pressed ? 0.6 : 1 }]}
+              accessibilityState={{ disabled: submittingToken }}
+              style={({ pressed }) => [
+                styles.iconTouchTarget,
+                { opacity: submittingToken ? 0.4 : pressed ? 0.6 : 1 },
+              ]}
             >
               <X size={20} color={colors.textSecondary} />
             </Pressable>
@@ -1220,7 +1331,10 @@ export default function McpConnectScreen() {
               setLabelInput(next);
               if (modalError) setModalError(null);
             }}
+            accessibilityLabel={t('mcp.modal_label')}
             maxLength={80}
+            returnKeyType="done"
+            onSubmitEditing={() => Keyboard.dismiss()}
             placeholder={t('mcp.modal_label_placeholder')}
             placeholderTextColor={colors.textMuted}
             style={[
@@ -1333,7 +1447,7 @@ export default function McpConnectScreen() {
             })}
           </View>
 
-          {modalError && (
+          {Boolean(modalError) && (
             <Text style={[styles.errorText, { color: dangerColor, marginTop: 12 }]}>
               {modalError}
             </Text>
@@ -1511,7 +1625,6 @@ const styles = StyleSheet.create({
   tokenBanner: {
     padding: 12,
     borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
     gap: 8,
   },
   tokenBannerHeader: {
@@ -1531,6 +1644,22 @@ const styles = StyleSheet.create({
     padding: 12,
     borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
+    minWidth: 0,
+  },
+  codeBoxScrollWrap: {
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+    minWidth: 0,
+  },
+  codeScrollContent: {
+    padding: 12,
+  },
+  rawTokenWrap: {
+    flexShrink: 1,
+    ...(Platform.OS === 'web'
+      ? ({ wordBreak: 'break-all', overflowWrap: 'anywhere' } as Record<string, unknown>)
+      : {}),
   },
   monoText: {
     fontFamily: MONO_FONT,
@@ -1609,6 +1738,7 @@ const styles = StyleSheet.create({
   segmentBtnText: {
     fontSize: 13,
     fontWeight: '700',
+    textAlign: 'center',
   },
   selectorChip: {
     flexDirection: 'row',
@@ -1638,7 +1768,6 @@ const styles = StyleSheet.create({
     marginTop: 10,
     padding: 12,
     borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
   },
   previewContent: {
     gap: 10,

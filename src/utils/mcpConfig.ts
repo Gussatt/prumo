@@ -32,16 +32,63 @@ const SCHEMA_MISSING_PHRASES = [
   'undefined_function',
 ];
 
+function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === 'localhost' || lower === '127.0.0.1' || lower === '[::1]' || lower === '::1';
+}
+
+function hasControlChar(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code > 0x1f && code !== 0x7f) {
+      out += raw[i];
+    }
+  }
+  return out;
+}
+
+function replaceControlCharsWithSpace(raw: string): string {
+  let out = '';
+  let inControl = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      if (!inControl) {
+        out += ' ';
+        inControl = true;
+      }
+    } else {
+      out += raw[i];
+      inControl = false;
+    }
+  }
+  return out;
+}
+
 function parseSafeHttpUrl(raw: string): URL | null {
   const trimmed = raw.trim();
-  if (!trimmed || /\s/.test(trimmed)) return null;
+  if (!trimmed || /\s/.test(trimmed) || hasControlChar(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    if (parsed.username || parsed.password) {
       return null;
     }
-    if (!parsed.hostname) return null;
-    return parsed;
+    if (parsed.protocol === 'https:') {
+      return parsed.hostname ? parsed : null;
+    }
+    if (parsed.protocol === 'http:' && isLoopbackHostname(parsed.hostname)) {
+      return parsed;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -92,7 +139,7 @@ export function normalizeMcpScopes(scopes: unknown): McpScope[] {
 export function validateMcpTokenLabel(
   raw: string,
 ): { ok: true; label: string } | { ok: false; error: 'empty' | 'too_long' } {
-  const label = typeof raw === 'string' ? raw.trim() : '';
+  const label = typeof raw === 'string' ? replaceControlCharsWithSpace(raw).trim() : '';
   if (label.length === 0) {
     return { ok: false, error: 'empty' };
   }
@@ -123,7 +170,7 @@ export function isMcpSchemaMissingError(err: unknown): boolean {
   if (typeof err !== 'object') return false;
   const obj = err as { code?: unknown; message?: unknown };
   const code = typeof obj.code === 'string' ? obj.code.trim() : '';
-  if (code === '42P01' || code === 'PGRST205' || code === 'PGRST202') {
+  if (code === '42P01' || code === '42883' || code === 'PGRST205' || code === 'PGRST202') {
     return true;
   }
   const msg = typeof obj.message === 'string' ? obj.message.toLowerCase() : '';
@@ -161,14 +208,16 @@ export function buildClientConfigSnippet({
   backupPath,
 }: BuildClientConfigParams): string {
   const resolvedUrl = resolveEndpointForSnippet(endpointUrl);
+  const rawToken =
+    typeof tokenPlaceholder === 'string' ? tokenPlaceholder.trim() : '';
+  const hasControlChars = rawToken ? hasControlChar(rawToken) : false;
   const resolvedToken =
-    typeof tokenPlaceholder === 'string' && tokenPlaceholder.trim()
-      ? tokenPlaceholder.trim()
+    rawToken && !hasControlChars && !rawToken.includes('•')
+      ? rawToken
       : DEFAULT_MCP_TOKEN_PLACEHOLDER;
-  const resolvedBackupPath =
-    typeof backupPath === 'string' && backupPath.trim()
-      ? backupPath.trim()
-      : DEFAULT_MCP_BACKUP_PATH;
+  const cleanedBackupPath =
+    typeof backupPath === 'string' ? stripControlChars(backupPath).trim() : '';
+  const resolvedBackupPath = cleanedBackupPath || DEFAULT_MCP_BACKUP_PATH;
 
   if (mode === 'local_stdio') {
     const config = {
@@ -200,7 +249,21 @@ export function buildClientConfigSnippet({
     return JSON.stringify(config, null, 2);
   }
 
-  // Cursor and Antigravity / Codex support Streamable HTTP URL + Authorization header
+  if (client === 'antigravity') {
+    const config = {
+      mcpServers: {
+        prumo: {
+          serverUrl: resolvedUrl,
+          headers: {
+            Authorization: `Bearer ${resolvedToken}`,
+          },
+        },
+      },
+    };
+    return JSON.stringify(config, null, 2);
+  }
+
+  // Cursor supports Streamable HTTP url + Authorization header
   const config = {
     mcpServers: {
       prumo: {

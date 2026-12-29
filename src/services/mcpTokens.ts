@@ -27,7 +27,7 @@ export interface McpAuditLogItem {
   id: string;
   tokenId: string | null;
   toolName: string;
-  status: 'ok' | 'error' | 'undone';
+  status: 'ok' | 'error' | 'undone' | 'processing';
   transactionIds: string[];
   txCount: number;
   errorMessage: string | null;
@@ -70,6 +70,8 @@ const VALID_TX_TYPES = new Set<McpTransactionType>([
   'credit',
 ]);
 
+const TIMEZONE_RE = /^[A-Za-z0-9_+/:-]+$/;
+
 function normalizeTxType(raw: unknown, fallback: McpTransactionType = 'daily'): McpTransactionType {
   if (typeof raw === 'string' && VALID_TX_TYPES.has(raw as McpTransactionType)) {
     return raw as McpTransactionType;
@@ -77,10 +79,42 @@ function normalizeTxType(raw: unknown, fallback: McpTransactionType = 'daily'): 
   return fallback;
 }
 
+function normalizeTimezone(raw: unknown): string {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.length >= 1 && trimmed.length <= 80 && TIMEZONE_RE.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return 'America/Sao_Paulo';
+}
+
+function asNullableString(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return trimmed ? trimmed : null;
+}
+
+function dedupeStringIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
 function normalizeAuditStatus(raw: unknown): McpAuditLogItem['status'] {
   if (typeof raw !== 'string') return 'ok';
   const lower = raw.trim().toLowerCase();
   if (lower === 'undone') return 'undone';
+  if (lower === 'processing') return 'processing';
   if (lower === 'error' || lower === 'failed') return 'error';
   return 'ok';
 }
@@ -96,18 +130,29 @@ export async function fetchMcpStatus(userId: string): Promise<McpStatusResult> {
     };
   }
 
+  const safeUserId = typeof userId === 'string' ? userId.trim() : '';
+  if (!safeUserId) {
+    return {
+      configured: true,
+      schemaMissing: false,
+      tokens: [],
+      auditLogs: [],
+      error: null,
+    };
+  }
+
   const [tokensRes, auditRes] = await Promise.all([
     supabase
       .from('mcp_tokens')
       .select(
         'id, label, token_prefix, scopes, default_type, timezone, last_used_at, expires_at, revoked_at, created_at',
       )
-      .eq('user_id', userId)
+      .eq('user_id', safeUserId)
       .order('created_at', { ascending: false }),
     supabase
       .from('mcp_audit_log')
       .select('id, token_id, tool_name, status, transaction_ids, error_message, created_at')
-      .eq('user_id', userId)
+      .eq('user_id', safeUserId)
       .order('created_at', { ascending: false })
       .limit(20),
   ]);
@@ -132,34 +177,34 @@ export async function fetchMcpStatus(userId: string): Promise<McpStatusResult> {
     };
   }
 
-  const tokens: McpTokenInfo[] = (tokensRes.data || []).map((row) => ({
-    id: String(row.id),
-    label: String(row.label || ''),
-    tokenPrefix: String(row.token_prefix || ''),
+  const rawTokens = Array.isArray(tokensRes.data) ? tokensRes.data : [];
+  const tokens: McpTokenInfo[] = rawTokens.map((row) => ({
+    id: asNullableString(row.id) ?? '',
+    label: typeof row.label === 'string' ? row.label : '',
+    tokenPrefix: typeof row.token_prefix === 'string' ? row.token_prefix : '',
     scopes: normalizeMcpScopes(row.scopes),
     defaultType: normalizeTxType(row.default_type, 'daily'),
-    timezone: typeof row.timezone === 'string' && row.timezone ? row.timezone : 'America/Sao_Paulo',
-    lastUsedAt: row.last_used_at ? String(row.last_used_at) : null,
-    expiresAt: row.expires_at ? String(row.expires_at) : null,
-    revokedAt: row.revoked_at ? String(row.revoked_at) : null,
-    createdAt: String(row.created_at),
-  }));
+    timezone: normalizeTimezone(row.timezone),
+    lastUsedAt: asNullableString(row.last_used_at),
+    expiresAt: asNullableString(row.expires_at),
+    revokedAt: asNullableString(row.revoked_at),
+    createdAt: asNullableString(row.created_at) ?? '',
+  })).filter((tok) => Boolean(tok.id));
 
-  const auditLogs: McpAuditLogItem[] = (auditRes.data || []).map((row) => {
-    const txIds = Array.isArray(row.transaction_ids)
-      ? row.transaction_ids.map((id) => String(id)).filter(Boolean)
-      : [];
+  const rawAudit = Array.isArray(auditRes.data) ? auditRes.data : [];
+  const auditLogs: McpAuditLogItem[] = rawAudit.map((row) => {
+    const txIds = dedupeStringIds(row.transaction_ids);
     return {
-      id: String(row.id),
-      tokenId: row.token_id ? String(row.token_id) : null,
-      toolName: String(row.tool_name || 'mcp'),
+      id: asNullableString(row.id) ?? '',
+      tokenId: asNullableString(row.token_id),
+      toolName: asNullableString(row.tool_name) ?? 'mcp',
       status: normalizeAuditStatus(row.status),
       transactionIds: txIds,
       txCount: txIds.length,
-      errorMessage: row.error_message ? String(row.error_message) : null,
-      createdAt: String(row.created_at),
+      errorMessage: asNullableString(row.error_message),
+      createdAt: asNullableString(row.created_at) ?? '',
     };
-  });
+  }).filter((item) => Boolean(item.id));
 
   return {
     configured: true,
@@ -195,10 +240,7 @@ export async function createMcpToken(params: CreateMcpTokenParams): Promise<Crea
   }
 
   const defaultType = normalizeTxType(params.defaultType, 'daily');
-  const timezone =
-    typeof params.timezone === 'string' && params.timezone.trim()
-      ? params.timezone.trim()
-      : 'America/Sao_Paulo';
+  const timezone = normalizeTimezone(params.timezone);
 
   const { data, error } = await supabase.rpc('create_mcp_token', {
     p_label: labelCheck.label,
@@ -214,27 +256,27 @@ export async function createMcpToken(params: CreateMcpTokenParams): Promise<Crea
 
   const row = (Array.isArray(data) ? data[0] : data) as Record<string, unknown> | null;
   const rawToken =
-    row && typeof row.raw_token === 'string'
-      ? row.raw_token
-      : row && typeof row.token === 'string'
-        ? row.token
+    row && typeof row.raw_token === 'string' && row.raw_token.trim()
+      ? row.raw_token.trim()
+      : row && typeof row.token === 'string' && row.token.trim()
+        ? row.token.trim()
         : '';
+  const id = row ? asNullableString(row.id ?? row.token_id) : null;
 
-  if (!row || !rawToken) {
+  if (!row || !rawToken || !id) {
     throw new Error('Failed to create MCP token');
   }
 
   return {
-    id: String(row.id ?? row.token_id ?? ''),
+    id,
     rawToken,
-    tokenPrefix: String(row.token_prefix ?? rawToken.slice(0, 12)),
-    label: String(row.label ?? labelCheck.label),
+    tokenPrefix: asNullableString(row.token_prefix) ?? rawToken.slice(0, 12),
+    label: asNullableString(row.label) ?? labelCheck.label,
     scopes: normalizeMcpScopes(row.scopes ?? scopes),
     defaultType: normalizeTxType(row.default_type, defaultType),
-    timezone:
-      typeof row.timezone === 'string' && row.timezone.trim() ? row.timezone : timezone,
-    expiresAt: row.expires_at ? String(row.expires_at) : null,
-    createdAt: row.created_at ? String(row.created_at) : new Date().toISOString(),
+    timezone: normalizeTimezone(row.timezone ?? timezone),
+    expiresAt: asNullableString(row.expires_at),
+    createdAt: asNullableString(row.created_at) ?? new Date().toISOString(),
   };
 }
 
@@ -242,20 +284,28 @@ export async function revokeMcpToken(tokenId: string): Promise<boolean> {
   if (!supabase) {
     throw new Error('Supabase is not configured');
   }
+  const safeTokenId = typeof tokenId === 'string' ? tokenId.trim() : '';
+  if (!safeTokenId) {
+    throw new Error('Invalid MCP token ID');
+  }
   const { data, error } = await supabase.rpc('revoke_mcp_token', {
-    p_token_id: tokenId,
+    p_token_id: safeTokenId,
   });
   if (error) {
     throw new Error(error.message);
   }
   if (typeof data === 'boolean') return data;
+  if (data === null || data === undefined) return false;
   const row = Array.isArray(data) ? data[0] : data;
+  if (typeof row === 'boolean') return row;
   if (row && typeof row === 'object' && 'revoked' in row) {
     return Boolean((row as { revoked: unknown }).revoked);
   }
-  return true;
+  return false;
 }
 
 export async function undoMcpAuditTransactions(transactionIds: string[]): Promise<string[]> {
-  return softDeleteActiveTransactions(transactionIds);
+  const uniqueIds = dedupeStringIds(transactionIds);
+  if (uniqueIds.length === 0) return [];
+  return softDeleteActiveTransactions(uniqueIds);
 }
