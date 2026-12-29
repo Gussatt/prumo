@@ -6,14 +6,19 @@
 CREATE TABLE IF NOT EXISTS public.mcp_tokens (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-  label TEXT NOT NULL CHECK (char_length(label) BETWEEN 1 AND 80),
-  token_prefix TEXT NOT NULL,
-  token_hash TEXT NOT NULL UNIQUE,
+  label TEXT NOT NULL CHECK (char_length(btrim(label)) BETWEEN 1 AND 80),
+  token_prefix TEXT NOT NULL CHECK (token_prefix LIKE 'prm_%' AND char_length(token_prefix) BETWEEN 8 AND 16),
+  token_hash TEXT NOT NULL UNIQUE CHECK (token_hash ~ '^[0-9a-f]{64}$'),
   scopes TEXT[] NOT NULL DEFAULT ARRAY['transactions:read', 'transactions:write']::TEXT[]
-    CHECK (scopes <@ ARRAY['transactions:read', 'transactions:write']::TEXT[] AND cardinality(scopes) >= 1),
+    CHECK (
+      scopes <@ ARRAY['transactions:read', 'transactions:write']::TEXT[]
+      AND cardinality(scopes) BETWEEN 1 AND 2
+      AND array_position(scopes, NULL::TEXT) IS NULL
+    ),
   default_type TEXT NOT NULL DEFAULT 'daily'
     CHECK (default_type IN ('income', 'expense', 'daily', 'savings', 'credit')),
-  timezone TEXT NOT NULL DEFAULT 'America/Sao_Paulo',
+  timezone TEXT NOT NULL DEFAULT 'America/Sao_Paulo'
+    CHECK (char_length(timezone) BETWEEN 1 AND 80 AND timezone ~ '^[A-Za-z0-9_+/:-]+$'),
   last_used_at TIMESTAMPTZ,
   expires_at TIMESTAMPTZ,
   revoked_at TIMESTAMPTZ,
@@ -30,6 +35,11 @@ CREATE INDEX IF NOT EXISTS idx_mcp_tokens_active_hash
 ALTER TABLE public.mcp_tokens ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.mcp_tokens FORCE ROW LEVEL SECURITY;
 
+REVOKE ALL ON public.mcp_tokens FROM PUBLIC, anon;
+REVOKE INSERT, UPDATE ON public.mcp_tokens FROM authenticated;
+GRANT SELECT, DELETE ON public.mcp_tokens TO authenticated;
+GRANT ALL ON public.mcp_tokens TO service_role;
+
 DROP POLICY IF EXISTS "mcp_tokens_select_own" ON public.mcp_tokens;
 DROP POLICY IF EXISTS "mcp_tokens_delete_own" ON public.mcp_tokens;
 
@@ -39,7 +49,7 @@ CREATE POLICY "mcp_tokens_select_own" ON public.mcp_tokens
 CREATE POLICY "mcp_tokens_delete_own" ON public.mcp_tokens
   FOR DELETE TO authenticated USING (auth.uid() = user_id);
 
--- Defense-in-depth trigger preventing owner/hash mutation on UPDATE
+-- Defense-in-depth trigger preventing owner/hash/created_at mutation on UPDATE
 CREATE OR REPLACE FUNCTION public.enforce_mcp_token_owner_immutable()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -49,7 +59,8 @@ BEGIN
   IF auth.uid() IS NOT NULL AND (
     NEW.user_id IS DISTINCT FROM OLD.user_id OR
     NEW.token_hash IS DISTINCT FROM OLD.token_hash OR
-    NEW.token_prefix IS DISTINCT FROM OLD.token_prefix
+    NEW.token_prefix IS DISTINCT FROM OLD.token_prefix OR
+    NEW.created_at IS DISTINCT FROM OLD.created_at
   ) THEN
     RAISE EXCEPTION 'mcp_tokens owner and hash columns are immutable'
       USING ERRCODE = '42501';
@@ -68,11 +79,11 @@ CREATE TABLE IF NOT EXISTS public.mcp_audit_log (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
   token_id UUID REFERENCES public.mcp_tokens(id) ON DELETE SET NULL,
-  tool_name TEXT NOT NULL,
-  idempotency_key TEXT,
+  tool_name TEXT NOT NULL CHECK (char_length(tool_name) BETWEEN 1 AND 80),
+  idempotency_key TEXT CHECK (idempotency_key IS NULL OR char_length(idempotency_key) BETWEEN 1 AND 128),
   summary_json JSONB NOT NULL DEFAULT '{}'::jsonb,
   transaction_ids UUID[] NOT NULL DEFAULT '{}',
-  status TEXT NOT NULL DEFAULT 'ok' CHECK (status IN ('ok', 'replayed', 'undone', 'error')),
+  status TEXT NOT NULL DEFAULT 'ok' CHECK (status IN ('processing', 'ok', 'replayed', 'undone', 'error')),
   error_message TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -86,6 +97,11 @@ CREATE INDEX IF NOT EXISTS idx_mcp_audit_log_user_created
 
 ALTER TABLE public.mcp_audit_log ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.mcp_audit_log FORCE ROW LEVEL SECURITY;
+
+REVOKE ALL ON public.mcp_audit_log FROM PUBLIC, anon;
+REVOKE INSERT, UPDATE, DELETE ON public.mcp_audit_log FROM authenticated;
+GRANT SELECT ON public.mcp_audit_log TO authenticated;
+GRANT ALL ON public.mcp_audit_log TO service_role;
 
 DROP POLICY IF EXISTS "mcp_audit_log_select_own" ON public.mcp_audit_log;
 
@@ -131,14 +147,15 @@ BEGIN
     RAISE EXCEPTION 'Not authenticated';
   END IF;
 
-  clean_label := btrim(COALESCE(p_label, ''));
+  clean_label := btrim(regexp_replace(COALESCE(p_label, ''), '[[:cntrl:]]+', ' ', 'g'));
   IF char_length(clean_label) < 1 OR char_length(clean_label) > 80 THEN
     RAISE EXCEPTION 'Invalid token label: must be between 1 and 80 characters';
   END IF;
 
   IF p_scopes IS NULL
     OR cardinality(p_scopes) < 1
-    OR NOT (p_scopes <@ ARRAY['transactions:read', 'transactions:write']::TEXT[]) THEN
+    OR array_position(p_scopes, NULL::TEXT) IS NOT NULL
+    OR NOT COALESCE(p_scopes <@ ARRAY['transactions:read', 'transactions:write']::TEXT[], FALSE) THEN
     RAISE EXCEPTION 'Invalid scopes: must be a non-empty subset of transactions:read, transactions:write';
   END IF;
 
@@ -151,13 +168,16 @@ BEGIN
   END IF;
 
   clean_timezone := COALESCE(NULLIF(btrim(p_timezone), ''), 'America/Sao_Paulo');
-  IF char_length(clean_timezone) > 80 THEN
+  IF char_length(clean_timezone) > 80 OR clean_timezone !~ '^[A-Za-z0-9_+/:-]+$' THEN
     RAISE EXCEPTION 'Invalid timezone';
   END IF;
 
   IF p_expires_in_days IS NOT NULL AND (p_expires_in_days < 1 OR p_expires_in_days > 365) THEN
     RAISE EXCEPTION 'expires_in_days must be between 1 and 365';
   END IF;
+
+  -- Serialize concurrent token creation per user so the 20-token cap cannot be bypassed by races.
+  PERFORM pg_advisory_xact_lock(hashtextextended('create_mcp_token:' || target_user_id::TEXT, 0));
 
   SELECT COUNT(*) INTO active_count
   FROM public.mcp_tokens
@@ -226,6 +246,10 @@ DECLARE
 BEGIN
   IF target_user_id IS NULL THEN
     RAISE EXCEPTION 'Not authenticated';
+  END IF;
+
+  IF p_token_id IS NULL THEN
+    RETURN FALSE;
   END IF;
 
   UPDATE public.mcp_tokens

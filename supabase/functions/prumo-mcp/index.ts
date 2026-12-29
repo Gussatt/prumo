@@ -56,13 +56,6 @@ interface UserFinanceContext {
   creditCards: CreditCardRow[];
 }
 
-interface JsonRpcRequest {
-  jsonrpc?: string;
-  id?: string | number | null;
-  method?: string;
-  params?: Record<string, unknown>;
-}
-
 interface JsonRpcResponse {
   jsonrpc: '2.0';
   id: string | number | null;
@@ -116,6 +109,11 @@ const MAX_RECURRING_COUNT = 360;
 const MAX_JSON_RPC_BATCH = 20;
 const MAX_IDEMPOTENCY_KEY_LENGTH = 128;
 const MAX_STATEMENT_CHARS = 512_000;
+const MAX_REQUEST_BODY_BYTES = 1_048_576;
+const MAX_QUERY_OFFSET = 10_000;
+const MAX_RECEIPT_ROWS = 500;
+const SUMMARY_PAGE_SIZE = 1000;
+const SUMMARY_MAX_PAGES = 10;
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -147,6 +145,10 @@ function sanitizeForLogs(raw: string, secrets: string[]): string {
       out = out.split(secret).join('[REDACTED]');
     }
   }
+  out = out
+    .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .replace(/prm_[0-9a-f]{8,}/gi, 'prm_[REDACTED]')
+    .replace(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '[JWT_REDACTED]');
   return out;
 }
 
@@ -190,8 +192,37 @@ function cleanDescription(raw: unknown, fallback = ''): string {
 
 function coerceNullableUuid(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
+  const trimmed = raw.trim().toLowerCase();
   return trimmed ? trimmed : null;
+}
+
+function validateOptionalStringArg(
+  raw: unknown,
+  fieldName: string,
+): { value: string | null; error?: string } {
+  if (raw === undefined || raw === null) return { value: null };
+  if (typeof raw !== 'string') {
+    return { value: null, error: `${fieldName} must be a string or null` };
+  }
+  const trimmed = raw.trim();
+  return { value: trimmed ? trimmed : null };
+}
+
+function parseStrictInteger(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!/^-?\d+$/.test(trimmed)) return null;
+    const n = Number(trimmed);
+    return Number.isSafeInteger(n) ? n : null;
+  }
+  return null;
+}
+
+function escapeIlikePattern(raw: string): string {
+  return raw.replace(/[\\%_]/g, '\\$&');
 }
 
 function getTodayYmd(timezone: string): string {
@@ -224,9 +255,15 @@ function parseYmdStrict(raw: unknown, fallbackYmd?: string): string | null {
     return fallbackYmd ?? null;
   }
   if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim().slice(0, 10);
-  if (!isValidYmd(trimmed)) return null;
-  return trimmed;
+  const trimmed = raw.trim();
+  if (YMD_RE.test(trimmed)) {
+    return isValidYmd(trimmed) ? trimmed : null;
+  }
+  const isoPrefix = trimmed.match(/^(\d{4}-\d{2}-\d{2})T.+$/);
+  if (isoPrefix && isValidYmd(isoPrefix[1]) && Number.isFinite(Date.parse(trimmed))) {
+    return isoPrefix[1];
+  }
+  return null;
 }
 
 function addMonthsClampedYmd(startYmd: string, monthOffset: number): string {
@@ -248,10 +285,13 @@ function parseFlexibleAmount(raw: unknown): number | null {
   }
   if (typeof raw !== 'string') return null;
 
-  const cleaned = raw
+  const strippedCurrency = raw
     .replace(/R\$/gi, '')
-    .replace(/\s+/g, '')
-    .replace(/[^\d.,-]/g, '');
+    .replace(/\bBRL\b/gi, '')
+    .replace(/\s+/g, '');
+  if (!strippedCurrency || /[a-z]/i.test(strippedCurrency)) return null;
+
+  const cleaned = strippedCurrency.replace(/[^\d.,-]/g, '');
   if (!cleaned) return null;
 
   let normalized = cleaned;
@@ -267,12 +307,11 @@ function parseFlexibleAmount(raw: unknown): number | null {
     const decimals = cleaned.length - lastComma - 1;
     const intPart = cleaned.slice(0, lastComma);
     normalized =
-      decimals === 3 && intPart !== '0' && intPart !== '-0'
+      decimals === 3 && /^-?[1-9]\d{0,2}(?:,\d{3})+$/.test(cleaned) && intPart !== '0' && intPart !== '-0'
         ? cleaned.replace(/,/g, '')
         : cleaned.replace(',', '.');
   } else if (lastDot > -1) {
-    const decimals = cleaned.length - lastDot - 1;
-    if (decimals === 3 && cleaned.split('.').length >= 2) {
+    if (/^-?[1-9]\d{0,2}(?:\.\d{3})+$/.test(cleaned)) {
       normalized = cleaned.replace(/\./g, '');
     }
   }
@@ -287,15 +326,22 @@ function parseSignedAmount(raw: string): number | null {
   let trimmed = raw.trim();
   if (!trimmed) return null;
   let negative = false;
+  let sawSign = false;
   if (/^\(.*\)$/.test(trimmed)) {
     negative = true;
+    sawSign = true;
     trimmed = trimmed.slice(1, -1).trim();
   }
   if (trimmed.startsWith('-')) {
     negative = true;
+    sawSign = true;
     trimmed = trimmed.slice(1).trim();
   } else if (trimmed.startsWith('+')) {
+    sawSign = true;
     trimmed = trimmed.slice(1).trim();
+  }
+  if (sawSign && /^[+-]/.test(trimmed)) {
+    return null;
   }
   if (trimmed.endsWith('-')) {
     negative = true;
@@ -304,6 +350,7 @@ function parseSignedAmount(raw: string): number | null {
   if (/\b(?:D|DEB|DEBITO)\b/i.test(trimmed)) {
     negative = true;
   }
+  trimmed = trimmed.replace(/\b(?:D|DEB|DEBITO|C|CRED|CREDITO)\b/gi, '').trim();
   const abs = parseFlexibleAmount(trimmed);
   if (abs === null) return null;
   return negative ? -abs : abs;
@@ -547,7 +594,7 @@ function parseBankNotificationText(
 
   let description = '';
   const merchantMatch =
-    compact.match(/\b(?:em|no estabelecimento|na loja)\s+([^\n.,;]+)/i) ??
+    compact.match(/\b(?:em|no estabelecimento|na loja)\s+(?!\d{2}\/\d{2}\/\d{4}\b)([^\n.,;]+)/i) ??
     compact.match(/\b(?:para|de)\s+(?!R\$)([A-Za-zÀ-ÿ0-9][^\n.,;]+)/i);
 
   if (merchantMatch) {
@@ -654,6 +701,7 @@ function resolveTagAndCard(
   item: {
     description: string;
     type: TransactionType;
+    hasExplicitType?: boolean;
     tagId?: string | null;
     tagName?: string | null;
     cardId?: string | null;
@@ -683,7 +731,7 @@ function resolveTagAndCard(
         error: `Invalid tag_id UUID: ${explicitTagId}`,
       };
     }
-    const found = ctx.tags.find((t) => t.id === explicitTagId);
+    const found = ctx.tags.find((t) => t.id.toLowerCase() === explicitTagId);
     if (!found) {
       return {
         tagId: null,
@@ -746,7 +794,7 @@ function resolveTagAndCard(
         error: `Invalid card_id UUID: ${explicitCardId}`,
       };
     }
-    const card = ctx.creditCards.find((c) => c.id === explicitCardId);
+    const card = ctx.creditCards.find((c) => c.id.toLowerCase() === explicitCardId);
     if (!card) {
       return {
         tagId: null,
@@ -755,6 +803,16 @@ function resolveTagAndCard(
         cardName: null,
         resolvedType,
         error: `card_id ${explicitCardId} not found for this account`,
+      };
+    }
+    if (item.hasExplicitType && item.type !== 'credit') {
+      return {
+        tagId: null,
+        tagName: null,
+        cardId: null,
+        cardName: null,
+        resolvedType,
+        error: `card_id can only be used with type 'credit' (got '${item.type}')`,
       };
     }
     cardId = card.id;
@@ -769,6 +827,16 @@ function resolveTagAndCard(
           (c) => normalizeText(c.name).includes(needle) || needle.includes(normalizeText(c.name)),
         );
       if (card) {
+        if (item.hasExplicitType && item.type !== 'credit') {
+          return {
+            tagId: null,
+            tagName: null,
+            cardId: null,
+            cardName: null,
+            resolvedType,
+            error: `card_name can only be used with type 'credit' (got '${item.type}')`,
+          };
+        }
         cardId = card.id;
         cardName = card.name;
         resolvedType = 'credit';
@@ -868,6 +936,26 @@ interface ParsedStatementEntry {
   categoryHint: string | null;
 }
 
+function composeOfxDescription(secondary: string, primary: string, fallback: string): string {
+  const sec = cleanDescription(secondary);
+  const pri = cleanDescription(primary);
+
+  if (!sec && !pri) return cleanDescription(fallback, fallback) || fallback;
+  if (!sec) return pri;
+  if (!pri) return sec;
+
+  const normSec = normalizeForMatch(sec);
+  const normPri = normalizeForMatch(pri);
+
+  if (!normSec) return pri;
+  if (!normPri) return sec;
+  if (normSec === normPri) return pri.length >= sec.length ? pri : sec;
+  if (normPri.includes(normSec)) return pri;
+  if (normSec.includes(normPri)) return sec;
+
+  return cleanDescription(`${sec} — ${pri}`, fallback) || fallback;
+}
+
 function parseOfxStatement(content: string): ParsedStatementEntry[] {
   const entries: ParsedStatementEntry[] = [];
   const blocks = content.split(/<STMTTRN>/i).slice(1);
@@ -883,7 +971,7 @@ function parseOfxStatement(content: string): ParsedStatementEntry[] {
     if (!dateYmd || signed === null || signed === 0) continue;
     const memo = getTag('MEMO');
     const name = getTag('NAME');
-    const desc = cleanDescription(memo || name || 'Transação OFX', 'Transação OFX');
+    const desc = composeOfxDescription(name, memo, 'Transação OFX');
     entries.push({
       dateYmd,
       amount: Math.abs(signed),
@@ -934,7 +1022,12 @@ function parseCsvStatement(content: string): ParsedStatementEntry[] {
     return -1;
   };
 
-  const dateCol = headerIdx >= 0 ? findCol([(h) => h === 'data' || h === 'date', (h) => h.includes('data') || h.includes('date')]) : 0;
+  const dateCol = headerIdx >= 0
+    ? findCol([
+        (h) => h === 'data' || h === 'date' || h === 'dt' || h === 'lancamento',
+        (h) => h.includes('data') || h.includes('date'),
+      ])
+    : 0;
   const descCol = headerIdx >= 0
     ? findCol([
         (h) => h === 'descricao' || h === 'description' || h === 'title' || h === 'historico',
@@ -1018,6 +1111,10 @@ async function loadUserFinanceContext(
       .is('deleted_at', null)
       .order('name', { ascending: true }),
   ]);
+
+  if (tagsRes.error) throw new Error(`Failed to load tags: ${tagsRes.error.message}`);
+  if (keywordsRes.error) throw new Error(`Failed to load tag keywords: ${keywordsRes.error.message}`);
+  if (cardsRes.error) throw new Error(`Failed to load credit cards: ${cardsRes.error.message}`);
 
   return {
     tags: (tagsRes.data || []) as TagRow[],
@@ -1345,32 +1442,206 @@ function toolResult(payload: unknown, isError = false) {
   };
 }
 
-async function checkIdempotencyReplay(
-  supabase: SupabaseClient,
-  userId: string,
-  idempotencyKey: string | null,
-): Promise<Record<string, unknown> | null> {
-  if (!idempotencyKey) return null;
-  const { data } = await supabase
-    .from('mcp_audit_log')
-    .select('id, summary_json, transaction_ids, status')
-    .eq('user_id', userId)
-    .eq('idempotency_key', idempotencyKey)
-    .maybeSingle();
+function isUniqueViolation(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: unknown; message?: unknown };
+  if (e.code === '23505') return true;
+  if (typeof e.message === 'string' && /duplicate key value|unique constraint/i.test(e.message)) {
+    return true;
+  }
+  return false;
+}
 
-  if (!data || data.status === 'error') return null;
-
+function buildReplayPayload(row: {
+  id: unknown;
+  summary_json: unknown;
+  transaction_ids: unknown;
+}): Record<string, unknown> {
   const summary =
-    data.summary_json && typeof data.summary_json === 'object'
-      ? (data.summary_json as Record<string, unknown>)
+    row.summary_json && typeof row.summary_json === 'object'
+      ? (row.summary_json as Record<string, unknown>)
       : {};
 
   return {
     ...summary,
-    transaction_ids: Array.isArray(data.transaction_ids) ? data.transaction_ids : [],
-    audit_log_id: data.id,
+    transaction_ids: Array.isArray(row.transaction_ids) ? row.transaction_ids : [],
+    audit_log_id: row.id,
     replayed: true,
   };
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function checkIdempotencyReplay(
+  supabase: SupabaseClient,
+  userId: string,
+  toolName: string,
+  idempotencyKey: string | null,
+): Promise<{ replay?: Record<string, unknown>; conflict?: string } | null> {
+  if (!idempotencyKey) return null;
+  const { data } = await supabase
+    .from('mcp_audit_log')
+    .select('id, tool_name, summary_json, transaction_ids, status')
+    .eq('user_id', userId)
+    .eq('idempotency_key', idempotencyKey)
+    .maybeSingle();
+
+  if (!data || data.status === 'error' || data.status === 'processing') return null;
+
+  if (data.tool_name && data.tool_name !== toolName) {
+    return {
+      conflict: `idempotency_key was already used for tool '${String(data.tool_name)}'`,
+    };
+  }
+
+  return { replay: buildReplayPayload(data) };
+}
+
+async function claimIdempotencySlot(params: {
+  supabase: SupabaseClient;
+  auth: AuthenticatedToken;
+  toolName: string;
+  idempotencyKey: string | null;
+  secretsToRedact: string[];
+}): Promise<
+  | { kind: 'claimed'; auditId: string | null }
+  | { kind: 'replay'; payload: Record<string, unknown> }
+  | { kind: 'error'; message: string; retryable?: boolean }
+> {
+  if (!params.idempotencyKey) {
+    return { kind: 'claimed', auditId: null };
+  }
+
+  const insertRes = await params.supabase
+    .from('mcp_audit_log')
+    .insert({
+      user_id: params.auth.userId,
+      token_id: params.auth.id,
+      tool_name: params.toolName,
+      idempotency_key: params.idempotencyKey,
+      summary_json: {},
+      transaction_ids: [],
+      status: 'processing',
+      error_message: null,
+    })
+    .select('id')
+    .single();
+
+  if (!insertRes.error && insertRes.data?.id) {
+    return { kind: 'claimed', auditId: String(insertRes.data.id) };
+  }
+
+  if (!isUniqueViolation(insertRes.error)) {
+    const rawMsg = insertRes.error?.message ? String(insertRes.error.message) : 'unknown error';
+    console.error(
+      '[prumo-mcp] claimIdempotencySlot error:',
+      sanitizeForLogs(rawMsg, params.secretsToRedact),
+    );
+    return { kind: 'error', message: 'Failed to reserve idempotency slot' };
+  }
+
+  // Handle 23505 unique constraint race gracefully: replay completed row, CAS-reclaim error row, or briefly wait for processing winner.
+  const backoffMs = [0, 80, 160, 320];
+  for (let attempt = 0; attempt < backoffMs.length; attempt++) {
+    if (backoffMs[attempt] > 0) await sleepMs(backoffMs[attempt]);
+
+    const { data: existing } = await params.supabase
+      .from('mcp_audit_log')
+      .select('id, tool_name, summary_json, transaction_ids, status')
+      .eq('user_id', params.auth.userId)
+      .eq('idempotency_key', params.idempotencyKey)
+      .maybeSingle();
+
+    if (!existing) {
+      // Row was removed concurrently; retry insert once.
+      const retryInsert = await params.supabase
+        .from('mcp_audit_log')
+        .insert({
+          user_id: params.auth.userId,
+          token_id: params.auth.id,
+          tool_name: params.toolName,
+          idempotency_key: params.idempotencyKey,
+          summary_json: {},
+          transaction_ids: [],
+          status: 'processing',
+          error_message: null,
+        })
+        .select('id')
+        .single();
+      if (!retryInsert.error && retryInsert.data?.id) {
+        return { kind: 'claimed', auditId: String(retryInsert.data.id) };
+      }
+      if (!isUniqueViolation(retryInsert.error)) {
+        return { kind: 'error', message: 'Failed to reserve idempotency slot' };
+      }
+      continue;
+    }
+
+    if (existing.tool_name && existing.tool_name !== params.toolName && existing.status !== 'error') {
+      return {
+        kind: 'error',
+        message: `idempotency_key was already used for tool '${String(existing.tool_name)}'`,
+      };
+    }
+
+    if (existing.status === 'ok' || existing.status === 'replayed' || existing.status === 'undone') {
+      return { kind: 'replay', payload: buildReplayPayload(existing) };
+    }
+
+    if (existing.status === 'error') {
+      const { data: reclaimed } = await params.supabase
+        .from('mcp_audit_log')
+        .update({
+          token_id: params.auth.id,
+          tool_name: params.toolName,
+          summary_json: {},
+          transaction_ids: [],
+          status: 'processing',
+          error_message: null,
+        })
+        .eq('id', existing.id)
+        .eq('user_id', params.auth.userId)
+        .eq('status', 'error')
+        .select('id')
+        .maybeSingle();
+
+      if (reclaimed?.id) {
+        return { kind: 'claimed', auditId: String(reclaimed.id) };
+      }
+      // Another concurrent retry reclaimed it; continue loop to observe outcome.
+    }
+  }
+
+  return {
+    kind: 'error',
+    message: 'A request with this idempotency_key is already in progress. Please retry shortly.',
+    retryable: true,
+  };
+}
+
+async function releaseIdempotencySlot(params: {
+  supabase: SupabaseClient;
+  auth: AuthenticatedToken;
+  claimedAuditId: string | null;
+  errorMessage: string;
+  secretsToRedact: string[];
+}): Promise<void> {
+  if (!params.claimedAuditId) return;
+  try {
+    await params.supabase
+      .from('mcp_audit_log')
+      .update({
+        status: 'error',
+        error_message: sanitizeForLogs(params.errorMessage, params.secretsToRedact).slice(0, 500),
+      })
+      .eq('id', params.claimedAuditId)
+      .eq('user_id', params.auth.userId)
+      .eq('status', 'processing');
+  } catch {
+    // Best-effort cleanup
+  }
 }
 
 async function recordAuditLog(params: {
@@ -1382,7 +1653,41 @@ async function recordAuditLog(params: {
   transactionIds: string[];
   status?: 'ok' | 'undone' | 'error';
   errorMessage?: string | null;
+  claimedAuditId?: string | null;
+  secretsToRedact?: string[];
 }): Promise<string | null> {
+  const safeErrorMessage = params.errorMessage
+    ? sanitizeForLogs(params.errorMessage, params.secretsToRedact ?? []).slice(0, 500)
+    : null;
+
+  if (params.claimedAuditId) {
+    const { data: finalized, error } = await params.supabase
+      .from('mcp_audit_log')
+      .update({
+        token_id: params.auth.id,
+        tool_name: params.toolName,
+        summary_json: params.summary,
+        transaction_ids: params.transactionIds,
+        status: params.status ?? 'ok',
+        error_message: safeErrorMessage,
+      })
+      .eq('id', params.claimedAuditId)
+      .eq('user_id', params.auth.userId)
+      .select('id')
+      .maybeSingle();
+
+    if (!error && finalized?.id) {
+      return String(finalized.id);
+    }
+    if (error) {
+      console.error(
+        '[prumo-mcp] finalize audit log error:',
+        sanitizeForLogs(String(error.message ?? error), params.secretsToRedact ?? []),
+      );
+    }
+    return params.claimedAuditId;
+  }
+
   const row = {
     user_id: params.auth.userId,
     token_id: params.auth.id,
@@ -1391,7 +1696,7 @@ async function recordAuditLog(params: {
     summary_json: params.summary,
     transaction_ids: params.transactionIds,
     status: params.status ?? 'ok',
-    error_message: params.errorMessage ?? null,
+    error_message: safeErrorMessage,
   };
 
   if (params.idempotencyKey) {
@@ -1411,21 +1716,32 @@ async function recordAuditLog(params: {
           summary_json: params.summary,
           transaction_ids: params.transactionIds,
           status: params.status ?? 'ok',
-          error_message: params.errorMessage ?? null,
+          error_message: safeErrorMessage,
         })
         .eq('id', existing.id)
         .eq('user_id', params.auth.userId)
+        .eq('status', 'error')
         .select('id')
         .maybeSingle();
-      return (updated?.id as string | undefined) ?? (existing.id as string);
+      if (updated?.id) return String(updated.id);
     }
   }
 
-  const { data: inserted } = await params.supabase
+  const { data: inserted, error: insertErr } = await params.supabase
     .from('mcp_audit_log')
     .insert(row)
     .select('id')
     .maybeSingle();
+
+  if (insertErr && isUniqueViolation(insertErr) && params.idempotencyKey) {
+    const { data: raced } = await params.supabase
+      .from('mcp_audit_log')
+      .select('id')
+      .eq('user_id', params.auth.userId)
+      .eq('idempotency_key', params.idempotencyKey)
+      .maybeSingle();
+    return (raced?.id as string | undefined) ?? null;
+  }
 
   return (inserted?.id as string | undefined) ?? null;
 }
@@ -1470,9 +1786,12 @@ async function handleToolCall(
     args.dry_run === true;
 
   if (isWriteTool && idempotencyKey && !isDryRun) {
-    const replayed = await checkIdempotencyReplay(supabase, auth.userId, idempotencyKey);
-    if (replayed) {
-      return toolResult(replayed);
+    const check = await checkIdempotencyReplay(supabase, auth.userId, toolName, idempotencyKey);
+    if (check?.conflict) {
+      return toolResult({ error: check.conflict }, true);
+    }
+    if (check?.replay) {
+      return toolResult(check.replay);
     }
   }
 
@@ -1491,6 +1810,9 @@ async function handleToolCall(
         .is('deleted_at', null)
         .order('name', { ascending: true }),
     ]);
+    if (budgetsRes.error) {
+      throw new Error(`Failed to load budget categories: ${budgetsRes.error.message}`);
+    }
     return toolResult({
       tags: ctx.tags,
       credit_cards: ctx.creditCards,
@@ -1508,6 +1830,9 @@ async function handleToolCall(
     if (args.end_date !== undefined && args.end_date !== null && args.end_date !== '' && !endDate) {
       return toolResult({ error: 'Invalid end_date (expected YYYY-MM-DD)' }, true);
     }
+    if (startDate && endDate && startDate > endDate) {
+      return toolResult({ error: 'start_date cannot be after end_date' }, true);
+    }
 
     let typeFilter: TransactionType | null = null;
     if (args.type !== undefined && args.type !== null && args.type !== '') {
@@ -1515,19 +1840,37 @@ async function handleToolCall(
       if (!typeFilter) return toolResult({ error: 'Invalid transaction type filter' }, true);
     }
 
-    const tagFilter = coerceNullableUuid(args.tag_id);
+    const tagArg = validateOptionalStringArg(args.tag_id, 'tag_id');
+    if (tagArg.error) return toolResult({ error: tagArg.error }, true);
+    const tagFilter = coerceNullableUuid(tagArg.value);
     if (tagFilter && !UUID_RE.test(tagFilter)) {
       return toolResult({ error: 'Invalid tag_id UUID' }, true);
     }
-    const cardFilter = coerceNullableUuid(args.card_id);
+    const cardArg = validateOptionalStringArg(args.card_id, 'card_id');
+    if (cardArg.error) return toolResult({ error: cardArg.error }, true);
+    const cardFilter = coerceNullableUuid(cardArg.value);
     if (cardFilter && !UUID_RE.test(cardFilter)) {
       return toolResult({ error: 'Invalid card_id UUID' }, true);
     }
 
-    const rawLimit = typeof args.limit === 'number' ? Math.trunc(args.limit) : 50;
-    const limit = Math.max(1, Math.min(MAX_QUERY_LIMIT, Number.isFinite(rawLimit) ? rawLimit : 50));
-    const rawOffset = typeof args.offset === 'number' ? Math.trunc(args.offset) : 0;
-    const offset = Math.max(0, Number.isFinite(rawOffset) ? rawOffset : 0);
+    let limit = 50;
+    if (args.limit !== undefined && args.limit !== null) {
+      const parsedLimit = parseStrictInteger(args.limit);
+      if (parsedLimit === null || parsedLimit < 1 || parsedLimit > MAX_QUERY_LIMIT) {
+        return toolResult({ error: `limit must be an integer between 1 and ${MAX_QUERY_LIMIT}` }, true);
+      }
+      limit = parsedLimit;
+    }
+
+    let offset = 0;
+    if (args.offset !== undefined && args.offset !== null) {
+      const parsedOffset = parseStrictInteger(args.offset);
+      if (parsedOffset === null || parsedOffset < 0 || parsedOffset > MAX_QUERY_OFFSET) {
+        return toolResult({ error: `offset must be an integer between 0 and ${MAX_QUERY_OFFSET}` }, true);
+      }
+      offset = parsedOffset;
+    }
+
     const search = typeof args.search === 'string' ? args.search.trim().slice(0, 100) : '';
 
     let query = supabase
@@ -1544,7 +1887,7 @@ async function handleToolCall(
     if (typeFilter) query = query.eq('type', typeFilter);
     if (tagFilter) query = query.eq('tag_id', tagFilter);
     if (cardFilter) query = query.eq('card_id', cardFilter);
-    if (search) query = query.ilike('description', `%${search}%`);
+    if (search) query = query.ilike('description', `%${escapeIlikePattern(search)}%`);
 
     const [{ data, count, error }, ctx] = await Promise.all([
       query
@@ -1561,7 +1904,7 @@ async function handleToolCall(
 
     const tagMap = new Map(ctx.tags.map((t) => [t.id, t.name]));
     const cardMap = new Map(ctx.creditCards.map((c) => [c.id, c.name]));
-    const rows = (data || []).map((row) => ({
+    const rows = (data || []).map((row: Record<string, unknown>) => ({
       ...row,
       amount: Number(row.amount),
       date_ymd: typeof row.date === 'string' ? row.date.slice(0, 10) : '',
@@ -1579,459 +1922,330 @@ async function handleToolCall(
 
   // ── Write Tools ─────────────────────────────────────────────────────────
   const ctx = await loadUserFinanceContext(supabase, auth.userId);
+  let claimedAuditId: string | null = null;
+  let mutationCommitted = false;
 
-  if (toolName === 'add_transaction') {
-    const amount = parseFlexibleAmount(args.amount);
-    if (amount === null) return toolResult({ error: 'Invalid amount (must be > 0)' }, true);
-    const description = cleanDescription(args.description);
-    if (!description) return toolResult({ error: 'description is required' }, true);
-
-    const reqType =
-      args.type !== undefined && args.type !== null && args.type !== ''
-        ? parseStrictType(args.type)
-        : auth.defaultType;
-    if (!reqType) return toolResult({ error: 'Invalid transaction type' }, true);
-
-    const dateYmd = parseYmdStrict(args.date, todayYmd);
-    if (!dateYmd) return toolResult({ error: 'Invalid date (expected YYYY-MM-DD)' }, true);
-
-    const resolved = resolveTagAndCard(
-      {
-        description,
-        type: reqType,
-        tagId: typeof args.tag_id === 'string' ? args.tag_id : null,
-        tagName: typeof args.tag_name === 'string' ? args.tag_name : null,
-        cardId: typeof args.card_id === 'string' ? args.card_id : null,
-        cardName: typeof args.card_name === 'string' ? args.card_name : null,
-      },
-      ctx,
-    );
-    if (resolved.error) return toolResult({ error: resolved.error }, true);
-
-    const txId = crypto.randomUUID();
-    const row = {
-      id: txId,
-      user_id: auth.userId,
-      amount,
-      type: resolved.resolvedType,
-      date: `${dateYmd}T12:00:00.000Z`,
-      description,
-      tag_id: coerceNullableUuid(resolved.tagId),
-      card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
-      is_recurring: false,
-      recurring_frequency: null,
-      recurring_indefinite: true,
-      recurring_count: null,
-      installment_group_id: null,
-      installment_index: null,
-      installment_total: null,
-      updated_at: nowIso,
-      deleted_at: null,
+  const parseRefArgs = (src: Record<string, unknown>, prefix = '') => {
+    const label = (name: string) => (prefix ? `${prefix}.${name}` : name);
+    const tagId = validateOptionalStringArg(src.tag_id, label('tag_id'));
+    if (tagId.error) return { error: tagId.error };
+    const tagName = validateOptionalStringArg(src.tag_name, label('tag_name'));
+    if (tagName.error) return { error: tagName.error };
+    const cardId = validateOptionalStringArg(src.card_id, label('card_id'));
+    if (cardId.error) return { error: cardId.error };
+    const cardName = validateOptionalStringArg(src.card_name, label('card_name'));
+    if (cardName.error) return { error: cardName.error };
+    return {
+      tagId: tagId.value,
+      tagName: tagName.value,
+      cardId: cardId.value,
+      cardName: cardName.value,
     };
+  };
 
-    const { error } = await supabase.from('transactions').insert(row);
-    if (error) {
-      console.error('[prumo-mcp] add_transaction error:', sanitizeForLogs(error.message, secretsToRedact));
-      return toolResult({ error: 'Failed to insert transaction' }, true);
+  const acquireIdempotency = async (): Promise<unknown | null> => {
+    if (!idempotencyKey || isDryRun) return null;
+    const claim = await claimIdempotencySlot({
+      supabase,
+      auth,
+      toolName,
+      idempotencyKey,
+      secretsToRedact,
+    });
+    if (claim.kind === 'replay') {
+      return toolResult(claim.payload);
     }
+    if (claim.kind === 'error') {
+      return toolResult({ error: claim.message, ...(claim.retryable ? { retryable: true } : {}) }, true);
+    }
+    claimedAuditId = claim.auditId;
+    return null;
+  };
 
-    const summary = {
-      created_count: 1,
-      transaction: {
-        id: txId,
-        amount,
-        description,
-        type: resolved.resolvedType,
-        date: dateYmd,
-        tag_id: row.tag_id,
-        tag_name: resolved.tagName,
-        card_id: row.card_id,
-        card_name: resolved.cardName,
-      },
-    };
+  const failAfterClaim = async (errorMessage: string) => {
+    await releaseIdempotencySlot({
+      supabase,
+      auth,
+      claimedAuditId,
+      errorMessage,
+      secretsToRedact,
+    });
+    claimedAuditId = null;
+    return toolResult({ error: errorMessage }, true);
+  };
+
+  const finalizeAudit = async (
+    summary: Record<string, unknown>,
+    transactionIds: string[],
+    status: 'ok' | 'undone' = 'ok',
+  ): Promise<string | null> => {
     const auditId = await recordAuditLog({
       supabase,
       auth,
       toolName,
       idempotencyKey,
       summary,
-      transactionIds: [txId],
+      transactionIds,
+      status,
+      claimedAuditId,
+      secretsToRedact,
     });
-    return toolResult({ ...summary, transaction_ids: [txId], audit_log_id: auditId, replayed: false });
-  }
+    claimedAuditId = null;
+    return auditId;
+  };
 
-  if (toolName === 'add_recurring_transaction') {
-    const amount = parseFlexibleAmount(args.amount);
-    if (amount === null) return toolResult({ error: 'Invalid amount (must be > 0)' }, true);
-    const description = cleanDescription(args.description);
-    if (!description) return toolResult({ error: 'description is required' }, true);
+  try {
+    if (toolName === 'add_transaction') {
+      const amount = parseFlexibleAmount(args.amount);
+      if (amount === null) return toolResult({ error: 'Invalid amount (must be > 0)' }, true);
+      const description = cleanDescription(args.description);
+      if (!description) return toolResult({ error: 'description is required' }, true);
 
-    const freq = typeof args.frequency === 'string' ? args.frequency.trim().toLowerCase() : '';
-    if (!VALID_FREQUENCIES.has(freq as RecurringFrequency)) {
-      return toolResult({ error: 'Invalid frequency (daily, weekly, monthly, yearly)' }, true);
-    }
+      const hasExplicitType = args.type !== undefined && args.type !== null && args.type !== '';
+      const reqType = hasExplicitType ? parseStrictType(args.type) : auth.defaultType;
+      if (!reqType) return toolResult({ error: 'Invalid transaction type' }, true);
 
-    const reqType =
-      args.type !== undefined && args.type !== null && args.type !== ''
-        ? parseStrictType(args.type)
-        : auth.defaultType;
-    if (!reqType) return toolResult({ error: 'Invalid transaction type' }, true);
+      const dateYmd = parseYmdStrict(args.date, todayYmd);
+      if (!dateYmd) return toolResult({ error: 'Invalid date (expected YYYY-MM-DD)' }, true);
 
-    const startYmd = parseYmdStrict(args.start_date ?? args.date, todayYmd);
-    if (!startYmd) return toolResult({ error: 'Invalid start_date (expected YYYY-MM-DD)' }, true);
+      const refs = parseRefArgs(args);
+      if ('error' in refs) return toolResult({ error: refs.error }, true);
 
-    const hasCount = args.count !== undefined && args.count !== null;
-    const indefinite = typeof args.indefinite === 'boolean' ? args.indefinite : !hasCount;
-    let recurringCount: number | null = null;
-    if (!indefinite) {
-      const parsedCount =
-        typeof args.count === 'number' ? Math.trunc(args.count) : Number.parseInt(String(args.count ?? ''), 10);
-      if (!Number.isFinite(parsedCount) || parsedCount < 1 || parsedCount > MAX_RECURRING_COUNT) {
-        return toolResult(
-          { error: `count must be between 1 and ${MAX_RECURRING_COUNT} when indefinite is false` },
-          true,
-        );
-      }
-      recurringCount = parsedCount;
-    }
-
-    const resolved = resolveTagAndCard(
-      {
-        description,
-        type: reqType,
-        tagId: typeof args.tag_id === 'string' ? args.tag_id : null,
-        tagName: typeof args.tag_name === 'string' ? args.tag_name : null,
-        cardId: typeof args.card_id === 'string' ? args.card_id : null,
-        cardName: typeof args.card_name === 'string' ? args.card_name : null,
-      },
-      ctx,
-    );
-    if (resolved.error) return toolResult({ error: resolved.error }, true);
-
-    const txId = crypto.randomUUID();
-    const row = {
-      id: txId,
-      user_id: auth.userId,
-      amount,
-      type: resolved.resolvedType,
-      date: `${startYmd}T12:00:00.000Z`,
-      description,
-      tag_id: coerceNullableUuid(resolved.tagId),
-      card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
-      is_recurring: true,
-      recurring_frequency: freq as RecurringFrequency,
-      recurring_indefinite: indefinite,
-      recurring_count: recurringCount,
-      installment_group_id: null,
-      installment_index: null,
-      installment_total: null,
-      updated_at: nowIso,
-      deleted_at: null,
-    };
-
-    const { error } = await supabase.from('transactions').insert(row);
-    if (error) {
-      console.error('[prumo-mcp] add_recurring_transaction error:', sanitizeForLogs(error.message, secretsToRedact));
-      return toolResult({ error: 'Failed to insert recurring transaction' }, true);
-    }
-
-    const summary = {
-      created_count: 1,
-      transaction: {
-        id: txId,
-        amount,
-        description,
-        type: resolved.resolvedType,
-        start_date: startYmd,
-        frequency: freq,
-        indefinite,
-        count: recurringCount,
-        tag_id: row.tag_id,
-        tag_name: resolved.tagName,
-        card_id: row.card_id,
-        card_name: resolved.cardName,
-      },
-    };
-    const auditId = await recordAuditLog({
-      supabase,
-      auth,
-      toolName,
-      idempotencyKey,
-      summary,
-      transactionIds: [txId],
-    });
-    return toolResult({ ...summary, transaction_ids: [txId], audit_log_id: auditId, replayed: false });
-  }
-
-  if (toolName === 'add_installment_purchase') {
-    const amount = parseFlexibleAmount(args.amount);
-    if (amount === null) return toolResult({ error: 'Invalid amount (must be > 0)' }, true);
-    const description = cleanDescription(args.description);
-    if (!description) return toolResult({ error: 'description is required' }, true);
-
-    const rawInstallments =
-      typeof args.installments === 'number'
-        ? Math.trunc(args.installments)
-        : Number.parseInt(String(args.installments ?? ''), 10);
-    if (!Number.isFinite(rawInstallments) || rawInstallments < MIN_INSTALLMENTS || rawInstallments > MAX_INSTALLMENTS) {
-      return toolResult(
-        { error: `installments must be an integer between ${MIN_INSTALLMENTS} and ${MAX_INSTALLMENTS}` },
-        true,
+      const resolved = resolveTagAndCard(
+        {
+          description,
+          type: reqType,
+          hasExplicitType,
+          tagId: refs.tagId,
+          tagName: refs.tagName,
+          cardId: refs.cardId,
+          cardName: refs.cardName,
+        },
+        ctx,
       );
-    }
+      if (resolved.error) return toolResult({ error: resolved.error }, true);
 
-    const amountMode: InstallmentAmountMode =
-      args.amount_mode === 'per_installment' ? 'per_installment' : 'total';
-    const startYmd = parseYmdStrict(args.start_date ?? args.date, todayYmd);
-    if (!startYmd) return toolResult({ error: 'Invalid start_date (expected YYYY-MM-DD)' }, true);
+      const blocked = await acquireIdempotency();
+      if (blocked) return blocked;
 
-    const reqType =
-      args.type !== undefined && args.type !== null && args.type !== ''
-        ? parseStrictType(args.type)
-        : 'credit';
-    if (!reqType) return toolResult({ error: 'Invalid transaction type' }, true);
-
-    const resolved = resolveTagAndCard(
-      {
-        description,
-        type: reqType,
-        tagId: typeof args.tag_id === 'string' ? args.tag_id : null,
-        tagName: typeof args.tag_name === 'string' ? args.tag_name : null,
-        cardId: typeof args.card_id === 'string' ? args.card_id : null,
-        cardName: typeof args.card_name === 'string' ? args.card_name : null,
-      },
-      ctx,
-    );
-    if (resolved.error) return toolResult({ error: resolved.error }, true);
-
-    const groupId = crypto.randomUUID();
-    const parts = buildInstallments({
-      totalAmount: amount,
-      installments: rawInstallments,
-      amountMode,
-      startDateYmd: startYmd,
-      description,
-      groupId,
-    });
-
-    const createdIds: string[] = [];
-    const rows = parts.map((p) => {
-      const id = crypto.randomUUID();
-      createdIds.push(id);
-      return {
-        id,
+      const txId = crypto.randomUUID();
+      const row = {
+        id: txId,
         user_id: auth.userId,
-        amount: p.amount,
+        amount,
         type: resolved.resolvedType,
-        date: `${p.dateYmd}T12:00:00.000Z`,
-        description: p.description,
+        date: `${dateYmd}T12:00:00.000Z`,
+        description,
         tag_id: coerceNullableUuid(resolved.tagId),
         card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
         is_recurring: false,
         recurring_frequency: null,
         recurring_indefinite: true,
         recurring_count: null,
-        installment_group_id: p.installmentGroupId,
-        installment_index: p.installmentIndex,
-        installment_total: p.installmentTotal,
+        installment_group_id: null,
+        installment_index: null,
+        installment_total: null,
         updated_at: nowIso,
         deleted_at: null,
       };
-    });
 
-    const { error } = await supabase.from('transactions').insert(rows);
-    if (error) {
-      console.error('[prumo-mcp] add_installment_purchase error:', sanitizeForLogs(error.message, secretsToRedact));
-      return toolResult({ error: 'Failed to insert installment transactions' }, true);
-    }
-
-    const totalAmount = Math.round(parts.reduce((acc, p) => acc + p.amount * 100, 0)) / 100;
-    const summary = {
-      created_count: rows.length,
-      installment_group_id: groupId,
-      installments: rawInstallments,
-      total_amount: totalAmount,
-      type: resolved.resolvedType,
-      tag_id: coerceNullableUuid(resolved.tagId),
-      tag_name: resolved.tagName,
-      card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
-      card_name: resolved.cardName,
-      first_date: parts[0]?.dateYmd,
-      last_date: parts[parts.length - 1]?.dateYmd,
-    };
-    const auditId = await recordAuditLog({
-      supabase,
-      auth,
-      toolName,
-      idempotencyKey,
-      summary,
-      transactionIds: createdIds,
-    });
-    return toolResult({ ...summary, transaction_ids: createdIds, audit_log_id: auditId, replayed: false });
-  }
-
-  if (toolName === 'add_split_transaction') {
-    const totalAmount = parseFlexibleAmount(args.total_amount ?? args.amount);
-    if (totalAmount === null) return toolResult({ error: 'Invalid total_amount (must be > 0)' }, true);
-    const baseDesc = cleanDescription(args.description);
-    if (!baseDesc) return toolResult({ error: 'description is required' }, true);
-
-    const mode: SplitMode =
-      args.mode === 'custom_amount' || args.mode === 'custom_percent' ? args.mode : 'equal';
-    const totalCents = Math.round(totalAmount * 100);
-    let userShareCents = 0;
-    let note = '';
-
-    if (mode === 'equal') {
-      const people =
-        typeof args.people_count === 'number'
-          ? Math.trunc(args.people_count)
-          : Number.parseInt(String(args.people_count ?? '2'), 10);
-      if (!Number.isFinite(people) || people < 2 || people > MAX_SPLIT_PEOPLE) {
-        return toolResult({ error: `people_count must be between 2 and ${MAX_SPLIT_PEOPLE}` }, true);
+      const { error } = await supabase.from('transactions').insert(row);
+      if (error) {
+        console.error('[prumo-mcp] add_transaction error:', sanitizeForLogs(error.message, secretsToRedact));
+        return await failAfterClaim('Failed to insert transaction');
       }
-      const userAbsorbsRemainder = args.user_absorbs_remainder !== false;
-      const baseCents = Math.floor(totalCents / people);
-      const remainder = totalCents - baseCents * people;
-      userShareCents = userAbsorbsRemainder && remainder > 0 ? baseCents + 1 : baseCents;
-      note = `[div. 1/${people} de ${formatBrl(totalAmount)}]`;
-    } else if (mode === 'custom_amount') {
-      const customAmount = parseFlexibleAmount(args.custom_amount);
-      if (customAmount === null || Math.round(customAmount * 100) > totalCents) {
-        return toolResult({ error: 'custom_amount must be > 0 and <= total_amount' }, true);
+      mutationCommitted = true;
+
+      const summary = {
+        created_count: 1,
+        transaction: {
+          id: txId,
+          amount,
+          description,
+          type: resolved.resolvedType,
+          date: dateYmd,
+          tag_id: row.tag_id,
+          tag_name: resolved.tagName,
+          card_id: row.card_id,
+          card_name: resolved.cardName,
+        },
+      };
+      const auditId = await finalizeAudit(summary, [txId]);
+      return toolResult({ ...summary, transaction_ids: [txId], audit_log_id: auditId, replayed: false });
+    }
+
+    if (toolName === 'add_recurring_transaction') {
+      const amount = parseFlexibleAmount(args.amount);
+      if (amount === null) return toolResult({ error: 'Invalid amount (must be > 0)' }, true);
+      const description = cleanDescription(args.description);
+      if (!description) return toolResult({ error: 'description is required' }, true);
+
+      const freq = typeof args.frequency === 'string' ? args.frequency.trim().toLowerCase() : '';
+      if (!VALID_FREQUENCIES.has(freq as RecurringFrequency)) {
+        return toolResult({ error: 'Invalid frequency (daily, weekly, monthly, yearly)' }, true);
       }
-      userShareCents = Math.round(customAmount * 100);
-      note = `[div. ${formatBrl(totalAmount)}]`;
-    } else {
-      const pct = typeof args.custom_percent === 'number' ? args.custom_percent : Number(args.custom_percent);
-      if (!Number.isFinite(pct) || pct <= 0 || pct > 100) {
-        return toolResult({ error: 'custom_percent must be > 0 and <= 100' }, true);
+
+      const hasExplicitType = args.type !== undefined && args.type !== null && args.type !== '';
+      const reqType = hasExplicitType ? parseStrictType(args.type) : auth.defaultType;
+      if (!reqType) return toolResult({ error: 'Invalid transaction type' }, true);
+
+      const startYmd = parseYmdStrict(args.start_date ?? args.date, todayYmd);
+      if (!startYmd) return toolResult({ error: 'Invalid start_date (expected YYYY-MM-DD)' }, true);
+
+      const hasCount = args.count !== undefined && args.count !== null;
+      const indefinite = typeof args.indefinite === 'boolean' ? args.indefinite : !hasCount;
+      let recurringCount: number | null = null;
+      if (!indefinite) {
+        const parsedCount = parseStrictInteger(args.count);
+        if (parsedCount === null || parsedCount < 1 || parsedCount > MAX_RECURRING_COUNT) {
+          return toolResult(
+            { error: `count must be an integer between 1 and ${MAX_RECURRING_COUNT} when indefinite is false` },
+            true,
+          );
+        }
+        recurringCount = parsedCount;
       }
-      userShareCents = Math.min(totalCents, Math.max(1, Math.round((totalCents * pct) / 100)));
-      note = `[div. ${Number(pct.toFixed(2)).toString().replace('.', ',')}% de ${formatBrl(totalAmount)}]`;
+
+      const refs = parseRefArgs(args);
+      if ('error' in refs) return toolResult({ error: refs.error }, true);
+
+      const resolved = resolveTagAndCard(
+        {
+          description,
+          type: reqType,
+          hasExplicitType,
+          tagId: refs.tagId,
+          tagName: refs.tagName,
+          cardId: refs.cardId,
+          cardName: refs.cardName,
+        },
+        ctx,
+      );
+      if (resolved.error) return toolResult({ error: resolved.error }, true);
+
+      const blocked = await acquireIdempotency();
+      if (blocked) return blocked;
+
+      const txId = crypto.randomUUID();
+      const row = {
+        id: txId,
+        user_id: auth.userId,
+        amount,
+        type: resolved.resolvedType,
+        date: `${startYmd}T12:00:00.000Z`,
+        description,
+        tag_id: coerceNullableUuid(resolved.tagId),
+        card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
+        is_recurring: true,
+        recurring_frequency: freq as RecurringFrequency,
+        recurring_indefinite: indefinite,
+        recurring_count: recurringCount,
+        installment_group_id: null,
+        installment_index: null,
+        installment_total: null,
+        updated_at: nowIso,
+        deleted_at: null,
+      };
+
+      const { error } = await supabase.from('transactions').insert(row);
+      if (error) {
+        console.error('[prumo-mcp] add_recurring_transaction error:', sanitizeForLogs(error.message, secretsToRedact));
+        return await failAfterClaim('Failed to insert recurring transaction');
+      }
+      mutationCommitted = true;
+
+      const summary = {
+        created_count: 1,
+        transaction: {
+          id: txId,
+          amount,
+          description,
+          type: resolved.resolvedType,
+          start_date: startYmd,
+          frequency: freq,
+          indefinite,
+          count: recurringCount,
+          tag_id: row.tag_id,
+          tag_name: resolved.tagName,
+          card_id: row.card_id,
+          card_name: resolved.cardName,
+        },
+      };
+      const auditId = await finalizeAudit(summary, [txId]);
+      return toolResult({ ...summary, transaction_ids: [txId], audit_log_id: auditId, replayed: false });
     }
 
-    const userShare = userShareCents / 100;
-    const maxBase = Math.max(1, MAX_DESCRIPTION_LENGTH - note.length - 1);
-    const fullDescription = `${baseDesc.slice(0, maxBase).trim()} ${note}`.trim();
+    if (toolName === 'add_installment_purchase') {
+      const amount = parseFlexibleAmount(args.amount);
+      if (amount === null) return toolResult({ error: 'Invalid amount (must be > 0)' }, true);
+      const description = cleanDescription(args.description);
+      if (!description) return toolResult({ error: 'description is required' }, true);
 
-    const reqType =
-      args.type !== undefined && args.type !== null && args.type !== ''
-        ? parseStrictType(args.type)
-        : auth.defaultType;
-    if (!reqType) return toolResult({ error: 'Invalid transaction type' }, true);
+      const rawInstallments = parseStrictInteger(args.installments);
+      if (rawInstallments === null || rawInstallments < MIN_INSTALLMENTS || rawInstallments > MAX_INSTALLMENTS) {
+        return toolResult(
+          { error: `installments must be an integer between ${MIN_INSTALLMENTS} and ${MAX_INSTALLMENTS}` },
+          true,
+        );
+      }
 
-    const dateYmd = parseYmdStrict(args.date, todayYmd);
-    if (!dateYmd) return toolResult({ error: 'Invalid date (expected YYYY-MM-DD)' }, true);
+      let amountMode: InstallmentAmountMode = 'total';
+      if (args.amount_mode !== undefined && args.amount_mode !== null) {
+        if (args.amount_mode !== 'total' && args.amount_mode !== 'per_installment') {
+          return toolResult({ error: "amount_mode must be 'total' or 'per_installment'" }, true);
+        }
+        amountMode = args.amount_mode;
+      }
 
-    const resolved = resolveTagAndCard(
-      {
-        description: baseDesc,
-        type: reqType,
-        tagId: typeof args.tag_id === 'string' ? args.tag_id : null,
-        tagName: typeof args.tag_name === 'string' ? args.tag_name : null,
-        cardId: typeof args.card_id === 'string' ? args.card_id : null,
-        cardName: typeof args.card_name === 'string' ? args.card_name : null,
-      },
-      ctx,
-    );
-    if (resolved.error) return toolResult({ error: resolved.error }, true);
+      if (amountMode === 'total' && Math.round(amount * 100) < rawInstallments) {
+        return toolResult(
+          { error: `amount is too small to split into ${rawInstallments} installments of at least 0.01` },
+          true,
+        );
+      }
 
-    const txId = crypto.randomUUID();
-    const row = {
-      id: txId,
-      user_id: auth.userId,
-      amount: userShare,
-      type: resolved.resolvedType,
-      date: `${dateYmd}T12:00:00.000Z`,
-      description: fullDescription,
-      tag_id: coerceNullableUuid(resolved.tagId),
-      card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
-      is_recurring: false,
-      recurring_frequency: null,
-      recurring_indefinite: true,
-      recurring_count: null,
-      installment_group_id: null,
-      installment_index: null,
-      installment_total: null,
-      updated_at: nowIso,
-      deleted_at: null,
-    };
+      const startYmd = parseYmdStrict(args.start_date ?? args.date, todayYmd);
+      if (!startYmd) return toolResult({ error: 'Invalid start_date (expected YYYY-MM-DD)' }, true);
 
-    const { error } = await supabase.from('transactions').insert(row);
-    if (error) {
-      console.error('[prumo-mcp] add_split_transaction error:', sanitizeForLogs(error.message, secretsToRedact));
-      return toolResult({ error: 'Failed to insert split transaction' }, true);
-    }
+      const hasExplicitType = args.type !== undefined && args.type !== null && args.type !== '';
+      const reqType = hasExplicitType ? parseStrictType(args.type) : 'credit';
+      if (!reqType) return toolResult({ error: 'Invalid transaction type' }, true);
 
-    const summary = {
-      created_count: 1,
-      mode,
-      total_amount: totalAmount,
-      user_share: userShare,
-      others_total: (totalCents - userShareCents) / 100,
-      description: fullDescription,
-      type: resolved.resolvedType,
-      date: dateYmd,
-      tag_id: row.tag_id,
-      tag_name: resolved.tagName,
-      card_id: row.card_id,
-      card_name: resolved.cardName,
-    };
-    const auditId = await recordAuditLog({
-      supabase,
-      auth,
-      toolName,
-      idempotencyKey,
-      summary,
-      transactionIds: [txId],
-    });
-    return toolResult({ ...summary, transaction_ids: [txId], audit_log_id: auditId, replayed: false });
-  }
+      const refs = parseRefArgs(args);
+      if ('error' in refs) return toolResult({ error: refs.error }, true);
 
-  if (toolName === 'quick_add_text') {
-    const rawText = typeof args.text === 'string' ? args.text.trim() : '';
-    if (!rawText || rawText.length > 500) {
-      return toolResult({ error: 'text is required (1..500 chars)' }, true);
-    }
-    const defaultType =
-      args.default_type !== undefined && args.default_type !== null && args.default_type !== ''
-        ? parseStrictType(args.default_type)
-        : auth.defaultType;
-    if (!defaultType) return toolResult({ error: 'Invalid default_type' }, true);
+      const resolved = resolveTagAndCard(
+        {
+          description,
+          type: reqType,
+          hasExplicitType,
+          tagId: refs.tagId,
+          tagName: refs.tagName,
+          cardId: refs.cardId,
+          cardName: refs.cardName,
+        },
+        ctx,
+      );
+      if (resolved.error) return toolResult({ error: resolved.error }, true);
 
-    const parsed = parseQuickTextPurchase(rawText, { todayYmd, defaultType });
-    if (!parsed) {
-      return toolResult({ error: 'Could not parse amount and description from text' }, true);
-    }
+      const blocked = await acquireIdempotency();
+      if (blocked) return blocked;
 
-    const resolved = resolveTagAndCard(
-      {
-        description: parsed.description,
-        type: parsed.type,
-        tagName: parsed.suggestedTagName,
-        cardName: parsed.suggestedCardName,
-      },
-      ctx,
-    );
-
-    const createdIds: string[] = [];
-    const rows: Record<string, unknown>[] = [];
-
-    if (parsed.installments && parsed.installments >= MIN_INSTALLMENTS) {
       const groupId = crypto.randomUUID();
       const parts = buildInstallments({
-        totalAmount: parsed.amount,
-        installments: parsed.installments,
-        amountMode: 'total',
-        startDateYmd: parsed.dateYmd,
-        description: parsed.description,
+        totalAmount: amount,
+        installments: rawInstallments,
+        amountMode,
+        startDateYmd: startYmd,
+        description,
         groupId,
       });
-      for (const p of parts) {
+
+      const createdIds: string[] = [];
+      const rows = parts.map((p) => {
         const id = crypto.randomUUID();
         createdIds.push(id);
-        rows.push({
+        return {
           id,
           user_id: auth.userId,
           amount: p.amount,
@@ -2049,18 +2263,125 @@ async function handleToolCall(
           installment_total: p.installmentTotal,
           updated_at: nowIso,
           deleted_at: null,
-        });
+        };
+      });
+
+      const { error } = await supabase.from('transactions').insert(rows);
+      if (error) {
+        console.error('[prumo-mcp] add_installment_purchase error:', sanitizeForLogs(error.message, secretsToRedact));
+        return await failAfterClaim('Failed to insert installment transactions');
       }
-    } else {
-      const id = crypto.randomUUID();
-      createdIds.push(id);
-      rows.push({
-        id,
-        user_id: auth.userId,
-        amount: parsed.amount,
+      mutationCommitted = true;
+
+      const totalAmount = Math.round(parts.reduce((acc, p) => acc + p.amount * 100, 0)) / 100;
+      const summary = {
+        created_count: rows.length,
+        installment_group_id: groupId,
+        installments: rawInstallments,
+        total_amount: totalAmount,
         type: resolved.resolvedType,
-        date: `${parsed.dateYmd}T12:00:00.000Z`,
-        description: parsed.description,
+        tag_id: coerceNullableUuid(resolved.tagId),
+        tag_name: resolved.tagName,
+        card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
+        card_name: resolved.cardName,
+        first_date: parts[0]?.dateYmd,
+        last_date: parts[parts.length - 1]?.dateYmd,
+      };
+      const auditId = await finalizeAudit(summary, createdIds);
+      return toolResult({ ...summary, transaction_ids: createdIds, audit_log_id: auditId, replayed: false });
+    }
+
+    if (toolName === 'add_split_transaction') {
+      const totalAmount = parseFlexibleAmount(args.total_amount ?? args.amount);
+      if (totalAmount === null) return toolResult({ error: 'Invalid total_amount (must be > 0)' }, true);
+      const baseDesc = cleanDescription(args.description);
+      if (!baseDesc) return toolResult({ error: 'description is required' }, true);
+
+      let mode: SplitMode = 'equal';
+      if (args.mode !== undefined && args.mode !== null) {
+        if (args.mode !== 'equal' && args.mode !== 'custom_amount' && args.mode !== 'custom_percent') {
+          return toolResult({ error: "mode must be 'equal', 'custom_amount', or 'custom_percent'" }, true);
+        }
+        mode = args.mode;
+      }
+
+      const totalCents = Math.round(totalAmount * 100);
+      let userShareCents = 0;
+      let note = '';
+
+      if (mode === 'equal') {
+        const peopleRaw = args.people_count === undefined || args.people_count === null ? 2 : args.people_count;
+        const people = parseStrictInteger(peopleRaw);
+        if (people === null || people < 2 || people > MAX_SPLIT_PEOPLE) {
+          return toolResult({ error: `people_count must be an integer between 2 and ${MAX_SPLIT_PEOPLE}` }, true);
+        }
+        const userAbsorbsRemainder = args.user_absorbs_remainder !== false;
+        const baseCents = Math.floor(totalCents / people);
+        const remainder = totalCents - baseCents * people;
+        userShareCents = userAbsorbsRemainder ? baseCents + remainder : baseCents;
+        if (userShareCents <= 0) {
+          return toolResult({ error: 'Split share must be at least 0.01' }, true);
+        }
+        note = `[div. 1/${people} de ${formatBrl(totalAmount)}]`;
+      } else if (mode === 'custom_amount') {
+        const customAmount = parseFlexibleAmount(args.custom_amount);
+        if (customAmount === null || Math.round(customAmount * 100) > totalCents) {
+          return toolResult({ error: 'custom_amount must be > 0 and <= total_amount' }, true);
+        }
+        userShareCents = Math.round(customAmount * 100);
+        note = `[div. ${formatBrl(totalAmount)}]`;
+      } else {
+        if (typeof args.custom_percent !== 'number' && typeof args.custom_percent !== 'string') {
+          return toolResult({ error: 'custom_percent must be a number between 0 and 100' }, true);
+        }
+        const pctRaw = typeof args.custom_percent === 'string' ? args.custom_percent.trim() : args.custom_percent;
+        const pct = typeof pctRaw === 'number' ? pctRaw : pctRaw ? Number(pctRaw) : Number.NaN;
+        if (!Number.isFinite(pct) || pct <= 0 || pct > 100) {
+          return toolResult({ error: 'custom_percent must be > 0 and <= 100' }, true);
+        }
+        userShareCents = Math.min(totalCents, Math.max(1, Math.round((totalCents * pct) / 100)));
+        note = `[div. ${Number(pct.toFixed(2)).toString().replace('.', ',')}% de ${formatBrl(totalAmount)}]`;
+      }
+
+      const userShare = userShareCents / 100;
+      const maxBase = Math.max(1, MAX_DESCRIPTION_LENGTH - note.length - 1);
+      const fullDescription = `${baseDesc.slice(0, maxBase).trim()} ${note}`.trim();
+
+      const hasExplicitType = args.type !== undefined && args.type !== null && args.type !== '';
+      const reqType = hasExplicitType ? parseStrictType(args.type) : auth.defaultType;
+      if (!reqType) return toolResult({ error: 'Invalid transaction type' }, true);
+
+      const dateYmd = parseYmdStrict(args.date, todayYmd);
+      if (!dateYmd) return toolResult({ error: 'Invalid date (expected YYYY-MM-DD)' }, true);
+
+      const refs = parseRefArgs(args);
+      if ('error' in refs) return toolResult({ error: refs.error }, true);
+
+      const resolved = resolveTagAndCard(
+        {
+          description: baseDesc,
+          type: reqType,
+          hasExplicitType,
+          tagId: refs.tagId,
+          tagName: refs.tagName,
+          cardId: refs.cardId,
+          cardName: refs.cardName,
+        },
+        ctx,
+      );
+      if (resolved.error) return toolResult({ error: resolved.error }, true);
+
+      const blocked = await acquireIdempotency();
+      if (blocked) return blocked;
+
+      const txId = crypto.randomUUID();
+      const row = {
+        id: txId,
+        user_id: auth.userId,
+        amount: userShare,
+        type: resolved.resolvedType,
+        date: `${dateYmd}T12:00:00.000Z`,
+        description: fullDescription,
         tag_id: coerceNullableUuid(resolved.tagId),
         card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
         is_recurring: false,
@@ -2072,95 +2393,80 @@ async function handleToolCall(
         installment_total: null,
         updated_at: nowIso,
         deleted_at: null,
-      });
-    }
+      };
 
-    const { error } = await supabase.from('transactions').insert(rows);
-    if (error) {
-      console.error('[prumo-mcp] quick_add_text error:', sanitizeForLogs(error.message, secretsToRedact));
-      return toolResult({ error: 'Failed to insert quick transaction' }, true);
-    }
+      const { error } = await supabase.from('transactions').insert(row);
+      if (error) {
+        console.error('[prumo-mcp] add_split_transaction error:', sanitizeForLogs(error.message, secretsToRedact));
+        return await failAfterClaim('Failed to insert split transaction');
+      }
+      mutationCommitted = true;
 
-    const summary = {
-      created_count: rows.length,
-      parsed: {
-        amount: parsed.amount,
-        description: parsed.description,
-        date: parsed.dateYmd,
+      const summary = {
+        created_count: 1,
+        mode,
+        total_amount: totalAmount,
+        user_share: userShare,
+        others_total: (totalCents - userShareCents) / 100,
+        description: fullDescription,
         type: resolved.resolvedType,
-        installments: parsed.installments,
-        tag_id: coerceNullableUuid(resolved.tagId),
+        date: dateYmd,
+        tag_id: row.tag_id,
         tag_name: resolved.tagName,
-        card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
+        card_id: row.card_id,
         card_name: resolved.cardName,
-      },
-    };
-    const auditId = await recordAuditLog({
-      supabase,
-      auth,
-      toolName,
-      idempotencyKey,
-      summary,
-      transactionIds: createdIds,
-    });
-    return toolResult({ ...summary, transaction_ids: createdIds, audit_log_id: auditId, replayed: false });
-  }
-
-  if (toolName === 'import_receipt_text') {
-    const rawText = typeof args.text === 'string' ? args.text.trim() : '';
-    if (!rawText || rawText.length > 20_000) {
-      return toolResult({ error: 'text is required (1..20000 chars)' }, true);
-    }
-    const defaultType =
-      args.default_type !== undefined && args.default_type !== null && args.default_type !== ''
-        ? parseStrictType(args.default_type)
-        : auth.defaultType;
-    if (!defaultType) return toolResult({ error: 'Invalid default_type' }, true);
-
-    const extracted = parseReceiptItemsFromText(rawText, {
-      todayYmd,
-      defaultType,
-      creditCards: ctx.creditCards,
-    });
-
-    if (extracted.length === 0) {
-      return toolResult({ error: 'No recognizable purchases found in receipt text' }, true);
+      };
+      const auditId = await finalizeAudit(summary, [txId]);
+      return toolResult({ ...summary, transaction_ids: [txId], audit_log_id: auditId, replayed: false });
     }
 
-    const createdIds: string[] = [];
-    const rows: Record<string, unknown>[] = [];
-    const preview: Record<string, unknown>[] = [];
+    if (toolName === 'quick_add_text') {
+      const rawText = typeof args.text === 'string' ? args.text.trim() : '';
+      if (!rawText || rawText.length > 500) {
+        return toolResult({ error: 'text is required (1..500 chars)' }, true);
+      }
+      const defaultType =
+        args.default_type !== undefined && args.default_type !== null && args.default_type !== ''
+          ? parseStrictType(args.default_type)
+          : auth.defaultType;
+      if (!defaultType) return toolResult({ error: 'Invalid default_type' }, true);
 
-    for (const item of extracted) {
+      const parsed = parseQuickTextPurchase(rawText, { todayYmd, defaultType });
+      if (!parsed) {
+        return toolResult({ error: 'Could not parse amount and description from text' }, true);
+      }
+
+      if (parsed.installments && parsed.installments >= MIN_INSTALLMENTS && Math.round(parsed.amount * 100) < parsed.installments) {
+        return toolResult(
+          { error: `amount is too small to split into ${parsed.installments} installments of at least 0.01` },
+          true,
+        );
+      }
+
       const resolved = resolveTagAndCard(
         {
-          description: item.description,
-          type: item.type,
-          tagName: item.suggestedTagName,
-          cardName: item.suggestedCardName,
+          description: parsed.description,
+          type: parsed.type,
+          tagName: parsed.suggestedTagName,
+          cardName: parsed.suggestedCardName,
         },
         ctx,
       );
-      preview.push({
-        amount: item.amount,
-        description: item.description,
-        date: item.dateYmd,
-        type: resolved.resolvedType,
-        tag_id: coerceNullableUuid(resolved.tagId),
-        tag_name: resolved.tagName,
-        card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
-        card_name: resolved.cardName,
-        installments: item.installments,
-      });
 
-      if (item.installments && item.installments >= MIN_INSTALLMENTS) {
+      const blocked = await acquireIdempotency();
+      if (blocked) return blocked;
+
+      const createdIds: string[] = [];
+      const rows: Record<string, unknown>[] = [];
+
+      if (parsed.installments && parsed.installments >= MIN_INSTALLMENTS) {
         const groupId = crypto.randomUUID();
         const parts = buildInstallments({
-          totalAmount: item.amount,
-          installments: item.installments,
+          totalAmount: parsed.amount,
+          installments: parsed.installments,
           amountMode: 'total',
-          startDateYmd: item.dateYmd,
-          description: item.description,
+          startDateYmd: parsed.dateYmd,
+          description: parsed.description,
           groupId,
         });
         for (const p of parts) {
@@ -2192,10 +2498,10 @@ async function handleToolCall(
         rows.push({
           id,
           user_id: auth.userId,
-          amount: item.amount,
+          amount: parsed.amount,
           type: resolved.resolvedType,
-          date: `${item.dateYmd}T12:00:00.000Z`,
-          description: item.description,
+          date: `${parsed.dateYmd}T12:00:00.000Z`,
+          description: parsed.description,
           tag_id: coerceNullableUuid(resolved.tagId),
           card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
           is_recurring: false,
@@ -2209,513 +2515,769 @@ async function handleToolCall(
           deleted_at: null,
         });
       }
-    }
 
-    if (isDryRun) {
-      return toolResult({
-        dry_run: true,
-        parsed_count: preview.length,
-        planned_rows: rows.length,
-        items: preview,
-      });
-    }
-
-    const { error } = await supabase.from('transactions').insert(rows);
-    if (error) {
-      console.error('[prumo-mcp] import_receipt_text error:', sanitizeForLogs(error.message, secretsToRedact));
-      return toolResult({ error: 'Failed to import receipt transactions' }, true);
-    }
-
-    const summary = {
-      dry_run: false,
-      created_count: rows.length,
-      parsed_count: preview.length,
-      items: preview,
-    };
-    const auditId = await recordAuditLog({
-      supabase,
-      auth,
-      toolName,
-      idempotencyKey,
-      summary,
-      transactionIds: createdIds,
-    });
-    return toolResult({ ...summary, transaction_ids: createdIds, audit_log_id: auditId, replayed: false });
-  }
-
-  if (toolName === 'batch_add_transactions') {
-    if (!Array.isArray(args.items) || args.items.length === 0 || args.items.length > MAX_BATCH_ITEMS) {
-      return toolResult({ error: `items must be an array of 1..${MAX_BATCH_ITEMS} entries` }, true);
-    }
-
-    const rows: Record<string, unknown>[] = [];
-    const createdIds: string[] = [];
-
-    for (let idx = 0; idx < args.items.length; idx++) {
-      const entry = args.items[idx];
-      if (!entry || typeof entry !== 'object') {
-        return toolResult({ error: `items[${idx}] must be an object` }, true);
+      const { error } = await supabase.from('transactions').insert(rows);
+      if (error) {
+        console.error('[prumo-mcp] quick_add_text error:', sanitizeForLogs(error.message, secretsToRedact));
+        return await failAfterClaim('Failed to insert quick transaction');
       }
-      const obj = entry as Record<string, unknown>;
-      const amount = parseFlexibleAmount(obj.amount);
-      if (amount === null) return toolResult({ error: `items[${idx}].amount is invalid` }, true);
-      const description = cleanDescription(obj.description);
-      if (!description) return toolResult({ error: `items[${idx}].description is required` }, true);
+      mutationCommitted = true;
 
-      const reqType =
-        obj.type !== undefined && obj.type !== null && obj.type !== ''
-          ? parseStrictType(obj.type)
-          : auth.defaultType;
-      if (!reqType) return toolResult({ error: `items[${idx}].type is invalid` }, true);
-
-      const dateYmd = parseYmdStrict(obj.date, todayYmd);
-      if (!dateYmd) return toolResult({ error: `items[${idx}].date is invalid` }, true);
-
-      const resolved = resolveTagAndCard(
-        {
-          description,
-          type: reqType,
-          tagId: typeof obj.tag_id === 'string' ? obj.tag_id : null,
-          tagName: typeof obj.tag_name === 'string' ? obj.tag_name : null,
-          cardId: typeof obj.card_id === 'string' ? obj.card_id : null,
-          cardName: typeof obj.card_name === 'string' ? obj.card_name : null,
+      const summary = {
+        created_count: rows.length,
+        parsed: {
+          amount: parsed.amount,
+          description: parsed.description,
+          date: parsed.dateYmd,
+          type: resolved.resolvedType,
+          installments: parsed.installments,
+          tag_id: coerceNullableUuid(resolved.tagId),
+          tag_name: resolved.tagName,
+          card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
+          card_name: resolved.cardName,
         },
-        ctx,
-      );
-      if (resolved.error) return toolResult({ error: `items[${idx}]: ${resolved.error}` }, true);
+      };
+      const auditId = await finalizeAudit(summary, createdIds);
+      return toolResult({ ...summary, transaction_ids: createdIds, audit_log_id: auditId, replayed: false });
+    }
 
-      const id = crypto.randomUUID();
-      createdIds.push(id);
-      rows.push({
-        id,
-        user_id: auth.userId,
-        amount,
-        type: resolved.resolvedType,
-        date: `${dateYmd}T12:00:00.000Z`,
-        description,
-        tag_id: coerceNullableUuid(resolved.tagId),
-        card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
-        is_recurring: false,
-        recurring_frequency: null,
-        recurring_indefinite: true,
-        recurring_count: null,
-        installment_group_id: null,
-        installment_index: null,
-        installment_total: null,
-        updated_at: nowIso,
-        deleted_at: null,
+    if (toolName === 'import_receipt_text') {
+      const rawText = typeof args.text === 'string' ? args.text.trim() : '';
+      if (!rawText || rawText.length > 20_000) {
+        return toolResult({ error: 'text is required (1..20000 chars)' }, true);
+      }
+      const defaultType =
+        args.default_type !== undefined && args.default_type !== null && args.default_type !== ''
+          ? parseStrictType(args.default_type)
+          : auth.defaultType;
+      if (!defaultType) return toolResult({ error: 'Invalid default_type' }, true);
+
+      const extracted = parseReceiptItemsFromText(rawText, {
+        todayYmd,
+        defaultType,
+        creditCards: ctx.creditCards,
       });
+
+      if (extracted.length === 0) {
+        return toolResult({ error: 'No recognizable purchases found in receipt text' }, true);
+      }
+
+      const createdIds: string[] = [];
+      const rows: Record<string, unknown>[] = [];
+      const preview: Record<string, unknown>[] = [];
+
+      for (const item of extracted) {
+        const resolved = resolveTagAndCard(
+          {
+            description: item.description,
+            type: item.type,
+            tagName: item.suggestedTagName,
+            cardName: item.suggestedCardName,
+          },
+          ctx,
+        );
+        preview.push({
+          amount: item.amount,
+          description: item.description,
+          date: item.dateYmd,
+          type: resolved.resolvedType,
+          tag_id: coerceNullableUuid(resolved.tagId),
+          tag_name: resolved.tagName,
+          card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
+          card_name: resolved.cardName,
+          installments: item.installments,
+        });
+
+        if (item.installments && item.installments >= MIN_INSTALLMENTS) {
+          if (Math.round(item.amount * 100) < item.installments) {
+            return toolResult(
+              { error: `Receipt item "${item.description}" is too small to split into ${item.installments} installments` },
+              true,
+            );
+          }
+          const groupId = crypto.randomUUID();
+          const parts = buildInstallments({
+            totalAmount: item.amount,
+            installments: item.installments,
+            amountMode: 'total',
+            startDateYmd: item.dateYmd,
+            description: item.description,
+            groupId,
+          });
+          for (const p of parts) {
+            const id = crypto.randomUUID();
+            createdIds.push(id);
+            rows.push({
+              id,
+              user_id: auth.userId,
+              amount: p.amount,
+              type: resolved.resolvedType,
+              date: `${p.dateYmd}T12:00:00.000Z`,
+              description: p.description,
+              tag_id: coerceNullableUuid(resolved.tagId),
+              card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
+              is_recurring: false,
+              recurring_frequency: null,
+              recurring_indefinite: true,
+              recurring_count: null,
+              installment_group_id: p.installmentGroupId,
+              installment_index: p.installmentIndex,
+              installment_total: p.installmentTotal,
+              updated_at: nowIso,
+              deleted_at: null,
+            });
+          }
+        } else {
+          const id = crypto.randomUUID();
+          createdIds.push(id);
+          rows.push({
+            id,
+            user_id: auth.userId,
+            amount: item.amount,
+            type: resolved.resolvedType,
+            date: `${item.dateYmd}T12:00:00.000Z`,
+            description: item.description,
+            tag_id: coerceNullableUuid(resolved.tagId),
+            card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
+            is_recurring: false,
+            recurring_frequency: null,
+            recurring_indefinite: true,
+            recurring_count: null,
+            installment_group_id: null,
+            installment_index: null,
+            installment_total: null,
+            updated_at: nowIso,
+            deleted_at: null,
+          });
+        }
+      }
+
+      if (rows.length > MAX_RECEIPT_ROWS) {
+        return toolResult(
+          { error: `Receipt expansion exceeds maximum of ${MAX_RECEIPT_ROWS} generated rows` },
+          true,
+        );
+      }
+
+      if (isDryRun) {
+        return toolResult({
+          dry_run: true,
+          parsed_count: preview.length,
+          planned_rows: rows.length,
+          items: preview,
+        });
+      }
+
+      const blocked = await acquireIdempotency();
+      if (blocked) return blocked;
+
+      const { error } = await supabase.from('transactions').insert(rows);
+      if (error) {
+        console.error('[prumo-mcp] import_receipt_text error:', sanitizeForLogs(error.message, secretsToRedact));
+        return await failAfterClaim('Failed to import receipt transactions');
+      }
+      mutationCommitted = true;
+
+      const summary = {
+        dry_run: false,
+        created_count: rows.length,
+        parsed_count: preview.length,
+        items: preview,
+      };
+      const auditId = await finalizeAudit(summary, createdIds);
+      return toolResult({ ...summary, transaction_ids: createdIds, audit_log_id: auditId, replayed: false });
     }
 
-    const { error } = await supabase.from('transactions').insert(rows);
-    if (error) {
-      console.error('[prumo-mcp] batch_add_transactions error:', sanitizeForLogs(error.message, secretsToRedact));
-      return toolResult({ error: 'Failed to insert batch transactions' }, true);
+    if (toolName === 'batch_add_transactions') {
+      if (!Array.isArray(args.items) || args.items.length === 0 || args.items.length > MAX_BATCH_ITEMS) {
+        return toolResult({ error: `items must be an array of 1..${MAX_BATCH_ITEMS} entries` }, true);
+      }
+
+      const rows: Record<string, unknown>[] = [];
+      const createdIds: string[] = [];
+
+      for (let idx = 0; idx < args.items.length; idx++) {
+        const entry = args.items[idx];
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          return toolResult({ error: `items[${idx}] must be an object` }, true);
+        }
+        const obj = entry as Record<string, unknown>;
+        const amount = parseFlexibleAmount(obj.amount);
+        if (amount === null) return toolResult({ error: `items[${idx}].amount is invalid` }, true);
+        const description = cleanDescription(obj.description);
+        if (!description) return toolResult({ error: `items[${idx}].description is required` }, true);
+
+        const hasExplicitType = obj.type !== undefined && obj.type !== null && obj.type !== '';
+        const reqType = hasExplicitType ? parseStrictType(obj.type) : auth.defaultType;
+        if (!reqType) return toolResult({ error: `items[${idx}].type is invalid` }, true);
+
+        const dateYmd = parseYmdStrict(obj.date, todayYmd);
+        if (!dateYmd) return toolResult({ error: `items[${idx}].date is invalid` }, true);
+
+        const refs = parseRefArgs(obj, `items[${idx}]`);
+        if ('error' in refs) return toolResult({ error: refs.error }, true);
+
+        const resolved = resolveTagAndCard(
+          {
+            description,
+            type: reqType,
+            hasExplicitType,
+            tagId: refs.tagId,
+            tagName: refs.tagName,
+            cardId: refs.cardId,
+            cardName: refs.cardName,
+          },
+          ctx,
+        );
+        if (resolved.error) return toolResult({ error: `items[${idx}]: ${resolved.error}` }, true);
+
+        const id = crypto.randomUUID();
+        createdIds.push(id);
+        rows.push({
+          id,
+          user_id: auth.userId,
+          amount,
+          type: resolved.resolvedType,
+          date: `${dateYmd}T12:00:00.000Z`,
+          description,
+          tag_id: coerceNullableUuid(resolved.tagId),
+          card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
+          is_recurring: false,
+          recurring_frequency: null,
+          recurring_indefinite: true,
+          recurring_count: null,
+          installment_group_id: null,
+          installment_index: null,
+          installment_total: null,
+          updated_at: nowIso,
+          deleted_at: null,
+        });
+      }
+
+      const blocked = await acquireIdempotency();
+      if (blocked) return blocked;
+
+      const { error } = await supabase.from('transactions').insert(rows);
+      if (error) {
+        console.error('[prumo-mcp] batch_add_transactions error:', sanitizeForLogs(error.message, secretsToRedact));
+        return await failAfterClaim('Failed to insert batch transactions');
+      }
+      mutationCommitted = true;
+
+      const summary = {
+        created_count: rows.length,
+      };
+      const auditId = await finalizeAudit(summary, createdIds);
+      return toolResult({ ...summary, transaction_ids: createdIds, audit_log_id: auditId, replayed: false });
     }
 
-    const summary = {
-      created_count: rows.length,
-    };
-    const auditId = await recordAuditLog({
-      supabase,
-      auth,
-      toolName,
-      idempotencyKey,
-      summary,
-      transactionIds: createdIds,
-    });
-    return toolResult({ ...summary, transaction_ids: createdIds, audit_log_id: auditId, replayed: false });
-  }
+    if (toolName === 'import_bank_statement') {
+      const content = typeof args.content === 'string' ? args.content : '';
+      if (!content.trim() || content.length > MAX_STATEMENT_CHARS) {
+        return toolResult({ error: `content is required (1..${MAX_STATEMENT_CHARS} chars)` }, true);
+      }
 
-  if (toolName === 'import_bank_statement') {
-    const content = typeof args.content === 'string' ? args.content : '';
-    if (!content.trim() || content.length > MAX_STATEMENT_CHARS) {
-      return toolResult({ error: `content is required (1..${MAX_STATEMENT_CHARS} chars)` }, true);
-    }
+      const defaultOutflowType =
+        args.default_outflow_type !== undefined && args.default_outflow_type !== null && args.default_outflow_type !== ''
+          ? parseStrictType(args.default_outflow_type)
+          : 'daily';
+      if (!defaultOutflowType) return toolResult({ error: 'Invalid default_outflow_type' }, true);
 
-    const defaultOutflowType =
-      args.default_outflow_type !== undefined && args.default_outflow_type !== null && args.default_outflow_type !== ''
-        ? parseStrictType(args.default_outflow_type)
-        : 'daily';
-    if (!defaultOutflowType) return toolResult({ error: 'Invalid default_outflow_type' }, true);
+      const skipDuplicates = args.skip_duplicates !== false;
+      const isOfx = /<OFX>/i.test(content) || /<STMTTRN>/i.test(content);
+      const parsedEntries = isOfx ? parseOfxStatement(content) : parseCsvStatement(content);
 
-    const skipDuplicates = args.skip_duplicates !== false;
-    const isOfx = /<OFX>/i.test(content) || /<STMTTRN>/i.test(content);
-    const parsedEntries = isOfx ? parseOfxStatement(content) : parseCsvStatement(content);
+      if (parsedEntries.length === 0) {
+        return toolResult({ error: 'No valid transactions found in CSV/OFX statement' }, true);
+      }
 
-    if (parsedEntries.length === 0) {
-      return toolResult({ error: 'No valid transactions found in CSV/OFX statement' }, true);
-    }
+      // Resolve optional statement-level card
+      const cardIdArg = validateOptionalStringArg(args.card_id, 'card_id');
+      if (cardIdArg.error) return toolResult({ error: cardIdArg.error }, true);
+      const cardNameArg = validateOptionalStringArg(args.card_name, 'card_name');
+      if (cardNameArg.error) return toolResult({ error: cardNameArg.error }, true);
 
-    // Resolve optional statement-level card
-    let statementCardId: string | null = null;
-    let statementCardName: string | null = null;
-    if (typeof args.card_id === 'string' && args.card_id.trim()) {
-      const cid = args.card_id.trim();
-      if (!UUID_RE.test(cid)) return toolResult({ error: 'Invalid card_id UUID' }, true);
-      const foundCard = ctx.creditCards.find((c) => c.id === cid);
-      if (!foundCard) return toolResult({ error: `card_id ${cid} not found` }, true);
-      statementCardId = foundCard.id;
-      statementCardName = foundCard.name;
-    } else if (typeof args.card_name === 'string' && args.card_name.trim()) {
-      const needle = normalizeText(args.card_name);
-      const foundCard = ctx.creditCards.find((c) => normalizeText(c.name) === needle);
-      if (foundCard) {
+      let statementCardId: string | null = null;
+      let statementCardName: string | null = null;
+      if (cardIdArg.value) {
+        const cid = cardIdArg.value.toLowerCase();
+        if (!UUID_RE.test(cid)) return toolResult({ error: 'Invalid card_id UUID' }, true);
+        const foundCard = ctx.creditCards.find((c) => c.id.toLowerCase() === cid);
+        if (!foundCard) return toolResult({ error: `card_id ${cid} not found` }, true);
+        statementCardId = foundCard.id;
+        statementCardName = foundCard.name;
+      } else if (cardNameArg.value) {
+        const needle = normalizeText(cardNameArg.value);
+        const foundCard = ctx.creditCards.find((c) => normalizeText(c.name) === needle);
+        if (!foundCard) {
+          return toolResult({ error: `card_name "${cardNameArg.value}" not found` }, true);
+        }
         statementCardId = foundCard.id;
         statementCardName = foundCard.name;
       }
-    }
 
-    // Fetch existing transactions in the statement's date window for deduplication
-    const dates = parsedEntries.map((e) => e.dateYmd).sort();
-    const minDate = dates[0];
-    const maxDate = dates[dates.length - 1];
-    const existingKeys = new Set<string>();
+      // Fetch existing transactions in the statement's date window for deduplication
+      const dates = parsedEntries.map((e) => e.dateYmd).sort();
+      const minDate = dates[0];
+      const maxDate = dates[dates.length - 1];
+      const existingKeys = new Set<string>();
 
-    if (skipDuplicates && minDate && maxDate) {
-      const { data: existingTx } = await supabase
-        .from('transactions')
-        .select('date, amount, description')
-        .eq('user_id', auth.userId)
-        .is('deleted_at', null)
-        .gte('date', `${minDate}T00:00:00.000Z`)
-        .lte('date', `${maxDate}T23:59:59.999Z`)
-        .limit(2000);
+      if (skipDuplicates && minDate && maxDate) {
+        const { data: existingTx, error: dedupeErr } = await supabase
+          .from('transactions')
+          .select('date, amount, description')
+          .eq('user_id', auth.userId)
+          .is('deleted_at', null)
+          .gte('date', `${minDate}T00:00:00.000Z`)
+          .lte('date', `${maxDate}T23:59:59.999Z`)
+          .limit(2000);
 
-      for (const tx of existingTx || []) {
-        const ymd = typeof tx.date === 'string' ? tx.date.slice(0, 10) : '';
-        const cents = Math.round(Number(tx.amount) * 100);
-        const normDesc = normalizeForMatch(String(tx.description ?? ''));
-        existingKeys.add(`${ymd}|${cents}|${normDesc}`);
+        if (dedupeErr) {
+          throw new Error(`Failed to check existing transactions: ${dedupeErr.message}`);
+        }
+
+        for (const tx of existingTx || []) {
+          const ymd = typeof tx.date === 'string' ? tx.date.slice(0, 10) : '';
+          const cents = Math.round(Number(tx.amount) * 100);
+          const normDesc = normalizeForMatch(String(tx.description ?? ''));
+          existingKeys.add(`${ymd}|${cents}|${normDesc}`);
+        }
       }
-    }
 
-    const seenInFile = new Set<string>();
-    const toInsert: Record<string, unknown>[] = [];
-    const createdIds: string[] = [];
-    let duplicateCount = 0;
-    const preview: Record<string, unknown>[] = [];
+      const seenInFile = new Set<string>();
+      const toInsert: Record<string, unknown>[] = [];
+      const createdIds: string[] = [];
+      let duplicateCount = 0;
+      const preview: Record<string, unknown>[] = [];
 
-    for (const entry of parsedEntries) {
-      const cents = Math.round(entry.amount * 100);
-      const dedupeKey = `${entry.dateYmd}|${cents}|${normalizeForMatch(entry.description)}`;
-      const isDuplicate = skipDuplicates && (existingKeys.has(dedupeKey) || seenInFile.has(dedupeKey));
-      seenInFile.add(dedupeKey);
+      for (const entry of parsedEntries) {
+        const cents = Math.round(entry.amount * 100);
+        const dedupeKey = `${entry.dateYmd}|${cents}|${normalizeForMatch(entry.description)}`;
+        const isDuplicate = skipDuplicates && (existingKeys.has(dedupeKey) || seenInFile.has(dedupeKey));
+        seenInFile.add(dedupeKey);
 
-      const baseType: TransactionType =
-        entry.explicitType ??
-        (entry.direction === 'inflow' ? 'income' : statementCardId ? 'credit' : defaultOutflowType);
+        const baseType: TransactionType =
+          entry.explicitType ??
+          (entry.direction === 'inflow' ? 'income' : statementCardId ? 'credit' : defaultOutflowType);
 
-      const resolved = resolveTagAndCard(
-        {
+        const resolved = resolveTagAndCard(
+          {
+            description: entry.description,
+            type: baseType,
+            tagName: entry.categoryHint,
+            cardId: baseType === 'credit' ? statementCardId : null,
+            cardName: baseType === 'credit' ? statementCardName : null,
+          },
+          ctx,
+        );
+
+        preview.push({
+          date: entry.dateYmd,
+          amount: entry.amount,
+          direction: entry.direction,
           description: entry.description,
-          type: baseType,
-          tagName: entry.categoryHint,
-          cardId: baseType === 'credit' ? statementCardId : null,
-          cardName: baseType === 'credit' ? statementCardName : null,
-        },
-        ctx,
-      );
+          type: resolved.resolvedType,
+          tag_id: coerceNullableUuid(resolved.tagId),
+          tag_name: resolved.tagName,
+          card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
+          is_duplicate: isDuplicate,
+        });
 
-      preview.push({
-        date: entry.dateYmd,
-        amount: entry.amount,
-        direction: entry.direction,
-        description: entry.description,
-        type: resolved.resolvedType,
-        tag_id: coerceNullableUuid(resolved.tagId),
-        tag_name: resolved.tagName,
-        card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
-        is_duplicate: isDuplicate,
-      });
-
-      if (isDuplicate) {
-        duplicateCount++;
-        continue;
-      }
-
-      const id = crypto.randomUUID();
-      createdIds.push(id);
-      toInsert.push({
-        id,
-        user_id: auth.userId,
-        amount: entry.amount,
-        type: resolved.resolvedType,
-        date: `${entry.dateYmd}T12:00:00.000Z`,
-        description: entry.description,
-        tag_id: coerceNullableUuid(resolved.tagId),
-        card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
-        is_recurring: false,
-        recurring_frequency: null,
-        recurring_indefinite: true,
-        recurring_count: null,
-        installment_group_id: null,
-        installment_index: null,
-        installment_total: null,
-        updated_at: nowIso,
-        deleted_at: null,
-      });
-    }
-
-    if (isDryRun) {
-      return toolResult({
-        dry_run: true,
-        format: isOfx ? 'ofx' : 'csv',
-        total_parsed: parsedEntries.length,
-        new_count: toInsert.length,
-        duplicate_count: duplicateCount,
-        preview: preview.slice(0, 50),
-      });
-    }
-
-    if (toInsert.length > 0) {
-      const { error } = await supabase.from('transactions').insert(toInsert);
-      if (error) {
-        console.error('[prumo-mcp] import_bank_statement error:', sanitizeForLogs(error.message, secretsToRedact));
-        return toolResult({ error: 'Failed to import statement transactions' }, true);
-      }
-    }
-
-    const summary = {
-      dry_run: false,
-      format: isOfx ? 'ofx' : 'csv',
-      total_parsed: parsedEntries.length,
-      imported_count: toInsert.length,
-      duplicate_count: duplicateCount,
-    };
-    const auditId = await recordAuditLog({
-      supabase,
-      auth,
-      toolName,
-      idempotencyKey,
-      summary,
-      transactionIds: createdIds,
-    });
-    return toolResult({ ...summary, transaction_ids: createdIds, audit_log_id: auditId, replayed: false });
-  }
-
-  if (toolName === 'update_transaction') {
-    const txId = coerceNullableUuid(args.transaction_id);
-    if (!txId || !UUID_RE.test(txId)) {
-      return toolResult({ error: 'Valid transaction_id UUID is required' }, true);
-    }
-
-    const { data: existing, error: fetchErr } = await supabase
-      .from('transactions')
-      .select('id, amount, type, date, description, tag_id, card_id')
-      .eq('id', txId)
-      .eq('user_id', auth.userId)
-      .is('deleted_at', null)
-      .maybeSingle();
-
-    if (fetchErr || !existing) {
-      return toolResult({ error: 'Transaction not found' }, true);
-    }
-
-    let nextAmount = Number(existing.amount);
-    if (args.amount !== undefined) {
-      const parsedAmount = parseFlexibleAmount(args.amount);
-      if (parsedAmount === null) return toolResult({ error: 'Invalid amount (must be > 0)' }, true);
-      nextAmount = parsedAmount;
-    }
-
-    let nextDescription = String(existing.description ?? '');
-    if (args.description !== undefined) {
-      const cleaned = cleanDescription(args.description);
-      if (!cleaned) return toolResult({ error: 'description cannot be empty' }, true);
-      nextDescription = cleaned;
-    }
-
-    let nextType = existing.type as TransactionType;
-    if (args.type !== undefined) {
-      const parsedType = parseStrictType(args.type);
-      if (!parsedType) return toolResult({ error: 'Invalid transaction type' }, true);
-      nextType = parsedType;
-    }
-
-    let nextDate = String(existing.date);
-    if (args.date !== undefined) {
-      const ymd = parseYmdStrict(args.date);
-      if (!ymd) return toolResult({ error: 'Invalid date (expected YYYY-MM-DD)' }, true);
-      nextDate = `${ymd}T12:00:00.000Z`;
-    }
-
-    let nextTagId: string | null = coerceNullableUuid(existing.tag_id);
-    if (args.tag_id !== undefined) {
-      const coerced = coerceNullableUuid(args.tag_id);
-      if (coerced === null) {
-        nextTagId = null;
-      } else {
-        if (!UUID_RE.test(coerced)) return toolResult({ error: 'Invalid tag_id UUID' }, true);
-        if (!ctx.tags.some((t) => t.id === coerced)) {
-          return toolResult({ error: `tag_id ${coerced} not found for this account` }, true);
+        if (isDuplicate) {
+          duplicateCount++;
+          continue;
         }
-        nextTagId = coerced;
-      }
-    } else if (typeof args.tag_name === 'string') {
-      const needle = normalizeText(args.tag_name);
-      if (!needle) {
-        nextTagId = null;
-      } else {
-        const matched = ctx.tags.find((t) => normalizeText(t.name) === needle);
-        if (!matched) return toolResult({ error: `tag_name "${args.tag_name}" not found` }, true);
-        nextTagId = matched.id;
-      }
-    }
 
-    let nextCardId: string | null = coerceNullableUuid(existing.card_id);
-    if (args.card_id !== undefined) {
-      const coerced = coerceNullableUuid(args.card_id);
-      if (coerced === null) {
-        nextCardId = null;
-      } else {
-        if (!UUID_RE.test(coerced)) return toolResult({ error: 'Invalid card_id UUID' }, true);
-        if (!ctx.creditCards.some((c) => c.id === coerced)) {
-          return toolResult({ error: `card_id ${coerced} not found for this account` }, true);
-        }
-        nextCardId = coerced;
-      }
-    } else if (typeof args.card_name === 'string') {
-      const needle = normalizeText(args.card_name);
-      if (!needle) {
-        nextCardId = null;
-      } else {
-        const matched = ctx.creditCards.find((c) => normalizeText(c.name) === needle);
-        if (!matched) return toolResult({ error: `card_name "${args.card_name}" not found` }, true);
-        nextCardId = matched.id;
-      }
-    }
-
-    if (nextType !== 'credit') {
-      nextCardId = null;
-    }
-
-    const patch = {
-      amount: nextAmount,
-      type: nextType,
-      date: nextDate,
-      description: nextDescription,
-      tag_id: coerceNullableUuid(nextTagId),
-      card_id: nextType === 'credit' ? coerceNullableUuid(nextCardId) : null,
-      updated_at: nowIso,
-    };
-
-    const { error: updateErr } = await supabase
-      .from('transactions')
-      .update(patch)
-      .eq('id', txId)
-      .eq('user_id', auth.userId)
-      .is('deleted_at', null);
-
-    if (updateErr) {
-      console.error('[prumo-mcp] update_transaction error:', sanitizeForLogs(updateErr.message, secretsToRedact));
-      return toolResult({ error: 'Failed to update transaction' }, true);
-    }
-
-    const summary = {
-      updated_count: 1,
-      transaction: {
-        id: txId,
-        amount: patch.amount,
-        type: patch.type,
-        date: nextDate.slice(0, 10),
-        description: patch.description,
-        tag_id: patch.tag_id,
-        card_id: patch.card_id,
-      },
-    };
-    const auditId = await recordAuditLog({
-      supabase,
-      auth,
-      toolName,
-      idempotencyKey,
-      summary,
-      transactionIds: [txId],
-    });
-    return toolResult({ ...summary, transaction_ids: [txId], audit_log_id: auditId, replayed: false });
-  }
-
-  if (toolName === 'undo_transactions') {
-    const auditLogId = coerceNullableUuid(args.audit_log_id);
-    const rawIds = Array.isArray(args.transaction_ids) ? args.transaction_ids : [];
-
-    if (!auditLogId && rawIds.length === 0) {
-      return toolResult({ error: 'Provide either audit_log_id or transaction_ids' }, true);
-    }
-
-    let targetIds: string[] = [];
-    if (auditLogId) {
-      if (!UUID_RE.test(auditLogId)) {
-        return toolResult({ error: 'Invalid audit_log_id UUID' }, true);
-      }
-      const { data: logRow } = await supabase
-        .from('mcp_audit_log')
-        .select('id, transaction_ids, status')
-        .eq('id', auditLogId)
-        .eq('user_id', auth.userId)
-        .maybeSingle();
-
-      if (!logRow) return toolResult({ error: 'Audit log entry not found' }, true);
-      if (logRow.status === 'undone') {
-        return toolResult({
-          undone_count: 0,
-          already_undone: true,
-          transaction_ids: logRow.transaction_ids || [],
-          audit_log_id: logRow.id,
+        const id = crypto.randomUUID();
+        createdIds.push(id);
+        toInsert.push({
+          id,
+          user_id: auth.userId,
+          amount: entry.amount,
+          type: resolved.resolvedType,
+          date: `${entry.dateYmd}T12:00:00.000Z`,
+          description: entry.description,
+          tag_id: coerceNullableUuid(resolved.tagId),
+          card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
+          is_recurring: false,
+          recurring_frequency: null,
+          recurring_indefinite: true,
+          recurring_count: null,
+          installment_group_id: null,
+          installment_index: null,
+          installment_total: null,
+          updated_at: nowIso,
+          deleted_at: null,
         });
       }
-      targetIds = Array.isArray(logRow.transaction_ids) ? (logRow.transaction_ids as string[]) : [];
-    } else {
-      if (rawIds.length > MAX_QUERY_LIMIT) {
-        return toolResult({ error: `Maximum ${MAX_QUERY_LIMIT} transaction_ids per undo call` }, true);
+
+      if (isDryRun) {
+        return toolResult({
+          dry_run: true,
+          format: isOfx ? 'ofx' : 'csv',
+          total_parsed: parsedEntries.length,
+          new_count: toInsert.length,
+          duplicate_count: duplicateCount,
+          preview: preview.slice(0, 50),
+        });
       }
-      for (const id of rawIds) {
-        if (typeof id !== 'string' || !UUID_RE.test(id.trim())) {
-          return toolResult({ error: 'All transaction_ids must be valid UUIDs' }, true);
+
+      const blocked = await acquireIdempotency();
+      if (blocked) return blocked;
+
+      if (toInsert.length > 0) {
+        const { error } = await supabase.from('transactions').insert(toInsert);
+        if (error) {
+          console.error('[prumo-mcp] import_bank_statement error:', sanitizeForLogs(error.message, secretsToRedact));
+          return await failAfterClaim('Failed to import statement transactions');
         }
-        targetIds.push(id.trim());
       }
+      mutationCommitted = true;
+
+      const summary = {
+        dry_run: false,
+        format: isOfx ? 'ofx' : 'csv',
+        total_parsed: parsedEntries.length,
+        imported_count: toInsert.length,
+        duplicate_count: duplicateCount,
+      };
+      const auditId = await finalizeAudit(summary, createdIds);
+      return toolResult({ ...summary, transaction_ids: createdIds, audit_log_id: auditId, replayed: false });
     }
 
-    let undoneIds: string[] = [];
-    if (targetIds.length > 0) {
-      const { data: updatedRows, error: undoErr } = await supabase
+    if (toolName === 'update_transaction') {
+      const txId = coerceNullableUuid(args.transaction_id);
+      if (!txId || !UUID_RE.test(txId)) {
+        return toolResult({ error: 'Valid transaction_id UUID is required' }, true);
+      }
+
+      const hasMutableField =
+        args.amount !== undefined ||
+        args.description !== undefined ||
+        args.type !== undefined ||
+        args.date !== undefined ||
+        args.tag_id !== undefined ||
+        args.tag_name !== undefined ||
+        args.card_id !== undefined ||
+        args.card_name !== undefined;
+      if (!hasMutableField) {
+        return toolResult({ error: 'Provide at least one field to update' }, true);
+      }
+
+      const { data: existing, error: fetchErr } = await supabase
         .from('transactions')
-        .update({ deleted_at: nowIso, updated_at: nowIso })
-        .in('id', targetIds)
+        .select('id, amount, type, date, description, tag_id, card_id, updated_at')
+        .eq('id', txId)
         .eq('user_id', auth.userId)
         .is('deleted_at', null)
-        .select('id');
+        .maybeSingle();
 
-      if (undoErr) {
-        console.error('[prumo-mcp] undo_transactions error:', sanitizeForLogs(undoErr.message, secretsToRedact));
-        return toolResult({ error: 'Failed to soft-delete transactions' }, true);
+      if (fetchErr) {
+        console.error('[prumo-mcp] update_transaction fetch error:', sanitizeForLogs(fetchErr.message, secretsToRedact));
+        return toolResult({ error: 'Failed to load transaction' }, true);
       }
-      undoneIds = (updatedRows || []).map((r) => String(r.id));
+      if (!existing) {
+        return toolResult({ error: 'Transaction not found' }, true);
+      }
+
+      let nextAmount = Number(existing.amount);
+      if (args.amount !== undefined) {
+        const parsedAmount = parseFlexibleAmount(args.amount);
+        if (parsedAmount === null) return toolResult({ error: 'Invalid amount (must be > 0)' }, true);
+        nextAmount = parsedAmount;
+      }
+
+      let nextDescription = String(existing.description ?? '');
+      if (args.description !== undefined) {
+        const cleaned = cleanDescription(args.description);
+        if (!cleaned) return toolResult({ error: 'description cannot be empty' }, true);
+        nextDescription = cleaned;
+      }
+
+      let nextType = existing.type as TransactionType;
+      if (args.type !== undefined) {
+        const parsedType = parseStrictType(args.type);
+        if (!parsedType) return toolResult({ error: 'Invalid transaction type' }, true);
+        nextType = parsedType;
+      }
+
+      let nextDate = String(existing.date);
+      if (args.date !== undefined) {
+        const ymd = parseYmdStrict(args.date);
+        if (!ymd) return toolResult({ error: 'Invalid date (expected YYYY-MM-DD)' }, true);
+        nextDate = `${ymd}T12:00:00.000Z`;
+      }
+
+      let nextTagId: string | null = coerceNullableUuid(existing.tag_id);
+      if (args.tag_id !== undefined) {
+        const tagArg = validateOptionalStringArg(args.tag_id, 'tag_id');
+        if (tagArg.error) return toolResult({ error: tagArg.error }, true);
+        const coerced = coerceNullableUuid(tagArg.value);
+        if (coerced === null) {
+          nextTagId = null;
+        } else {
+          if (!UUID_RE.test(coerced)) return toolResult({ error: 'Invalid tag_id UUID' }, true);
+          const matched = ctx.tags.find((t) => t.id.toLowerCase() === coerced);
+          if (!matched) {
+            return toolResult({ error: `tag_id ${coerced} not found for this account` }, true);
+          }
+          nextTagId = matched.id;
+        }
+      } else if (args.tag_name !== undefined) {
+        const tagNameArg = validateOptionalStringArg(args.tag_name, 'tag_name');
+        if (tagNameArg.error) return toolResult({ error: tagNameArg.error }, true);
+        if (tagNameArg.value === null) {
+          nextTagId = null;
+        } else {
+          const needle = normalizeText(tagNameArg.value);
+          const matched = ctx.tags.find((t) => normalizeText(t.name) === needle);
+          if (!matched) return toolResult({ error: `tag_name "${tagNameArg.value}" not found` }, true);
+          nextTagId = matched.id;
+        }
+      }
+
+      let nextCardId: string | null = coerceNullableUuid(existing.card_id);
+      if (args.card_id !== undefined) {
+        const cardArg = validateOptionalStringArg(args.card_id, 'card_id');
+        if (cardArg.error) return toolResult({ error: cardArg.error }, true);
+        const coerced = coerceNullableUuid(cardArg.value);
+        if (coerced === null) {
+          nextCardId = null;
+        } else {
+          if (!UUID_RE.test(coerced)) return toolResult({ error: 'Invalid card_id UUID' }, true);
+          const matched = ctx.creditCards.find((c) => c.id.toLowerCase() === coerced);
+          if (!matched) {
+            return toolResult({ error: `card_id ${coerced} not found for this account` }, true);
+          }
+          nextCardId = matched.id;
+        }
+      } else if (args.card_name !== undefined) {
+        const cardNameArg = validateOptionalStringArg(args.card_name, 'card_name');
+        if (cardNameArg.error) return toolResult({ error: cardNameArg.error }, true);
+        if (cardNameArg.value === null) {
+          nextCardId = null;
+        } else {
+          const needle = normalizeText(cardNameArg.value);
+          const matched = ctx.creditCards.find((c) => normalizeText(c.name) === needle);
+          if (!matched) return toolResult({ error: `card_name "${cardNameArg.value}" not found` }, true);
+          nextCardId = matched.id;
+        }
+      }
+
+      if (nextType !== 'credit') {
+        nextCardId = null;
+      }
+
+      // Compute monotonic LWW timestamp so trg_transactions_lww never silently drops updates on clock skew.
+      const existingUpdatedMs =
+        typeof existing.updated_at === 'string' ? Date.parse(existing.updated_at) : Number.NaN;
+      const nowMs = Date.parse(nowIso);
+      const nextUpdatedAt =
+        Number.isFinite(existingUpdatedMs) && existingUpdatedMs >= nowMs
+          ? new Date(existingUpdatedMs + 1).toISOString()
+          : nowIso;
+
+      const blocked = await acquireIdempotency();
+      if (blocked) return blocked;
+
+      const patch = {
+        amount: nextAmount,
+        type: nextType,
+        date: nextDate,
+        description: nextDescription,
+        tag_id: coerceNullableUuid(nextTagId),
+        card_id: nextType === 'credit' ? coerceNullableUuid(nextCardId) : null,
+        updated_at: nextUpdatedAt,
+      };
+
+      const { data: updatedRow, error: updateErr } = await supabase
+        .from('transactions')
+        .update(patch)
+        .eq('id', txId)
+        .eq('user_id', auth.userId)
+        .is('deleted_at', null)
+        .select('id')
+        .maybeSingle();
+
+      if (updateErr) {
+        console.error('[prumo-mcp] update_transaction error:', sanitizeForLogs(updateErr.message, secretsToRedact));
+        return await failAfterClaim('Failed to update transaction');
+      }
+      if (!updatedRow) {
+        return await failAfterClaim('Transaction was modified or deleted concurrently');
+      }
+      mutationCommitted = true;
+
+      const summary = {
+        updated_count: 1,
+        transaction: {
+          id: txId,
+          amount: patch.amount,
+          type: patch.type,
+          date: nextDate.slice(0, 10),
+          description: patch.description,
+          tag_id: patch.tag_id,
+          card_id: patch.card_id,
+        },
+      };
+      const auditId = await finalizeAudit(summary, [txId]);
+      return toolResult({ ...summary, transaction_ids: [txId], audit_log_id: auditId, replayed: false });
     }
 
-    if (auditLogId) {
-      await supabase
-        .from('mcp_audit_log')
-        .update({ status: 'undone' })
-        .eq('id', auditLogId)
-        .eq('user_id', auth.userId);
-    }
+    if (toolName === 'undo_transactions') {
+      const auditLogIdArg = validateOptionalStringArg(args.audit_log_id, 'audit_log_id');
+      if (auditLogIdArg.error) return toolResult({ error: auditLogIdArg.error }, true);
+      const auditLogId = coerceNullableUuid(auditLogIdArg.value);
+      const rawIds = Array.isArray(args.transaction_ids) ? args.transaction_ids : [];
 
-    const summary = {
-      undone_count: undoneIds.length,
-      reverted_audit_log_id: auditLogId,
-    };
-    const newAuditId = await recordAuditLog({
-      supabase,
-      auth,
-      toolName,
-      idempotencyKey,
-      summary,
-      transactionIds: undoneIds,
-      status: 'undone',
-    });
-    return toolResult({ ...summary, transaction_ids: undoneIds, audit_log_id: newAuditId, replayed: false });
+      if (args.transaction_ids !== undefined && !Array.isArray(args.transaction_ids)) {
+        return toolResult({ error: 'transaction_ids must be an array of UUID strings' }, true);
+      }
+      if (!auditLogId && rawIds.length === 0) {
+        return toolResult({ error: 'Provide either audit_log_id or transaction_ids' }, true);
+      }
+
+      let targetIds: string[] = [];
+      if (auditLogId) {
+        if (!UUID_RE.test(auditLogId)) {
+          return toolResult({ error: 'Invalid audit_log_id UUID' }, true);
+        }
+        const { data: logRow, error: logErr } = await supabase
+          .from('mcp_audit_log')
+          .select('id, transaction_ids, status')
+          .eq('id', auditLogId)
+          .eq('user_id', auth.userId)
+          .maybeSingle();
+
+        if (logErr) {
+          console.error('[prumo-mcp] undo_transactions audit lookup error:', sanitizeForLogs(logErr.message, secretsToRedact));
+          return toolResult({ error: 'Failed to load audit log entry' }, true);
+        }
+        if (!logRow) return toolResult({ error: 'Audit log entry not found' }, true);
+        if (logRow.status === 'processing') {
+          return toolResult({ error: 'Cannot undo an in-progress operation' }, true);
+        }
+        if (logRow.status === 'undone') {
+          return toolResult({
+            undone_count: 0,
+            already_undone: true,
+            transaction_ids: logRow.transaction_ids || [],
+            audit_log_id: logRow.id,
+          });
+        }
+        targetIds = Array.isArray(logRow.transaction_ids) ? (logRow.transaction_ids as string[]) : [];
+      } else {
+        if (rawIds.length > MAX_QUERY_LIMIT) {
+          return toolResult({ error: `Maximum ${MAX_QUERY_LIMIT} transaction_ids per undo call` }, true);
+        }
+        const deduped = new Set<string>();
+        for (const id of rawIds) {
+          if (typeof id !== 'string' || !UUID_RE.test(id.trim())) {
+            return toolResult({ error: 'All transaction_ids must be valid UUIDs' }, true);
+          }
+          deduped.add(id.trim().toLowerCase());
+        }
+        targetIds = Array.from(deduped);
+      }
+
+      const blocked = await acquireIdempotency();
+      if (blocked) return blocked;
+
+      let undoneIds: string[] = [];
+      if (targetIds.length > 0) {
+        // Check existing updated_at so clock-skewed rows advance monotonically past trg_transactions_lww.
+        const { data: candidates, error: candErr } = await supabase
+          .from('transactions')
+          .select('id, updated_at')
+          .in('id', targetIds)
+          .eq('user_id', auth.userId)
+          .is('deleted_at', null);
+
+        if (candErr) {
+          console.error('[prumo-mcp] undo_transactions candidate lookup error:', sanitizeForLogs(candErr.message, secretsToRedact));
+          return await failAfterClaim('Failed to query transactions to undo');
+        }
+
+        const nowMs = Date.parse(nowIso);
+        const normalIds: string[] = [];
+        const skewedRows: { id: string; nextUpdatedAt: string }[] = [];
+
+        for (const row of (candidates || []) as { id: unknown; updated_at?: unknown }[]) {
+          const rowId = String(row.id);
+          const rowMs = typeof row.updated_at === 'string' ? Date.parse(row.updated_at) : Number.NaN;
+          if (Number.isFinite(rowMs) && rowMs >= nowMs) {
+            skewedRows.push({ id: rowId, nextUpdatedAt: new Date(rowMs + 1).toISOString() });
+          } else {
+            normalIds.push(rowId);
+          }
+        }
+
+        if (normalIds.length > 0) {
+          const { data: updatedRows, error: undoErr } = await supabase
+            .from('transactions')
+            .update({ deleted_at: nowIso, updated_at: nowIso })
+            .in('id', normalIds)
+            .eq('user_id', auth.userId)
+            .is('deleted_at', null)
+            .select('id');
+
+          if (undoErr) {
+            console.error('[prumo-mcp] undo_transactions error:', sanitizeForLogs(undoErr.message, secretsToRedact));
+            return await failAfterClaim('Failed to soft-delete transactions');
+          }
+          undoneIds.push(...(updatedRows || []).map((r: { id: unknown }) => String(r.id)));
+        }
+
+        for (const item of skewedRows) {
+          const { data: updatedRow, error: undoErr } = await supabase
+            .from('transactions')
+            .update({ deleted_at: nowIso, updated_at: item.nextUpdatedAt })
+            .eq('id', item.id)
+            .eq('user_id', auth.userId)
+            .is('deleted_at', null)
+            .select('id')
+            .maybeSingle();
+
+          if (undoErr) {
+            console.error('[prumo-mcp] undo_transactions skewed row error:', sanitizeForLogs(undoErr.message, secretsToRedact));
+            return await failAfterClaim('Failed to soft-delete transactions');
+          }
+          if (updatedRow?.id) {
+            undoneIds.push(String(updatedRow.id));
+          }
+        }
+      }
+      mutationCommitted = true;
+
+      if (auditLogId) {
+        const { error: markErr } = await supabase
+          .from('mcp_audit_log')
+          .update({ status: 'undone' })
+          .eq('id', auditLogId)
+          .eq('user_id', auth.userId);
+        if (markErr) {
+          console.error('[prumo-mcp] undo_transactions mark audit error:', sanitizeForLogs(markErr.message, secretsToRedact));
+        }
+      }
+
+      const summary = {
+        undone_count: undoneIds.length,
+        reverted_audit_log_id: auditLogId,
+      };
+      const newAuditId = await finalizeAudit(summary, undoneIds, 'undone');
+      return toolResult({ ...summary, transaction_ids: undoneIds, audit_log_id: newAuditId, replayed: false });
+    }
+  } catch (err) {
+    if (claimedAuditId && !mutationCommitted) {
+      await releaseIdempotencySlot({
+        supabase,
+        auth,
+        claimedAuditId,
+        errorMessage: err instanceof Error ? err.message : String(err),
+        secretsToRedact,
+      });
+    }
+    throw err;
   }
 
   throw { code: -32601, message: `Unknown tool: ${toolName}` };
@@ -2740,6 +3302,9 @@ async function handleResourceRead(
         .is('deleted_at', null)
         .order('name', { ascending: true }),
     ]);
+    if (budgetsRes.error) {
+      throw new Error(`Failed to load budget categories: ${budgetsRes.error.message}`);
+    }
     return {
       contents: [
         {
@@ -2780,14 +3345,39 @@ async function handleResourceRead(
     const startIso = `${monthPrefix}-01T00:00:00.000Z`;
     const endIso = `${monthPrefix}-${String(lastDay).padStart(2, '0')}T23:59:59.999Z`;
 
-    const [{ data: txRows }, ctx] = await Promise.all([
-      supabase
-        .from('transactions')
-        .select('amount, type, tag_id')
-        .eq('user_id', auth.userId)
-        .is('deleted_at', null)
-        .gte('date', startIso)
-        .lte('date', endIso),
+    const fetchMonthRows = async () => {
+      const collected: { amount: unknown; type: unknown; tag_id: unknown }[] = [];
+      let truncated = false;
+      for (let page = 0; page < SUMMARY_MAX_PAGES; page++) {
+        const from = page * SUMMARY_PAGE_SIZE;
+        const to = from + SUMMARY_PAGE_SIZE - 1;
+        const { data, error } = await supabase
+          .from('transactions')
+          .select('amount, type, tag_id')
+          .eq('user_id', auth.userId)
+          .is('deleted_at', null)
+          .gte('date', startIso)
+          .lte('date', endIso)
+          .order('date', { ascending: false })
+          .range(from, to);
+
+        if (error) {
+          throw new Error(`Failed to load monthly summary transactions: ${error.message}`);
+        }
+        const batch = (data || []) as { amount: unknown; type: unknown; tag_id: unknown }[];
+        collected.push(...batch);
+        if (batch.length < SUMMARY_PAGE_SIZE) {
+          break;
+        }
+        if (page === SUMMARY_MAX_PAGES - 1) {
+          truncated = true;
+        }
+      }
+      return { rows: collected, truncated };
+    };
+
+    const [{ rows: txRows, truncated }, ctx] = await Promise.all([
+      fetchMonthRows(),
       loadUserFinanceContext(supabase, auth.userId),
     ]);
 
@@ -2800,7 +3390,7 @@ async function handleResourceRead(
     };
     const tagTotalsCents = new Map<string, number>();
 
-    for (const row of txRows || []) {
+    for (const row of txRows) {
       const t = row.type as TransactionType;
       const cents = Math.round(Number(row.amount) * 100);
       if (VALID_TYPES.has(t)) {
@@ -2834,7 +3424,8 @@ async function handleResourceRead(
             {
               month: monthPrefix,
               timezone: auth.timezone,
-              transaction_count: (txRows || []).length,
+              transaction_count: txRows.length,
+              truncated,
               totals_by_type: totals,
               net_cashflow: netCashflow,
               top_spending_tags: topTags,
@@ -2900,21 +3491,40 @@ function handlePromptGet(
   throw { code: -32602, message: `Unknown prompt: ${name}` };
 }
 
+function isValidJsonRpcId(id: unknown): id is string | number | null {
+  return id === null || typeof id === 'string' || (typeof id === 'number' && Number.isFinite(id));
+}
+
 async function dispatchJsonRpcMessage(
   supabase: SupabaseClient,
   auth: AuthenticatedToken,
-  reqObj: JsonRpcRequest,
+  rawReq: unknown,
   secretsToRedact: string[],
 ): Promise<JsonRpcResponse | null> {
-  const id = reqObj.id !== undefined ? reqObj.id : null;
-  const isNotification = reqObj.id === undefined || (reqObj.method?.startsWith('notifications/') ?? false);
+  if (!rawReq || typeof rawReq !== 'object' || Array.isArray(rawReq)) {
+    return jsonRpcError(null, -32600, 'Invalid Request');
+  }
 
-  if (!reqObj || typeof reqObj !== 'object' || reqObj.jsonrpc !== '2.0' || typeof reqObj.method !== 'string') {
-    return isNotification ? null : jsonRpcError(id, -32600, 'Invalid Request');
+  const reqObj = rawReq as Record<string, unknown>;
+  const hasIdProp = Object.prototype.hasOwnProperty.call(reqObj, 'id') && reqObj.id !== undefined;
+  const id: string | number | null =
+    hasIdProp && isValidJsonRpcId(reqObj.id) ? reqObj.id : null;
+
+  if (hasIdProp && !isValidJsonRpcId(reqObj.id)) {
+    return jsonRpcError(null, -32600, 'Invalid Request');
+  }
+
+  if (reqObj.jsonrpc !== '2.0' || typeof reqObj.method !== 'string' || !reqObj.method) {
+    return jsonRpcError(id, -32600, 'Invalid Request');
   }
 
   const method = reqObj.method;
-  const params = reqObj.params && typeof reqObj.params === 'object' ? reqObj.params : {};
+  const isNotification = !hasIdProp || method.startsWith('notifications/');
+
+  if (reqObj.params !== undefined && (!reqObj.params || typeof reqObj.params !== 'object' || Array.isArray(reqObj.params))) {
+    return isNotification ? null : jsonRpcError(id, -32602, 'Invalid params: expected an object');
+  }
+  const params = (reqObj.params ?? {}) as Record<string, unknown>;
 
   if (method === 'notifications/initialized' || method.startsWith('notifications/')) {
     return null;
@@ -2943,15 +3553,26 @@ async function dispatchJsonRpcMessage(
     }
 
     if (method === 'tools/list') {
-      return jsonRpcSuccess(id, { tools: TOOL_DEFINITIONS });
+      const canRead = hasScope(auth.scopes, 'transactions:read');
+      const canWrite = hasScope(auth.scopes, 'transactions:write');
+      if (!canRead && !canWrite) {
+        return jsonRpcError(id, -32001, 'Missing required scope: transactions:read or transactions:write');
+      }
+      const allowedTools = TOOL_DEFINITIONS.filter(
+        (t) => (READ_TOOLS.has(t.name) && canRead) || (WRITE_TOOLS.has(t.name) && canWrite),
+      );
+      return jsonRpcSuccess(id, { tools: allowedTools });
     }
 
     if (method === 'tools/call') {
       const toolName = typeof params.name === 'string' ? params.name : '';
-      const toolArgs =
-        params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
-          ? (params.arguments as Record<string, unknown>)
-          : {};
+      if (
+        params.arguments !== undefined &&
+        (!params.arguments || typeof params.arguments !== 'object' || Array.isArray(params.arguments))
+      ) {
+        return jsonRpcError(id, -32602, 'Invalid params: arguments must be an object');
+      }
+      const toolArgs = (params.arguments ?? {}) as Record<string, unknown>;
       if (!toolName) {
         return jsonRpcError(id, -32602, 'Invalid params: tool name is required');
       }
@@ -2991,13 +3612,26 @@ async function dispatchJsonRpcMessage(
       return jsonRpcSuccess(id, result);
     }
 
-    return jsonRpcError(id, -32601, `Method not found: ${method}`);
+    return isNotification ? null : jsonRpcError(id, -32601, `Method not found: ${method}`);
   } catch (err) {
-    if (err && typeof err === 'object' && 'code' in err && 'message' in err) {
+    // Only forward explicit numeric JSON-RPC error objects; never leak Postgres/PostgREST string-coded errors.
+    if (
+      err &&
+      typeof err === 'object' &&
+      'code' in err &&
+      'message' in err &&
+      typeof (err as { code: unknown }).code === 'number' &&
+      typeof (err as { message: unknown }).message === 'string'
+    ) {
       const rpcErr = err as { code: number; message: string };
       return isNotification ? null : jsonRpcError(id, rpcErr.code, rpcErr.message);
     }
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg =
+      err instanceof Error
+        ? err.message
+        : err && typeof err === 'object' && 'message' in err && typeof (err as { message: unknown }).message === 'string'
+          ? (err as { message: string }).message
+          : String(err);
     console.error('[prumo-mcp] Method dispatch error:', sanitizeForLogs(msg, secretsToRedact));
     return isNotification ? null : jsonRpcError(id, -32603, 'Internal error');
   }
@@ -3035,24 +3669,28 @@ async function authenticateBearerToken(
     return { auth: null, rawToken };
   }
 
-  if (tokenRow.expires_at && Date.parse(String(tokenRow.expires_at)) <= Date.now()) {
-    return { auth: null, rawToken };
+  if (tokenRow.expires_at !== null && tokenRow.expires_at !== undefined) {
+    const expiresMs = Date.parse(String(tokenRow.expires_at));
+    if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
+      return { auth: null, rawToken };
+    }
   }
 
-  // Best-effort last_used_at update
-  await supabase
-    .from('mcp_tokens')
-    .update({ last_used_at: new Date().toISOString() })
-    .eq('id', tokenRow.id)
-    .then(
-      () => {},
-      () => {},
-    );
+  // Best-effort last_used_at update (never blocks or breaks authentication or leaks raw token)
+  try {
+    await supabase
+      .from('mcp_tokens')
+      .update({ last_used_at: new Date().toISOString() })
+      .eq('id', tokenRow.id)
+      .is('revoked_at', null);
+  } catch {
+    // Intentionally ignored so telemetry write issues never block authenticated requests
+  }
 
   const scopes = Array.isArray(tokenRow.scopes)
-    ? (tokenRow.scopes.filter(
-        (s): s is McpScope => s === 'transactions:read' || s === 'transactions:write',
-      ) as McpScope[])
+    ? tokenRow.scopes.filter(
+        (s: unknown): s is McpScope => s === 'transactions:read' || s === 'transactions:write',
+      )
     : [];
 
   return {
@@ -3102,11 +3740,31 @@ Deno.serve(async (req: Request) => {
     );
   }
 
-  const supabase = createClient(supabaseUrl, serviceRoleKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+  const authHeaderRaw = req.headers.get('authorization') || '';
+  const initialSecrets = [
+    serviceRoleKey,
+    authHeaderRaw.replace(/^Bearer\s+/i, '').trim(),
+  ].filter(Boolean);
 
-  const { auth, rawToken } = await authenticateBearerToken(req, supabase);
+  let auth: AuthenticatedToken | null = null;
+  let rawToken = '';
+  let supabase: SupabaseClient;
+  try {
+    supabase = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const authRes = await authenticateBearerToken(req, supabase);
+    auth = authRes.auth;
+    rawToken = authRes.rawToken;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[prumo-mcp] Auth subsystem error:', sanitizeForLogs(msg, initialSecrets));
+    return new Response(
+      JSON.stringify(jsonRpcError(null, -32603, 'Internal error')),
+      { status: 500, headers: JSON_HEADERS },
+    );
+  }
+
   const secretsToRedact = [rawToken, serviceRoleKey].filter(Boolean);
 
   if (!auth) {
@@ -3116,9 +3774,28 @@ Deno.serve(async (req: Request) => {
     );
   }
 
+  const contentLengthHeader = req.headers.get('content-length');
+  if (contentLengthHeader) {
+    const declaredLength = Number(contentLengthHeader);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_REQUEST_BODY_BYTES) {
+      return new Response(
+        JSON.stringify(jsonRpcError(null, -32600, `Request body exceeds ${MAX_REQUEST_BODY_BYTES} bytes`)),
+        { status: 413, headers: JSON_HEADERS },
+      );
+    }
+  }
+
   let body: unknown;
   try {
-    body = await req.json();
+    const rawBody = await req.text();
+    const byteLength = new TextEncoder().encode(rawBody).byteLength;
+    if (byteLength > MAX_REQUEST_BODY_BYTES) {
+      return new Response(
+        JSON.stringify(jsonRpcError(null, -32600, `Request body exceeds ${MAX_REQUEST_BODY_BYTES} bytes`)),
+        { status: 413, headers: JSON_HEADERS },
+      );
+    }
+    body = JSON.parse(rawBody);
   } catch {
     return new Response(
       JSON.stringify(jsonRpcError(null, -32700, 'Parse error: invalid JSON')),
@@ -3137,12 +3814,7 @@ Deno.serve(async (req: Request) => {
 
       const responses: JsonRpcResponse[] = [];
       for (const item of body) {
-        const res = await dispatchJsonRpcMessage(
-          supabase,
-          auth,
-          (item ?? {}) as JsonRpcRequest,
-          secretsToRedact,
-        );
+        const res = await dispatchJsonRpcMessage(supabase, auth, item, secretsToRedact);
         if (res !== null) responses.push(res);
       }
 
@@ -3159,12 +3831,7 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    const res = await dispatchJsonRpcMessage(
-      supabase,
-      auth,
-      body as JsonRpcRequest,
-      secretsToRedact,
-    );
+    const res = await dispatchJsonRpcMessage(supabase, auth, body, secretsToRedact);
     if (res === null) {
       return new Response(null, { status: 202, headers: CORS_HEADERS });
     }
