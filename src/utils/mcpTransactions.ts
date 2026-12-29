@@ -92,6 +92,7 @@ export interface McpTransactionContext {
   creditCards: CreditCard[];
   existingTransactions?: Transaction[];
   todayYmd: string;
+  nowIso?: string;
   language?: 'pt' | 'en';
   idGenerator?: () => string;
 }
@@ -222,18 +223,52 @@ function ok<T>(value: T, warnings: string[] = []): McpValidationResult<T> {
 }
 
 function isPlainObject(value: unknown): boolean {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }
 
 function hasForbiddenObjectKeys(obj: object): boolean {
-  for (const key of Object.keys(obj)) {
+  for (const key of Object.getOwnPropertyNames(obj)) {
     if (FORBIDDEN_KEYS.has(key)) return true;
   }
-  return Object.prototype.hasOwnProperty.call(obj, '__proto__');
+  return false;
 }
 
 function isForbiddenKeyValue(value: unknown): boolean {
   return typeof value === 'string' && FORBIDDEN_KEYS.has(value.trim());
+}
+
+function validateOptionalStringField(
+  raw: unknown,
+  fieldName: string,
+): { ok: true; value: string | null; provided: boolean } | { ok: false; error: string } {
+  if (raw === undefined) {
+    return { ok: true, value: null, provided: false };
+  }
+  if (raw === null) {
+    return { ok: true, value: null, provided: true };
+  }
+  if (typeof raw !== 'string') {
+    return { ok: false, error: `${fieldName} must be a string or null` };
+  }
+  const trimmed = raw.trim();
+  if (trimmed && FORBIDDEN_KEYS.has(trimmed)) {
+    return { ok: false, error: `Forbidden prototype key in "${fieldName}"` };
+  }
+  return { ok: true, value: trimmed || null, provided: true };
+}
+
+function resolveNowIso(ctx: McpTransactionContext): string {
+  if (typeof ctx.nowIso === 'string') {
+    const trimmed = ctx.nowIso.trim();
+    if (trimmed && !Number.isNaN(Date.parse(trimmed))) {
+      return trimmed;
+    }
+  }
+  return new Date().toISOString();
 }
 
 function normalizeLookupName(value: string): string {
@@ -269,9 +304,14 @@ function validateAmount(
       error: `Amount cannot exceed ${MAX_MCP_TRANSACTION_AMOUNT}`,
     };
   }
-  const cents = Math.round(raw * 100);
+  const scaled = raw * 100;
+  const cents = Math.round(scaled);
   if (!Number.isSafeInteger(cents) || cents <= 0 || cents > MAX_MCP_TRANSACTION_CENTS) {
     return { ok: false, error: 'Amount must be representable as safe integer cents' };
+  }
+  const floatTolerance = Math.max(1e-6, scaled * Number.EPSILON * 16);
+  if (Math.abs(scaled - cents) > floatTolerance) {
+    return { ok: false, error: 'Amount cannot have more than 2 decimal places' };
   }
   return { ok: true, amount: cents / 100, cents };
 }
@@ -314,8 +354,11 @@ function validateStrictDateKey(
     return { ok: false, error: `Invalid calendar date "${candidate}" (expected YYYY-MM-DD)` };
   }
   const canonicalKey = toDateKey(parsed);
+  if (!canonicalKey || canonicalKey !== candidate || parsed.getFullYear() > 9990) {
+    return { ok: false, error: `Invalid calendar date "${candidate}" (expected YYYY-MM-DD)` };
+  }
   const dateIso = toLocalNoonIso(parsed);
-  if (!canonicalKey || !dateIso) {
+  if (!dateIso) {
     return { ok: false, error: `Invalid calendar date "${candidate}"` };
   }
   return { ok: true, dateKey: canonicalKey, dateIso, parsedDate: parsed };
@@ -550,12 +593,21 @@ function validateCoreFields(
   }
   const autoTag = raw.autoTag !== false;
 
+  const tagIdRes = validateOptionalStringField(raw.tagId, 'tagId');
+  if (!tagIdRes.ok) return fail('invalid_params', tagIdRes.error);
+  const tagNameRes = validateOptionalStringField(raw.tagName, 'tagName');
+  if (!tagNameRes.ok) return fail('invalid_params', tagNameRes.error);
+  const cardIdRes = validateOptionalStringField(raw.cardId, 'cardId');
+  if (!cardIdRes.ok) return fail('invalid_params', cardIdRes.error);
+  const cardNameRes = validateOptionalStringField(raw.cardName, 'cardName');
+  if (!cardNameRes.ok) return fail('invalid_params', cardNameRes.error);
+
   const warnings: string[] = [];
   const indexes = buildLookupIndexes(ctx);
   const tagSelection = resolveTagSelection(
     {
-      tagId: raw.tagId,
-      tagName: raw.tagName,
+      tagId: tagIdRes.value,
+      tagName: tagNameRes.value,
       description: descRes.description,
       autoTag,
     },
@@ -565,8 +617,8 @@ function validateCoreFields(
   const cardSelection = resolveCardSelection(
     {
       type: typeRes.type,
-      cardId: raw.cardId,
-      cardName: raw.cardName,
+      cardId: cardIdRes.value,
+      cardName: cardNameRes.value,
     },
     indexes,
     warnings,
@@ -764,12 +816,14 @@ export function buildInstallmentTransactionInputs(
     );
   }
 
-  const mode: InstallmentAmountMode = raw.mode ?? 'total';
-  if (!VALID_INSTALLMENT_MODES.has(mode)) {
+  const mode: InstallmentAmountMode =
+    raw.mode === undefined ? 'total' : raw.mode;
+  if (typeof mode !== 'string' || !VALID_INSTALLMENT_MODES.has(mode)) {
     return fail('invalid_params', 'mode must be "total" or "per_installment"');
   }
 
   const c = coreRes.value;
+  const warnings = [...c.warnings];
   const preview = calculateInstallmentPreview(c.amount, raw.count, mode);
   const totalCents = Math.round(preview.totalAmount * 100);
   if (
@@ -790,6 +844,16 @@ export function buildInstallmentTransactionInputs(
       ? c.cents - Math.floor(c.cents / raw.count) * raw.count
       : 0;
 
+  const suffixReserve = ` (${raw.count}/${raw.count})`.length;
+  const maxBaseDescLen = Math.max(1, MAX_MCP_DESCRIPTION_LENGTH - suffixReserve);
+  let installmentBaseDesc = c.description;
+  if (installmentBaseDesc.length > maxBaseDescLen) {
+    installmentBaseDesc = installmentBaseDesc.slice(0, maxBaseDescLen).trim();
+    warnings.push(
+      `Description was shortened to fit installment suffix within ${MAX_MCP_DESCRIPTION_LENGTH} characters`,
+    );
+  }
+
   const groupId = generateId(ctx);
   const generated = generateInstallmentTransactions({
     amount: c.amount,
@@ -797,7 +861,7 @@ export function buildInstallmentTransactionInputs(
     mode,
     startDate: c.parsedDate,
     type: c.type,
-    description: c.description,
+    description: installmentBaseDesc,
     tagId: c.tagId,
     groupId,
     idGenerator: () => generateId(ctx),
@@ -860,7 +924,7 @@ export function buildInstallmentTransactionInputs(
       drafts,
       dueDates,
     },
-    c.warnings,
+    warnings,
   );
 }
 
@@ -879,6 +943,12 @@ function normalizeCounterparties(
     return { ok: true, label: trimmed };
   }
   if (Array.isArray(raw)) {
+    if (raw.length > MAX_SPLIT_PEOPLE) {
+      return {
+        ok: false,
+        error: `counterparties cannot contain more than ${MAX_SPLIT_PEOPLE} entries`,
+      };
+    }
     const names: string[] = [];
     for (const item of raw) {
       if (typeof item !== 'string') {
@@ -908,8 +978,8 @@ export function buildSplitTransactionInputs(
     return coreRes;
   }
 
-  const mode: BillSplitMode = raw.mode ?? 'equal';
-  if (!VALID_SPLIT_MODES.has(mode)) {
+  const mode: BillSplitMode = raw.mode === undefined ? 'equal' : raw.mode;
+  if (typeof mode !== 'string' || !VALID_SPLIT_MODES.has(mode)) {
     return fail(
       'invalid_params',
       'Split mode must be one of: equal, custom_amount, custom_percent',
@@ -935,14 +1005,32 @@ export function buildSplitTransactionInputs(
     return fail('invalid_params', 'userAbsorbsRemainder must be a boolean');
   }
 
+  let safeUserAmount: number | undefined;
   if (mode === 'custom_amount') {
-    if (
-      typeof raw.userAmount !== 'number' ||
-      Object.is(raw.userAmount, -0) ||
-      !Number.isFinite(raw.userAmount) ||
-      raw.userAmount <= 0
-    ) {
-      return fail('invalid_params', 'userAmount must be a finite positive number');
+    const userAmountRes = validateAmount(raw.userAmount);
+    if (!userAmountRes.ok) {
+      return fail('invalid_params', `Invalid userAmount: ${userAmountRes.error}`);
+    }
+    safeUserAmount = userAmountRes.amount;
+  }
+
+  let safeUserPercent: number | string | undefined;
+  if (mode === 'custom_percent') {
+    if (typeof raw.userPercent === 'number') {
+      if (Object.is(raw.userPercent, -0) || !Number.isFinite(raw.userPercent)) {
+        return fail('invalid_params', 'userPercent must be a finite number or percentage string');
+      }
+      safeUserPercent = raw.userPercent;
+    } else if (typeof raw.userPercent === 'string') {
+      if (raw.userPercent.length > 32) {
+        return fail('invalid_params', 'userPercent string cannot exceed 32 characters');
+      }
+      if (FORBIDDEN_KEYS.has(raw.userPercent.trim())) {
+        return fail('invalid_params', 'Forbidden prototype key in "userPercent"');
+      }
+      safeUserPercent = raw.userPercent;
+    } else {
+      return fail('invalid_params', 'userPercent must be a finite number or percentage string');
     }
   }
 
@@ -952,6 +1040,7 @@ export function buildSplitTransactionInputs(
   }
 
   const hasInstallments = raw.installments !== undefined && raw.installments !== null;
+  let safeInstallmentMode: InstallmentAmountMode = 'total';
   if (hasInstallments) {
     if (
       typeof raw.installments !== 'number' ||
@@ -965,16 +1054,20 @@ export function buildSplitTransactionInputs(
         `installments must be an integer between ${MIN_MCP_INSTALLMENTS} and ${MAX_MCP_INSTALLMENTS}`,
       );
     }
+    safeInstallmentMode = raw.installmentMode === undefined ? 'total' : raw.installmentMode;
+    if (typeof safeInstallmentMode !== 'string' || !VALID_INSTALLMENT_MODES.has(safeInstallmentMode)) {
+      return fail('invalid_params', 'installmentMode must be "total" or "per_installment"');
+    }
   }
 
   const c = coreRes.value;
   const split = calculateBillSplit({
     total: c.amount,
     mode,
-    peopleCount: raw.peopleCount,
+    peopleCount: mode === 'equal' ? raw.peopleCount : undefined,
     userAbsorbsRemainder: raw.userAbsorbsRemainder,
-    customAmount: raw.userAmount,
-    customPercent: raw.userPercent,
+    customAmount: safeUserAmount,
+    customPercent: safeUserPercent,
   });
 
   if (!split.valid || split.userShare <= 0) {
@@ -994,7 +1087,7 @@ export function buildSplitTransactionInputs(
     totalAmount: split.totalAmount,
     language,
     peopleCount: split.peopleCount,
-    percent: raw.userPercent,
+    percent: safeUserPercent,
   });
 
   const baseWithCounterparty = counterpartiesRes.label
@@ -1003,16 +1096,19 @@ export function buildSplitTransactionInputs(
   let notedDescription = applySplitNote(baseWithCounterparty, splitNote);
   const warnings = [...c.warnings];
 
-  // Ensure description remains within MAX_MCP_DESCRIPTION_LENGTH after appending split note
-  if (notedDescription.length > MAX_MCP_DESCRIPTION_LENGTH) {
+  // Reserve room for any trailing installment suffix so neither split note nor (i/N) exceeds max length
+  const installmentSuffixReserve = hasInstallments
+    ? ` (${raw.installments}/${raw.installments})`.length
+    : 0;
+  const maxNotedLength = Math.max(1, MAX_MCP_DESCRIPTION_LENGTH - installmentSuffixReserve);
+  if (notedDescription.length > maxNotedLength) {
     const suffixWithSpace = ` ${splitNote}`;
-    const maxBaseLen = Math.max(1, MAX_MCP_DESCRIPTION_LENGTH - suffixWithSpace.length);
+    const maxBaseLen = Math.max(1, maxNotedLength - suffixWithSpace.length);
     const truncatedBase = baseWithCounterparty.slice(0, maxBaseLen).trim();
-    notedDescription = applySplitNote(truncatedBase, splitNote).slice(
-      0,
-      MAX_MCP_DESCRIPTION_LENGTH,
+    notedDescription = applySplitNote(truncatedBase, splitNote).slice(0, maxNotedLength);
+    warnings.push(
+      `Description was shortened to fit split note within ${MAX_MCP_DESCRIPTION_LENGTH} characters`,
     );
-    warnings.push('Description was shortened to fit split note within 200 characters');
   }
 
   if (hasInstallments && raw.installments! >= MIN_MCP_INSTALLMENTS) {
@@ -1026,7 +1122,7 @@ export function buildSplitTransactionInputs(
         cardId: c.cardId,
         autoTag: false,
         count: raw.installments!,
-        mode: raw.installmentMode ?? 'total',
+        mode: safeInstallmentMode,
       },
       ctx,
     );
@@ -1180,8 +1276,8 @@ export function buildBatchTransactionPlan(
       continue;
     }
 
-    const kind: McpBatchItemKind = item.kind ?? 'single';
-    if (!VALID_BATCH_KINDS.has(kind)) {
+    const kind: McpBatchItemKind = item.kind === undefined ? 'single' : item.kind;
+    if (typeof kind !== 'string' || !VALID_BATCH_KINDS.has(kind)) {
       rejected.push({
         index,
         error: `Unsupported batch item kind "${String(kind)}"`,
@@ -1310,6 +1406,23 @@ export function buildTransactionUpdatePatch(
   const warnings: string[] = [];
   const indexes = buildLookupIndexes(ctx);
 
+  const patchRecord = patch as Record<string, unknown>;
+  const immutableFields = [
+    'id',
+    'userId',
+    'deletedAt',
+    'updatedAt',
+    'installmentGroupId',
+    'installmentIndex',
+    'installmentTotal',
+    'debtId',
+  ];
+  for (const field of immutableFields) {
+    if (patchRecord[field] === undefined) continue;
+    if (field === 'id' && patchRecord[field] === existingId) continue;
+    warnings.push(`Ignored immutable field "${field}"`);
+  }
+
   if (patch.amount !== undefined) {
     const amountRes = validateAmount(patch.amount);
     if (!amountRes.ok) {
@@ -1346,60 +1459,68 @@ export function buildTransactionUpdatePatch(
     updatedFields.description = descRes.description;
   }
 
-  if (patch.tagId !== undefined || patch.tagName !== undefined) {
-    const hasTagId = typeof patch.tagId === 'string' && patch.tagId.trim().length > 0;
-    const hasTagName = typeof patch.tagName === 'string' && patch.tagName.trim().length > 0;
+  const patchTagIdRes = validateOptionalStringField(patch.tagId, 'tagId');
+  if (!patchTagIdRes.ok) return fail('invalid_params', patchTagIdRes.error);
+  const patchTagNameRes = validateOptionalStringField(patch.tagName, 'tagName');
+  if (!patchTagNameRes.ok) return fail('invalid_params', patchTagNameRes.error);
 
-    if (!hasTagId && !hasTagName) {
+  if (patchTagIdRes.provided || patchTagNameRes.provided) {
+    if (!patchTagIdRes.value && !patchTagNameRes.value) {
       updatedFields.tagId = '';
     } else {
       const resolvedTag = resolveTagSelection(
         {
-          tagId: patch.tagId,
-          tagName: patch.tagName,
+          tagId: patchTagIdRes.value,
+          tagName: patchTagNameRes.value,
           description: updatedFields.description ?? existing.description ?? '',
           autoTag: false,
         },
         indexes,
         warnings,
       );
-      updatedFields.tagId = resolvedTag.tagId ?? '';
+      if (resolvedTag.tagId) {
+        updatedFields.tagId = resolvedTag.tagId;
+      } else {
+        warnings.push('Existing tag was kept because the requested tag was not found or is deleted');
+      }
     }
   }
 
+  const patchCardIdRes = validateOptionalStringField(patch.cardId, 'cardId');
+  if (!patchCardIdRes.ok) return fail('invalid_params', patchCardIdRes.error);
+  const patchCardNameRes = validateOptionalStringField(patch.cardName, 'cardName');
+  if (!patchCardNameRes.ok) return fail('invalid_params', patchCardNameRes.error);
+
   if (resultingType !== 'credit') {
-    const providedCardId =
-      typeof patch.cardId === 'string' && patch.cardId.trim().length > 0;
-    const providedCardName =
-      typeof patch.cardName === 'string' && patch.cardName.trim().length > 0;
-    if (providedCardId || providedCardName) {
+    if (patchCardIdRes.value || patchCardNameRes.value) {
       warnings.push(`Card ignored because transaction type "${resultingType}" is not "credit"`);
     }
     if (
       existing.cardId != null ||
       patch.type !== undefined ||
-      patch.cardId !== undefined ||
-      patch.cardName !== undefined
+      patchCardIdRes.provided ||
+      patchCardNameRes.provided
     ) {
       updatedFields.cardId = null;
     }
-  } else if (patch.cardId !== undefined || patch.cardName !== undefined) {
-    const hasCardId = typeof patch.cardId === 'string' && patch.cardId.trim().length > 0;
-    const hasCardName = typeof patch.cardName === 'string' && patch.cardName.trim().length > 0;
-
-    if (!hasCardId && !hasCardName) {
+  } else if (patchCardIdRes.provided || patchCardNameRes.provided) {
+    if (!patchCardIdRes.value && !patchCardNameRes.value) {
       updatedFields.cardId = null;
     } else {
       const resolvedCard = resolveCardSelection(
         {
           type: resultingType,
-          cardId: patch.cardId,
-          cardName: patch.cardName,
+          cardId: patchCardIdRes.value,
+          cardName: patchCardNameRes.value,
         },
         indexes,
         warnings,
       );
-      updatedFields.cardId = resolvedCard.cardId;
+      if (resolvedCard.cardId) {
+        updatedFields.cardId = resolvedCard.cardId;
+      } else {
+        warnings.push('Existing credit card was kept because the requested card was not found or is deleted');
+      }
     }
   }
 
@@ -1465,6 +1586,12 @@ export function buildTransactionUpdatePatch(
         );
       }
     } else {
+      if (patch.recurringFrequency === null) {
+        return fail(
+          'invalid_params',
+          'recurringFrequency cannot be cleared while isRecurring is true',
+        );
+      }
       const freq = patch.recurringFrequency ?? existing.recurringFrequency;
       if (!freq || !VALID_FREQUENCIES.has(freq)) {
         return fail(
@@ -1501,6 +1628,12 @@ export function buildTransactionUpdatePatch(
           updatedFields.recurringCount = undefined;
         }
       } else {
+        if (patch.recurringCount === null) {
+          return fail(
+            'invalid_params',
+            'recurringCount cannot be cleared while recurringIndefinite is false',
+          );
+        }
         const nextCount = patch.recurringCount ?? existing.recurringCount;
         if (
           nextCount === undefined ||
@@ -1522,8 +1655,13 @@ export function buildTransactionUpdatePatch(
   }
 
   if (Object.keys(updatedFields).length === 0) {
-    return fail('invalid_params', 'At least one field to update must be provided');
+    return fail(
+      'invalid_params',
+      warnings[0] ?? 'At least one field to update must be provided',
+    );
   }
+
+  updatedFields.updatedAt = resolveNowIso(ctx);
 
   return ok(
     {

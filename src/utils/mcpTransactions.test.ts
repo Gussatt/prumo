@@ -80,6 +80,7 @@ function makeContext(overrides: Partial<McpTransactionContext> = {}): McpTransac
     ],
     existingTransactions: [],
     todayYmd: '2026-05-15',
+    nowIso: '2026-05-15T15:30:00.000Z',
     language: 'pt',
     idGenerator: () => `gen-${++seq}`,
     ...overrides,
@@ -791,6 +792,7 @@ describe('mcpTransactions', () => {
         amount: 160.5,
         tagId: 'tag-transport',
         cardId: null,
+        updatedAt: '2026-05-15T15:30:00.000Z',
       });
     });
 
@@ -855,6 +857,7 @@ describe('mcpTransactions', () => {
         recurringFrequency: 'monthly',
         recurringIndefinite: false,
         recurringCount: 12,
+        updatedAt: '2026-05-15T15:30:00.000Z',
       });
     });
 
@@ -932,6 +935,408 @@ describe('mcpTransactions', () => {
         '2026-04-05',
         '2026-05-05',
       ]);
+    });
+  });
+
+  describe('adversarial review edge cases', () => {
+    it('rejects sub-cent floats, overflow values, and accepts exact IEEE-754 cent sums', () => {
+      const ctx = makeContext();
+      const rejectedAmounts = [
+        0.004,
+        0.005,
+        1.005,
+        10.123,
+        10.129,
+        10.000001,
+        9_999_999_999.985,
+        1e308,
+        Number.MIN_VALUE,
+      ];
+
+      for (const amount of rejectedAmounts) {
+        expect(
+          buildSingleTransactionInput({ amount, type: 'daily', description: 'Sub-cent' }, ctx),
+        ).toMatchObject({ ok: false, code: 'invalid_amount' });
+      }
+
+      for (const amount of [0.1 + 0.2, 1.15, 19.99, 9_999_999_999.99]) {
+        const res = buildSingleTransactionInput(
+          { amount, type: 'income', description: 'Exact float' },
+          ctx,
+        );
+        expect(res.ok).toBe(true);
+      }
+      const sumRes = buildSingleTransactionInput(
+        { amount: 0.1 + 0.2, type: 'income', description: 'Sum' },
+        ctx,
+      );
+      expect(sumRes.ok && sumRes.value.amount).toBe(0.3);
+    });
+
+    it('rejects 2-digit JS year remap (0000-0099) and century non-leap dates, handles 2000-02-29, DST 2018-11-03, and 9999-12-31', () => {
+      const ctx = makeContext();
+      for (const bad of ['0000-01-01', '0050-05-10', '1900-02-29', '2025-02-29']) {
+        expect(
+          buildSingleTransactionInput({ amount: 10, type: 'daily', description: 'Date', date: bad }, ctx),
+        ).toMatchObject({ ok: false, code: 'invalid_date' });
+      }
+
+      const y2k = buildSingleTransactionInput(
+        { amount: 10, type: 'daily', description: 'Y2K', date: '2000-02-29' },
+        ctx,
+      );
+      expect(y2k.ok && y2k.value.date).toBe('2000-02-29');
+
+      // Historical Brazil DST spring-forward boundary (2018-11-04 midnight)
+      const dstRec = buildRecurringTransactionInput(
+        { amount: 20, type: 'expense', description: 'DST', date: '2018-11-03', frequency: 'daily' },
+        ctx,
+      );
+      expect(dstRec.ok && dstRec.value.nextDates).toEqual(['2018-11-03', '2018-11-04', '2018-11-05']);
+
+      expect(
+        buildRecurringTransactionInput(
+          { amount: 20, type: 'expense', description: 'Overflow', date: '9999-12-31', frequency: 'yearly' },
+          ctx,
+        ),
+      ).toMatchObject({ ok: false, code: 'invalid_date' });
+
+      const maxYearRec = buildRecurringTransactionInput(
+        { amount: 20, type: 'expense', description: 'MaxYear', date: '9990-12-31', frequency: 'yearly' },
+        ctx,
+      );
+      expect(maxYearRec.ok && maxYearRec.value.nextDates).toEqual([
+        '9990-12-31',
+        '9991-12-31',
+        '9992-12-31',
+      ]);
+    });
+
+    it('rejects non-plain objects and non-enumerable prototype keys, accepts null-prototype inputs', () => {
+      const ctx = makeContext();
+      for (const badObj of [new Date(), new Map(), []]) {
+        expect(
+          buildSingleTransactionInput(badObj as unknown as Parameters<typeof buildSingleTransactionInput>[0], ctx),
+        ).toMatchObject({ ok: false, code: 'invalid_params' });
+      }
+
+      const nonEnumCtor = { amount: 10, type: 'daily', description: 'X' };
+      Object.defineProperty(nonEnumCtor, 'constructor', { value: 'evil', enumerable: false });
+      expect(
+        buildSingleTransactionInput(nonEnumCtor as unknown as Parameters<typeof buildSingleTransactionInput>[0], ctx),
+      ).toMatchObject({ ok: false, code: 'invalid_params' });
+
+      const nullProtoBad = Object.create(null);
+      nullProtoBad.amount = 10;
+      nullProtoBad.type = 'daily';
+      nullProtoBad.description = 'X';
+      nullProtoBad.__proto__ = { polluted: true };
+      expect(buildSingleTransactionInput(nullProtoBad, ctx)).toMatchObject({
+        ok: false,
+        code: 'invalid_params',
+      });
+
+      const nullProtoGood = Object.create(null);
+      nullProtoGood.amount = 12.5;
+      nullProtoGood.type = 'daily';
+      nullProtoGood.description = 'Clean';
+      expect(buildSingleTransactionInput(nullProtoGood, ctx).ok).toBe(true);
+    });
+
+    it('rejects untrusted runtime types without throwing across single, installment, split, batch, and update builders', () => {
+      const ctx = makeContext();
+
+      // Non-string tag/card fields
+      expect(
+        buildSingleTransactionInput(
+          { amount: 10, type: 'daily', description: 'X', tagId: 123 as unknown as string },
+          ctx,
+        ),
+      ).toMatchObject({ ok: false, code: 'invalid_params' });
+
+      expect(
+        buildSingleTransactionInput(
+          { amount: 10, type: 'credit', description: 'X', cardName: {} as unknown as string },
+          ctx,
+        ),
+      ).toMatchObject({ ok: false, code: 'invalid_params' });
+
+      // Null modes must be rejected instead of silently defaulting
+      expect(
+        buildInstallmentTransactionInputs(
+          { amount: 100, type: 'credit', description: 'X', count: 2, mode: null as unknown as 'total' },
+          ctx,
+        ),
+      ).toMatchObject({ ok: false, code: 'invalid_params' });
+
+      expect(
+        buildSplitTransactionInputs(
+          { amount: 100, type: 'daily', description: 'X', mode: null as unknown as 'equal' },
+          ctx,
+        ),
+      ).toMatchObject({ ok: false, code: 'invalid_params' });
+
+      expect(
+        buildSplitTransactionInputs(
+          {
+            amount: 100,
+            type: 'credit',
+            description: 'X',
+            mode: 'equal',
+            peopleCount: 2,
+            installments: 2,
+            installmentMode: null as unknown as 'total',
+          },
+          ctx,
+        ),
+      ).toMatchObject({ ok: false, code: 'invalid_params' });
+
+      // Previously threw TypeError inside billSplit.parseSplitPercent
+      for (const badPercent of [{ foo: 1 }, ['40%'], true, -0, 'a'.repeat(33), '__proto__']) {
+        expect(
+          buildSplitTransactionInputs(
+            {
+              amount: 100,
+              type: 'daily',
+              description: 'Hotel',
+              mode: 'custom_percent',
+              userPercent: badPercent as unknown as string,
+            },
+            ctx,
+          ),
+        ).toMatchObject({ ok: false, code: 'invalid_params' });
+      }
+
+      // Sub-cent userAmount in custom_amount split
+      for (const badUserAmount of [0.005, 10.129]) {
+        expect(
+          buildSplitTransactionInputs(
+            {
+              amount: 100,
+              type: 'daily',
+              description: 'Conta',
+              mode: 'custom_amount',
+              userAmount: badUserAmount,
+            },
+            ctx,
+          ),
+        ).toMatchObject({ ok: false, code: 'invalid_params' });
+      }
+
+      // Unbounded counterparties array
+      expect(
+        buildSplitTransactionInputs(
+          {
+            amount: 100,
+            type: 'daily',
+            description: 'Festa',
+            mode: 'equal',
+            peopleCount: 2,
+            counterparties: Array.from({ length: 51 }, (_, i) => `P${i}`),
+          },
+          ctx,
+        ),
+      ).toMatchObject({ ok: false, code: 'invalid_params' });
+
+      // Equal split with userAbsorbsRemainder: false sums exactly to total cents
+      const noRemainderRes = buildSplitTransactionInputs(
+        {
+          amount: 100,
+          type: 'daily',
+          description: 'Pizza',
+          mode: 'equal',
+          peopleCount: 3,
+          userAbsorbsRemainder: false,
+        },
+        ctx,
+      );
+      expect(noRemainderRes.ok).toBe(true);
+      if (noRemainderRes.ok) {
+        const shareCentsSum = noRemainderRes.value.split.shares.reduce(
+          (acc, s) => acc + Math.round(s * 100),
+          0,
+        );
+        expect(shareCentsSum).toBe(10000);
+        expect(noRemainderRes.value.split.userShare).toBe(33.33);
+        expect(
+          Math.round(noRemainderRes.value.split.userShare * 100) +
+            Math.round(noRemainderRes.value.split.othersTotal * 100),
+        ).toBe(10000);
+      }
+    });
+
+    it('keeps installment and split+installment descriptions within 200 chars without cutting split notes', () => {
+      const ctx = makeContext({ language: 'pt' });
+      const inst = buildInstallmentTransactionInputs(
+        {
+          amount: 1200,
+          type: 'credit',
+          description: 'A'.repeat(200),
+          count: 12,
+        },
+        ctx,
+      );
+      expect(inst.ok).toBe(true);
+      if (inst.ok) {
+        expect(inst.value.drafts.every((d) => d.description.length <= 200)).toBe(true);
+        expect(inst.value.drafts[11].description.endsWith('(12/12)')).toBe(true);
+        expect(inst.warnings.some((w) => w.includes('shortened'))).toBe(true);
+      }
+
+      const splitInst = buildSplitTransactionInputs(
+        {
+          amount: 1200,
+          type: 'credit',
+          description: 'B'.repeat(195),
+          mode: 'equal',
+          peopleCount: 3,
+          installments: 12,
+        },
+        ctx,
+      );
+      expect(splitInst.ok).toBe(true);
+      if (splitInst.ok) {
+        expect(splitInst.value.drafts.every((d) => d.description.length <= 200)).toBe(true);
+        expect(splitInst.value.drafts[11].description).toContain(splitInst.value.splitNote);
+        expect(splitInst.value.drafts[11].description.endsWith('(12/12)')).toBe(true);
+      }
+    });
+
+    it('guards update patches against immutable field corruption, accidental tag/card wipes, and inconsistent recurrence clears', () => {
+      const ctxNoNow = makeContext({ nowIso: undefined });
+      const existing = makeTx({
+        id: 'tx-credit-rec',
+        type: 'credit',
+        tagId: 'tag-food',
+        cardId: 'card-nubank',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        recurringIndefinite: false,
+        recurringCount: 6,
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      });
+
+      // Immutable/system fields are warned and excluded; updatedAt refreshed even without ctx.nowIso
+      const immRes = buildTransactionUpdatePatch(
+        existing,
+        {
+          amount: 99,
+          id: 'evil-id',
+          userId: 'evil-user',
+          deletedAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2020-01-01T00:00:00.000Z',
+          installmentGroupId: 'grp-evil',
+          installmentIndex: 9,
+          installmentTotal: 9,
+          debtId: 'debt-evil',
+        } as unknown as Parameters<typeof buildTransactionUpdatePatch>[1],
+        ctxNoNow,
+      );
+      expect(immRes.ok).toBe(true);
+      if (immRes.ok) {
+        expect(immRes.value.updatedFields.amount).toBe(99);
+        expect(immRes.value.updatedFields.id).toBeUndefined();
+        expect(immRes.value.updatedFields.userId).toBeUndefined();
+        expect(immRes.value.updatedFields.deletedAt).toBeUndefined();
+        expect(immRes.value.updatedFields.installmentGroupId).toBeUndefined();
+        expect(immRes.value.updatedFields.installmentIndex).toBeUndefined();
+        expect(immRes.value.updatedFields.installmentTotal).toBeUndefined();
+        expect(immRes.value.updatedFields.debtId).toBeUndefined();
+        expect(immRes.value.updatedFields.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+        expect(immRes.value.updatedFields.updatedAt).not.toBe('2020-01-01T00:00:00.000Z');
+        expect(immRes.warnings.length).toBeGreaterThanOrEqual(8);
+      }
+
+      // Only updatedAt is rejected as no editable fields
+      expect(
+        buildTransactionUpdatePatch(
+          existing,
+          { updatedAt: '2020-01-01T00:00:00.000Z' } as unknown as Parameters<typeof buildTransactionUpdatePatch>[1],
+          ctxNoNow,
+        ),
+      ).toMatchObject({ ok: false, code: 'invalid_params' });
+
+      // Non-string tagId/cardId rejected instead of wiping existing values
+      expect(
+        buildTransactionUpdatePatch(existing, { tagId: 123 as unknown as string }, ctxNoNow),
+      ).toMatchObject({ ok: false, code: 'invalid_params' });
+      expect(
+        buildTransactionUpdatePatch(existing, { cardId: {} as unknown as string }, ctxNoNow),
+      ).toMatchObject({ ok: false, code: 'invalid_params' });
+
+      // Unresolved non-empty tag/card preserves existing values with warning
+      const keepRes = buildTransactionUpdatePatch(
+        existing,
+        { amount: 50, tagName: 'NaoExiste', cardId: 'card-deleted' },
+        ctxNoNow,
+      );
+      expect(keepRes.ok).toBe(true);
+      if (keepRes.ok) {
+        expect('tagId' in keepRes.value.updatedFields).toBe(false);
+        expect('cardId' in keepRes.value.updatedFields).toBe(false);
+        expect(keepRes.warnings.some((w) => w.includes('Existing tag was kept'))).toBe(true);
+        expect(keepRes.warnings.some((w) => w.includes('Existing credit card was kept'))).toBe(true);
+      }
+
+      // Lone unresolved tag fails cleanly instead of wiping
+      expect(
+        buildTransactionUpdatePatch(existing, { tagId: 'tag-deleted' }, ctxNoNow),
+      ).toMatchObject({ ok: false, code: 'invalid_params' });
+
+      // Explicit null/blank clears tagId to '' and cardId to null
+      const clearRes = buildTransactionUpdatePatch(
+        existing,
+        { tagId: '   ', cardId: null },
+        ctxNoNow,
+      );
+      expect(clearRes.ok).toBe(true);
+      if (clearRes.ok) {
+        expect(clearRes.value.updatedFields.tagId).toBe('');
+        expect(clearRes.value.updatedFields.cardId).toBeNull();
+      }
+
+      // Cannot clear recurringFrequency while isRecurring stays true or recurringCount while finite
+      expect(
+        buildTransactionUpdatePatch(existing, { recurringFrequency: null }, ctxNoNow),
+      ).toMatchObject({ ok: false, code: 'invalid_params' });
+      expect(
+        buildTransactionUpdatePatch(existing, { recurringCount: null }, ctxNoNow),
+      ).toMatchObject({ ok: false, code: 'invalid_params' });
+    });
+
+    it('handles batch null kind, sparse arrays, duplicate installment groups, max 50 items, and frozen context arrays', () => {
+      const frozenExisting = Object.freeze([Object.freeze(makeTx({ id: 'frz-1' }))]) as Transaction[];
+      const frozenTags = Object.freeze([Object.freeze(makeTag({ id: 'tag-food', name: 'Alimentação' }))]) as Tag[];
+      const frozenCards = Object.freeze([Object.freeze(makeCard({ id: 'card-nubank', name: 'Cartão Nubank' }))]) as CreditCard[];
+      const ctx = makeContext({
+        tags: frozenTags,
+        creditCards: frozenCards,
+        existingTransactions: frozenExisting,
+      });
+
+      const sparse: Array<Parameters<typeof buildBatchTransactionPlan>[0][number]> = [
+        { kind: null as unknown as 'single', amount: 10, type: 'daily', description: 'Null kind' },
+        { kind: 'installment', amount: 100, type: 'credit', date: '2026-05-15', description: 'Bike', count: 3 },
+        { kind: 'installment', amount: 100, type: 'credit', date: '2026-05-15', description: 'Bike', count: 3 },
+      ];
+      sparse[4] = { kind: 'single', amount: 15, type: 'daily', description: 'After hole' };
+
+      const res = buildBatchTransactionPlan(sparse, ctx);
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.value.rejected.map((r) => r.index)).toEqual([0, 3]);
+        expect(res.value.duplicateWarnings).toHaveLength(1);
+        expect(res.value.duplicateWarnings[0].index).toBe(2);
+      }
+
+      const items50 = Array.from({ length: 50 }, (_, i) => ({
+        amount: 10 + i,
+        type: 'daily' as const,
+        date: `2026-05-${String((i % 28) + 1).padStart(2, '0')}`,
+        description: `Unique Item ${i + 1}`,
+      }));
+      const res50 = buildBatchTransactionPlan(items50, ctx);
+      expect(res50.ok && res50.value.drafts).toHaveLength(50);
     });
   });
 });
