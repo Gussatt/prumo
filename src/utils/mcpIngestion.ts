@@ -186,11 +186,16 @@ interface SanitizedContext {
   activeTransactions: Transaction[];
 }
 
+function isDeletedFlag(value: unknown): boolean {
+  if (typeof value === 'string') return value.trim().length > 0;
+  return Boolean(value);
+}
+
 function sanitizeContext(ctx: McpIngestionContext): SanitizedContext {
   const tagMap = new Map<string, Tag>();
   const activeTags: Tag[] = [];
   for (const tag of ctx.tags ?? []) {
-    if (!tag || tag.deletedAt || !tag.id || !isSafeProtoKey(tag.id)) continue;
+    if (!tag || isDeletedFlag(tag.deletedAt) || !tag.id || !isSafeProtoKey(tag.id)) continue;
     if (!tagMap.has(tag.id)) {
       tagMap.set(tag.id, tag);
       activeTags.push(tag);
@@ -207,7 +212,7 @@ function sanitizeContext(ctx: McpIngestionContext): SanitizedContext {
   const cardMap = new Map<string, CreditCard>();
   const activeCards: CreditCard[] = [];
   for (const card of ctx.creditCards ?? []) {
-    if (!card || card.deletedAt || !card.id || !isSafeProtoKey(card.id)) continue;
+    if (!card || isDeletedFlag(card.deletedAt) || !card.id || !isSafeProtoKey(card.id)) continue;
     if (!cardMap.has(card.id)) {
       cardMap.set(card.id, card);
       activeCards.push(card);
@@ -216,8 +221,10 @@ function sanitizeContext(ctx: McpIngestionContext): SanitizedContext {
 
   const activeTransactions: Transaction[] = [];
   for (const tx of ctx.existingTransactions ?? []) {
-    if (!tx || tx.deletedAt || !tx.id || tx.id.startsWith('virtual-')) continue;
-    if (!isSafeProtoKey(tx.id)) continue;
+    if (!tx || isDeletedFlag(tx.deletedAt)) continue;
+    const trimmedId = typeof tx.id === 'string' ? tx.id.trim() : '';
+    if (!trimmedId || trimmedId.startsWith('virtual-') || trimmedId.includes('__occ_')) continue;
+    if (!isSafeProtoKey(trimmedId)) continue;
     activeTransactions.push(tx);
   }
 
@@ -253,11 +260,75 @@ const RECURRING_PATTERNS: {
 
 const RECURRING_COUNT_RE = /(?:^|\s)(\d{1,3})x(?=\s|$)/i;
 const SPLIT_KEYWORD_RE =
-  /(?:^|\s)(?:dividir(?:\s+(?:em|por))?|div\.?|split(?:\s+(?:by|into))?)\s+(\d{1,2})(?=\s|$)/i;
+  /(?:^|\s)(?:dividir(?:\s+(?:em|por))?|div\.?|split(?:\s+(?:by|into))?)\s+([+-]?\d+(?:[.,]\d+)?|NaN|Infinity)(?=\s|$)/i;
 const SPLIT_SLASH_RE = /(?:^|\s)\/(\d{1,2})(?=\s|$)/i;
 
-function extractQuickTextCues(raw: string): {
+const ISO_DATE_CUE_RE = /(?:^|\s)(?:(?:em|no\s+dia|dia|on)\s+)?(\d{4}-\d{2}-\d{2})(?=\s|$)/gi;
+const BR_FULL_DATE_CUE_RE =
+  /(?:^|\s)(?:(?:em|no\s+dia|dia|on)\s+)?(\d{2})\/(\d{2})\/(\d{4})(?=\s|$)/gi;
+const BR_SHORT_DATE_CUE_RE =
+  /(?:^|\s)(?:(?:em|no\s+dia|dia|on)\s+)?(\d{2})\/(\d{2})(?=\s|$)/gi;
+
+function extractQuickTextDate(
+  raw: string,
+  todayYmd: string,
+): { cleanedText: string; dateYmd: string } {
+  const stripMatch = (input: string, index: number, length: number): string =>
+    `${input.slice(0, index)} ${input.slice(index + length)}`;
+
+  ISO_DATE_CUE_RE.lastIndex = 0;
+  for (let match = ISO_DATE_CUE_RE.exec(raw); match !== null; match = ISO_DATE_CUE_RE.exec(raw)) {
+    const candidate = match[1];
+    if (isValidDateKey(candidate)) {
+      return {
+        cleanedText: stripMatch(raw, match.index, match[0].length),
+        dateYmd: candidate,
+      };
+    }
+  }
+
+  BR_FULL_DATE_CUE_RE.lastIndex = 0;
+  for (
+    let match = BR_FULL_DATE_CUE_RE.exec(raw);
+    match !== null;
+    match = BR_FULL_DATE_CUE_RE.exec(raw)
+  ) {
+    const candidate = `${match[3]}-${match[2]}-${match[1]}`;
+    if (isValidDateKey(candidate)) {
+      return {
+        cleanedText: stripMatch(raw, match.index, match[0].length),
+        dateYmd: candidate,
+      };
+    }
+  }
+
+  const fallbackYear = todayYmd.slice(0, 4);
+  BR_SHORT_DATE_CUE_RE.lastIndex = 0;
+  for (
+    let match = BR_SHORT_DATE_CUE_RE.exec(raw);
+    match !== null;
+    match = BR_SHORT_DATE_CUE_RE.exec(raw)
+  ) {
+    const beforeToken = raw.slice(0, match.index).trimEnd();
+    if (/\bparcela$/i.test(beforeToken)) continue;
+    const candidate = `${fallbackYear}-${match[2]}-${match[1]}`;
+    if (isValidDateKey(candidate)) {
+      return {
+        cleanedText: stripMatch(raw, match.index, match[0].length),
+        dateYmd: candidate,
+      };
+    }
+  }
+
+  return { cleanedText: raw, dateYmd: todayYmd };
+}
+
+function extractQuickTextCues(
+  raw: string,
+  todayYmd: string,
+): {
   cleanedText: string;
+  dateYmd: string;
   recurring: McpQuickTextRecurring | null;
   split: McpQuickTextSplit | null;
 } {
@@ -266,9 +337,13 @@ function extractQuickTextCues(raw: string): {
   let split: McpQuickTextSplit | null = null;
 
   for (const { re, frequency } of RECURRING_PATTERNS) {
-    const match = re.exec(working);
+    let match = re.exec(working);
     if (match) {
-      working = `${working.slice(0, match.index)} ${working.slice(match.index + match[0].length)}`;
+      while (match) {
+        working = `${working.slice(0, match.index)} ${working.slice(match.index + match[0].length)}`;
+        match = re.exec(working);
+      }
+
       let count: number | null = null;
       let indefinite = true;
 
@@ -289,18 +364,25 @@ function extractQuickTextCues(raw: string): {
     }
   }
 
+  const dateExtracted = extractQuickTextDate(working, todayYmd);
+  working = dateExtracted.cleanedText;
+
   const keywordSplitMatch = SPLIT_KEYWORD_RE.exec(working);
   if (keywordSplitMatch) {
-    const peopleCount = Number.parseInt(keywordSplitMatch[1], 10);
-    if (
-      Number.isFinite(peopleCount) &&
-      peopleCount >= MIN_SPLIT_PEOPLE &&
-      peopleCount <= MAX_SPLIT_PEOPLE
-    ) {
-      split = { mode: 'equal', peopleCount };
-      working = `${working.slice(0, keywordSplitMatch.index)} ${working.slice(
-        keywordSplitMatch.index + keywordSplitMatch[0].length,
-      )}`;
+    const rawCount = keywordSplitMatch[1];
+    // Always strip the explicit split keyword cue so out-of-range/invalid counts never become the amount
+    working = `${working.slice(0, keywordSplitMatch.index)} ${working.slice(
+      keywordSplitMatch.index + keywordSplitMatch[0].length,
+    )}`;
+    if (/^\d+$/.test(rawCount)) {
+      const peopleCount = Number.parseInt(rawCount, 10);
+      if (
+        Number.isFinite(peopleCount) &&
+        peopleCount >= MIN_SPLIT_PEOPLE &&
+        peopleCount <= MAX_SPLIT_PEOPLE
+      ) {
+        split = { mode: 'equal', peopleCount };
+      }
     }
   } else {
     const slashSplitMatch = SPLIT_SLASH_RE.exec(working);
@@ -321,6 +403,7 @@ function extractQuickTextCues(raw: string): {
 
   return {
     cleanedText: working.replace(/\s+/g, ' ').trim(),
+    dateYmd: dateExtracted.dateYmd,
     recurring,
     split,
   };
@@ -331,17 +414,31 @@ export function parseMcpQuickText(
   ctx: McpIngestionContext,
 ): McpQuickTextResult | null {
   if (typeof text !== 'string') return null;
-  const trimmed = text.trim();
-  if (!trimmed || trimmed.startsWith('/')) return null;
+  const rawTrimmed = text.trim();
+  const normalized = rawTrimmed.normalize('NFC');
+  if (!normalized || normalized.startsWith('/')) return null;
 
   const safeCtx = sanitizeContext(ctx);
   if (!isValidDateKey(safeCtx.todayYmd)) return null;
 
-  const { cleanedText, recurring, split } = extractQuickTextCues(trimmed);
+  const { cleanedText, dateYmd, recurring, split } = extractQuickTextCues(
+    normalized,
+    safeCtx.todayYmd,
+  );
   if (!cleanedText) return null;
 
-  const parsed = parseQuickTextPurchase(cleanedText, {
-    todayYmd: safeCtx.todayYmd,
+  // Guard against upstream parseFlexibleAmount treating "0.004" as Brazilian thousands ("4")
+  const safeText = cleanedText.replace(
+    /(^|\s)(R\$\s*)?(0\.\d{3,})(?=\s|$)/gi,
+    (_full, ws: string, prefix: string | undefined, num: string) => {
+      const value = Number(num);
+      const rounded = Number.isFinite(value) ? Math.round(value * 100) / 100 : 0;
+      return `${ws}${prefix ?? ''}${rounded.toFixed(2)}`;
+    },
+  );
+
+  const parsed = parseQuickTextPurchase(safeText, {
+    todayYmd: dateYmd,
     defaultType: safeCtx.defaultType,
   });
   if (!parsed) return null;
@@ -371,17 +468,33 @@ export function parseMcpQuickText(
     installments: parsed.installments ?? null,
     recurring,
     split,
-    rawText: trimmed,
+    rawText: rawTrimmed,
   };
 }
 
 const SUMMARY_LINE_RE =
-  /^(?:sub[\s-]*total|total(?:\s+(?:geral|a\s+pagar|liquido|bruto|compra|nota|itens))?|troco|desconto(?:s)?|saldo(?:\s+(?:anterior|inicial|final|atual|disponivel|bloqueado|do\s+dia))?|valor\s+total|valor\s+a\s+pagar)(?:\b|\s|:|-|$)/i;
+  /^(?:sub[\s-]*total|total(?:\s+(?:geral|a\s+pagar|liquido|bruto|compra|nota|itens))?|troco|desconto(?:s)?|acrescimo(?:s)?|saldo(?:\s+(?:anterior|inicial|final|atual|disponivel|bloqueado|do\s+dia))?|valor\s+(?:total|a\s+pagar|recebido|pago)|dinheiro|forma\s+de\s+pagamento|pago\s+em)(?:\b|\s|:|-|$)/i;
+
+const METADATA_LINE_RE =
+  /^(?:cnpj|cpf|cep|tel(?:efone)?|fone|celular|nfc-?e|nf-?e|sat|coo|ccf|protocolo|chave(?:\s+de\s+acesso)?|i\.?e\.?|i\.?m\.?|insc(?:ricao)?\.?\s+(?:estadual|municipal)|data(?:\s+emissao)?(?:\s*:|\s+\d)|hora(?:\s*:|\s+\d)|emissao(?:\s*:|\s+\d)|operador\s*:|pdv\s*:|caixa\s*:)(?:\b|\s|:|-|$)/i;
+
+const ADDRESS_LINE_RE =
+  /^(?:rua|av\.?|avenida|alameda|travessa|rod\.?|rodovia|estrada|praca)\s+[^,\n]+,\s*\d+(?:\s|$)/i;
+
+const PRICE_HINT_RE = /r\$|\d+[.,]\d{2}(?!\d)/i;
 
 function isSummaryReceiptLine(line: string): boolean {
   const cleaned = normalizeForLineCheck(line.replace(/^[\s•*–—-]+/, ''));
   if (!cleaned) return false;
   return SUMMARY_LINE_RE.test(cleaned);
+}
+
+function isMetadataReceiptLine(line: string): boolean {
+  const cleaned = normalizeForLineCheck(line.replace(/^[\s•*–—-]+/, ''));
+  if (!cleaned) return false;
+  if (METADATA_LINE_RE.test(cleaned)) return true;
+  if (ADDRESS_LINE_RE.test(cleaned) && !PRICE_HINT_RE.test(cleaned)) return true;
+  return false;
 }
 
 function stripReceiptLinePrefix(line: string): string {
@@ -417,7 +530,7 @@ function extractRawJsonItemsArray(rawText: string): unknown[] | null {
     }
   }
 
-  if (!obj || !Array.isArray(obj.items)) return null;
+  if (!obj || !Object.hasOwn(obj, 'items') || !Array.isArray(obj.items)) return null;
   return obj.items;
 }
 
@@ -429,7 +542,11 @@ function toReceiptCandidate(
     return null;
   }
 
-  const resolved = resolveTagAndCard(item, {
+  // Keep explicit income entries as income so a stray suggestedCardName never flips them to credit
+  const safeItem: ExtractedPurchaseItem =
+    item.type === 'income' ? { ...item, suggestedCardName: null } : item;
+
+  const resolved = resolveTagAndCard(safeItem, {
     tags: ctx.activeTags,
     tagKeywords: ctx.activeKeywords,
     creditCards: ctx.activeCards,
@@ -494,7 +611,7 @@ export function parseMcpReceiptText(
     };
   }
 
-  const trimmed = rawText.trim();
+  const trimmed = rawText.normalize('NFC').trim();
   const parserCtx: ReceiptParseContext = {
     todayYmd: safeCtx.todayYmd,
     defaultType: safeCtx.defaultType,
@@ -507,7 +624,25 @@ export function parseMcpReceiptText(
   if (trimmed.includes('{') && trimmed.includes('"items"')) {
     const rawItemsArray = extractRawJsonItemsArray(trimmed);
     if (rawItemsArray !== null) {
-      const aiParsed = parseAiReceiptResponse(trimmed, {
+      let jsonForParser = trimmed;
+      let needsSanitize = false;
+      const sanitizedItems = rawItemsArray.map((rawEntry) => {
+        if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+          return rawEntry;
+        }
+        const entry = rawEntry as Record<string, unknown>;
+        if (typeof entry.amount === 'string' && /^\s*(?:R\$\s*)?0\.\d{3,}\s*$/i.test(entry.amount)) {
+          needsSanitize = true;
+          const rounded = Math.round(Number(entry.amount.replace(/R\$/gi, '').trim()) * 100) / 100;
+          return { ...entry, amount: rounded };
+        }
+        return rawEntry;
+      });
+      if (needsSanitize) {
+        jsonForParser = JSON.stringify({ items: sanitizedItems });
+      }
+
+      const aiParsed = parseAiReceiptResponse(jsonForParser, {
         todayYmd: safeCtx.todayYmd,
         defaultType: safeCtx.defaultType,
       });
@@ -525,7 +660,11 @@ export function parseMcpReceiptText(
       if (candidates.length >= MAX_RECEIPT_ITEMS && rawItemsArray.length > MAX_RECEIPT_ITEMS) {
         for (const rawEntry of rawItemsArray) {
           if (!rawEntry || typeof rawEntry !== 'object') continue;
-          const amt = parseFlexibleAmount((rawEntry as Record<string, unknown>).amount);
+          const rawAmt = (rawEntry as Record<string, unknown>).amount;
+          const amt =
+            typeof rawAmt === 'string' && /^\s*(?:R\$\s*)?0\.\d{3,}\s*$/i.test(rawAmt)
+              ? Math.round(Number(rawAmt.replace(/R\$/gi, '').trim()) * 100) / 100
+              : parseFlexibleAmount(rawAmt);
           if (amt !== null && isValidPositiveMoney(amt)) {
             validTotalInRaw += 1;
             if (validTotalInRaw > MAX_RECEIPT_ITEMS) break;
@@ -571,6 +710,11 @@ export function parseMcpReceiptText(
   for (const rawLine of nonEmptyLines) {
     if (isSummaryReceiptLine(rawLine)) {
       hadSummaryLine = true;
+      skippedLines += 1;
+      continue;
+    }
+
+    if (isMetadataReceiptLine(rawLine)) {
       skippedLines += 1;
       continue;
     }
@@ -672,6 +816,13 @@ export function parseMcpBankStatement(
       ok: false,
       code: 'invalid_date',
       error: `Invalid toDate "${String(options.toDate)}"; expected YYYY-MM-DD.`,
+    };
+  }
+  if (options?.fromDate && options?.toDate && options.fromDate > options.toDate) {
+    return {
+      ok: false,
+      code: 'invalid_date',
+      error: `Invalid date range: fromDate "${options.fromDate}" is after toDate "${options.toDate}".`,
     };
   }
 
@@ -826,6 +977,15 @@ export function queryMcpTransactions(
       truncated: false,
     };
   }
+  if (params.fromDate && params.toDate && params.fromDate > params.toDate) {
+    return {
+      ok: false,
+      error: `Invalid date range: fromDate "${params.fromDate}" is after toDate "${params.toDate}".`,
+      hits: [],
+      totalMatched: 0,
+      truncated: false,
+    };
+  }
 
   const safeCtx = sanitizeContext(ctx);
   const limit = clampInt(params.limit, DEFAULT_QUERY_LIMIT, 1, MAX_QUERY_LIMIT);
@@ -836,8 +996,14 @@ export function queryMcpTransactions(
     if (params.fromDate && (!dateKey || dateKey < params.fromDate)) return false;
     if (params.toDate && (!dateKey || dateKey > params.toDate)) return false;
     if (params.type && tx.type !== params.type) return false;
-    if (params.tagId !== undefined && tx.tagId !== params.tagId) return false;
-    if (params.cardId !== undefined && (tx.cardId ?? null) !== params.cardId) return false;
+    if (params.tagId !== undefined) {
+      if (params.tagId !== '' && !isSafeProtoKey(params.tagId)) return false;
+      if (tx.tagId !== params.tagId) return false;
+    }
+    if (params.cardId !== undefined) {
+      if (params.cardId !== '' && !isSafeProtoKey(params.cardId)) return false;
+      if ((tx.cardId ?? null) !== params.cardId) return false;
+    }
     return true;
   };
 
