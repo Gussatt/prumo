@@ -149,6 +149,7 @@ function WebDocumentTitle() {
     else if (pathname === '/daily-calculation') section = t('daily_calc.title');
     else if (pathname === '/credit-cards') section = t('routes.cards');
     else if (pathname === '/telegram') section = t('telegram.title');
+    else if (pathname === '/mcp') section = t('mcp.title');
     else if (pathname === '/annual-report') section = t('annual.title');
     else if (pathname === '/recurring') section = t('bills_cal.title');
     else if (pathname === '/transactions') section = t('routes.transactions');
@@ -191,6 +192,7 @@ function RootNavigator() {
         <Stack.Screen name="daily-calculation" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="credit-cards" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="telegram" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="mcp" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="annual-report" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="recurring" options={{ animation: 'slide_from_right' }} />
       </Stack>
