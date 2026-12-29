@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
@@ -59,6 +60,38 @@ const {
   serializeBackupJson,
 } = await import('../src/utils/mcpLocalStore.ts');
 
+const LOCALHOST_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+function redactSecrets(message, token) {
+  let out = String(message ?? '');
+  if (token) {
+    out = out.split(token).join('[REDACTED]');
+  }
+  out = out.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]');
+  out = out.replace(/prm_[A-Za-z0-9_-]+/g, 'prm_[REDACTED]');
+  return out;
+}
+
+function isJsonRpcEnvelope(value) {
+  if (Array.isArray(value)) {
+    return (
+      value.length > 0 &&
+      value.every(
+        (entry) =>
+          entry !== null &&
+          typeof entry === 'object' &&
+          !Array.isArray(entry) &&
+          entry.jsonrpc === '2.0',
+      )
+    );
+  }
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    value.jsonrpc === '2.0'
+  );
+}
+
 function printHelp() {
   const usage = [
     'Prumo MCP stdio server (Node 22, zero external dependencies)',
@@ -77,6 +110,17 @@ function printHelp() {
     '  --help, -h        Show this help message and exit',
   ].join('\n');
   process.stdout.write(`${usage}\n`);
+}
+
+function readFlagValue(argv, index, flagName) {
+  if (index + 1 >= argv.length) {
+    throw new Error(`Missing value for ${flagName}`);
+  }
+  const value = argv[index + 1];
+  if (value.startsWith('--')) {
+    throw new Error(`Missing value for ${flagName}`);
+  }
+  return value;
 }
 
 function parseCliArgs(argv) {
@@ -101,7 +145,8 @@ function parseCliArgs(argv) {
       continue;
     }
     if (arg === '--backup') {
-      parsed.backup = argv[++i] ?? '';
+      parsed.backup = readFlagValue(argv, i, '--backup');
+      i += 1;
       continue;
     }
     if (arg.startsWith('--backup=')) {
@@ -109,7 +154,8 @@ function parseCliArgs(argv) {
       continue;
     }
     if (arg === '--scopes') {
-      parsed.scopes = argv[++i] ?? '';
+      parsed.scopes = readFlagValue(argv, i, '--scopes');
+      i += 1;
       continue;
     }
     if (arg.startsWith('--scopes=')) {
@@ -117,7 +163,8 @@ function parseCliArgs(argv) {
       continue;
     }
     if (arg === '--url') {
-      parsed.url = argv[++i] ?? '';
+      parsed.url = readFlagValue(argv, i, '--url');
+      i += 1;
       continue;
     }
     if (arg.startsWith('--url=')) {
@@ -125,7 +172,8 @@ function parseCliArgs(argv) {
       continue;
     }
     if (arg === '--token') {
-      parsed.token = argv[++i] ?? '';
+      parsed.token = readFlagValue(argv, i, '--token');
+      i += 1;
       continue;
     }
     if (arg.startsWith('--token=')) {
@@ -133,14 +181,15 @@ function parseCliArgs(argv) {
       continue;
     }
     if (arg === '--today') {
-      parsed.today = argv[++i] ?? '';
+      parsed.today = readFlagValue(argv, i, '--today');
+      i += 1;
       continue;
     }
     if (arg.startsWith('--today=')) {
       parsed.today = arg.slice('--today='.length);
       continue;
     }
-    throw new Error(`Unknown CLI argument: ${arg}`);
+    throw new Error(`Unknown CLI argument: ${arg.startsWith('--token=') ? '--token=[REDACTED]' : arg}`);
   }
 
   return parsed;
@@ -168,26 +217,34 @@ function atomicWriteFile(targetPath, content) {
   const resolved = path.resolve(targetPath);
   const dir = path.dirname(resolved);
   fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${resolved}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 10)}`;
-  const fd = fs.openSync(tmpPath, 'w', 0o600);
+  const tmpPath = `${resolved}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
+  const fd = fs.openSync(tmpPath, 'wx', 0o600);
+  let closed = false;
+  let renamed = false;
   try {
     fs.writeFileSync(fd, content, 'utf8');
     fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    closed = true;
+    fs.renameSync(tmpPath, resolved);
+    renamed = true;
   } catch (err) {
-    try {
-      fs.closeSync(fd);
-    } catch {
-      // ignore close error on failure path
+    if (!closed) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close error on failure path
+      }
     }
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // ignore cleanup error
+    if (!renamed) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup error
+      }
     }
     throw err;
   }
-  fs.closeSync(fd);
-  fs.renameSync(tmpPath, resolved);
 }
 
 function writeJsonRpcLine(response) {
@@ -285,10 +342,13 @@ async function runRemoteBridgeMode(opts) {
   try {
     targetUrl = new URL(opts.url);
   } catch {
-    throw new Error(`Invalid --url "${opts.url}"`);
+    throw new Error('Invalid remote --url (expected https:// URL)');
   }
   if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
-    throw new Error('Remote --url must use http:// or https://');
+    throw new Error('Remote --url must use https:// (or http:// for localhost only)');
+  }
+  if (targetUrl.protocol === 'http:' && !LOCALHOST_HOSTNAMES.has(targetUrl.hostname.toLowerCase())) {
+    throw new Error('Plaintext http:// is only allowed for localhost; use https:// for remote hosts');
   }
   if (!opts.token) {
     throw new Error('Remote bridge mode requires --token or PRUMO_MCP_TOKEN');
@@ -327,6 +387,7 @@ async function runRemoteBridgeMode(opts) {
           Authorization: `Bearer ${opts.token}`,
         },
         body: trimmed,
+        signal: AbortSignal.timeout(60_000),
       });
 
       if (res.status === 202 || res.status === 204) {
@@ -349,6 +410,24 @@ async function runRemoteBridgeMode(opts) {
 
       try {
         const jsonBody = JSON.parse(bodyText);
+        if (!res.ok && !isJsonRpcEnvelope(jsonBody)) {
+          if (hasId) {
+            const rawDetail =
+              jsonBody && typeof jsonBody === 'object' && typeof jsonBody.error === 'string'
+                ? `: ${jsonBody.error}`
+                : jsonBody && typeof jsonBody === 'object' && typeof jsonBody.message === 'string'
+                  ? `: ${jsonBody.message}`
+                  : '';
+            writeJsonRpcLine(
+              createJsonRpcError(
+                reqId,
+                JSON_RPC_ERRORS.INTERNAL_ERROR,
+                redactSecrets(`Remote MCP endpoint returned HTTP ${res.status}${rawDetail}`, opts.token),
+              ),
+            );
+          }
+          continue;
+        }
         writeJsonRpcLine(jsonBody);
       } catch {
         if (hasId) {
@@ -363,9 +442,13 @@ async function runRemoteBridgeMode(opts) {
       }
     } catch (err) {
       if (hasId) {
-        const message = err instanceof Error ? err.message : 'Remote MCP request failed';
+        const rawMessage = err instanceof Error ? err.message : 'Remote MCP request failed';
         writeJsonRpcLine(
-          createJsonRpcError(reqId, JSON_RPC_ERRORS.INTERNAL_ERROR, message),
+          createJsonRpcError(
+            reqId,
+            JSON_RPC_ERRORS.INTERNAL_ERROR,
+            redactSecrets(rawMessage, opts.token),
+          ),
         );
       }
     }
@@ -397,7 +480,7 @@ async function main() {
 }
 
 main().catch((err) => {
-  const msg = err instanceof Error ? err.message : String(err);
+  const msg = redactSecrets(err instanceof Error ? err.message : String(err), process.env.PRUMO_MCP_TOKEN ?? '');
   process.stderr.write(`prumo-mcp-stdio error: ${msg}\n`);
   process.exit(1);
 });

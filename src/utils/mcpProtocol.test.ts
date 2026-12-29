@@ -784,6 +784,285 @@ describe('mcpProtocol', () => {
       expect(replay.data.idempotentReplay).toBe(true);
       expect(store.exportBackup().transactions).toHaveLength(1);
     });
+
+    it('filters tools/list by allowedScopes and gates resources/prompts when write-only', async () => {
+      const { server: readOnly } = createTestHarness({ allowedScopes: ['read'] });
+      const roToolsRes = await readOnly.handleMessage({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/list',
+      });
+      const roTools = (roToolsRes?.result as { tools: typeof PRUMO_MCP_TOOLS }).tools;
+      expect(roTools.map((t) => t.name)).toEqual(['list_tags_and_cards', 'list_transactions']);
+
+      const { server: writeOnly } = createTestHarness({ allowedScopes: ['write'] });
+      const woToolsRes = await writeOnly.handleMessage({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/list',
+      });
+      const woTools = (woToolsRes?.result as { tools: typeof PRUMO_MCP_TOOLS }).tools;
+      expect(woTools).toHaveLength(10);
+      expect(woTools.some((t) => t.name === 'list_transactions')).toBe(false);
+
+      const woListTx = parseToolPayload(
+        await writeOnly.handleMessage({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: { name: 'list_transactions', arguments: {} },
+        }),
+      );
+      expect(woListTx.isError).toBe(true);
+      expect(woListTx.data.code).toBe('forbidden_scope');
+
+      const woResList = await writeOnly.handleMessage({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'resources/list',
+      });
+      expect((woResList?.result as { resources: unknown[] }).resources).toEqual([]);
+
+      const woResRead = await writeOnly.handleMessage({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'resources/read',
+        params: { uri: 'prumo://tags' },
+      });
+      expect(woResRead?.error?.code).toBe(JSON_RPC_ERRORS.INVALID_REQUEST);
+
+      const woPromptsList = await writeOnly.handleMessage({
+        jsonrpc: '2.0',
+        id: 6,
+        method: 'prompts/list',
+      });
+      expect((woPromptsList?.result as { prompts: unknown[] }).prompts).toEqual([]);
+
+      const woPromptGet = await writeOnly.handleMessage({
+        jsonrpc: '2.0',
+        id: 7,
+        method: 'prompts/get',
+        params: { name: 'log-expense-from-text', arguments: { text: 'cafe 10' } },
+      });
+      expect(woPromptGet?.error?.code).toBe(JSON_RPC_ERRORS.INVALID_REQUEST);
+    });
+
+    it('handles malformed JSON-RPC batches, numeric methods, invalid ids, nested proto keys, and id-bearing notifications', async () => {
+      const { server } = createTestHarness();
+
+      expect((await server.handleMessage([]))?.error?.code).toBe(JSON_RPC_ERRORS.INVALID_REQUEST);
+      expect(
+        (await server.handleMessage([{ jsonrpc: '2.0', id: 1, method: 'ping' }]))?.error?.code,
+      ).toBe(JSON_RPC_ERRORS.INVALID_REQUEST);
+      expect((await server.handleMessage(null))?.error?.code).toBe(JSON_RPC_ERRORS.INVALID_REQUEST);
+      expect((await server.handleMessage('ping'))?.error?.code).toBe(JSON_RPC_ERRORS.INVALID_REQUEST);
+      expect(
+        (await server.handleMessage({ jsonrpc: '2.0', id: 1, method: 123 }))?.error?.code,
+      ).toBe(JSON_RPC_ERRORS.INVALID_REQUEST);
+      expect(
+        (await server.handleMessage({ jsonrpc: '2.0', id: true, method: 'ping' }))?.error?.code,
+      ).toBe(JSON_RPC_ERRORS.INVALID_REQUEST);
+      expect(
+        (await server.handleMessage({ jsonrpc: '2.0', id: Number.NaN, method: 'ping' }))?.error?.code,
+      ).toBe(JSON_RPC_ERRORS.INVALID_REQUEST);
+      expect(
+        (await server.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call' }))?.error?.code,
+      ).toBe(JSON_RPC_ERRORS.INVALID_PARAMS);
+
+      // Notification method with an explicit id is a request in JSON-RPC 2.0 and must respond
+      expect(
+        (await server.handleMessage({ jsonrpc: '2.0', id: 99, method: 'notifications/initialized' }))
+          ?.error?.code,
+      ).toBe(JSON_RPC_ERRORS.METHOD_NOT_FOUND);
+
+      // Deep nested __proto__ key inside batch_add_transactions items
+      const nestedProtoLine =
+        '{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"batch_add_transactions","arguments":{"items":[{"amount":10,"type":"daily","description":"Test","__proto__":{"polluted":true}}]}}}';
+      expect((await server.handleJsonLine(nestedProtoLine))?.error?.code).toBe(
+        JSON_RPC_ERRORS.INVALID_PARAMS,
+      );
+    });
+
+    it('prevents dryRun flag from bypassing idempotency on non-dryRun tools and keeps dryRun out of idempotency/audit', async () => {
+      const { store, server } = createTestHarness();
+
+      // dryRun on add_transaction must NOT bypass idempotency replay
+      const first = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: 'add_transaction',
+            arguments: {
+              amount: 20,
+              type: 'daily',
+              description: 'Padaria A',
+              dryRun: true,
+              idempotencyKey: 'strict-key',
+            },
+          },
+        }),
+      );
+      expect(first.isError).toBe(false);
+      expect(store.exportBackup().transactions).toHaveLength(1);
+
+      const second = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: {
+            name: 'add_transaction',
+            arguments: {
+              amount: 20,
+              type: 'daily',
+              description: 'Padaria A',
+              dryRun: true,
+              idempotencyKey: 'strict-key',
+            },
+          },
+        }),
+      );
+      expect(second.data.idempotentReplay).toBe(true);
+      expect(store.exportBackup().transactions).toHaveLength(1);
+
+      // dryRun on batch_add_transactions & import_bank_statement must NOT pollute idempotency or audit log
+      const auditCountBefore = store.getAuditLog().length;
+      await server.handleMessage({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'batch_add_transactions',
+          arguments: {
+            dryRun: true,
+            idempotencyKey: 'batch-key',
+            items: [{ amount: 55, type: 'daily', description: 'Mercado' }],
+          },
+        },
+      });
+      await server.handleMessage({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: {
+          name: 'import_bank_statement',
+          arguments: {
+            dryRun: true,
+            idempotencyKey: 'stmt-key',
+            content: 'date,description,amount\n2026-12-20,Cafe,-12.00',
+          },
+        },
+      });
+      expect(store.getAuditLog()).toHaveLength(auditCountBefore);
+      expect(await store.checkIdempotency('batch-key')).toBeNull();
+      expect(await store.checkIdempotency('stmt-key')).toBeNull();
+    });
+
+    it('supports import_bank_statement skipDuplicates: false, validates limit/cardId/dates, and handles insert conflicts', async () => {
+      const { store, server } = createTestHarness();
+      const csv = 'date,description,amount\n2026-12-20,Padaria Test,-18.00';
+
+      const first = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'import_bank_statement', arguments: { content: csv } },
+        }),
+      );
+      expect(first.data.importedCount).toBe(1);
+
+      // Without passing includeDuplicates: true, skipDuplicates: false must still import duplicate rows
+      const forced = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: {
+            name: 'import_bank_statement',
+            arguments: { content: csv, skipDuplicates: false },
+          },
+        }),
+      );
+      expect(forced.isError).toBe(false);
+      expect(forced.data.duplicateCount).toBe(1);
+      expect(forced.data.importedCount).toBe(1);
+      expect(store.exportBackup().transactions).toHaveLength(2);
+
+      // Invalid limit / cardId / fromDate rejected cleanly
+      const badLimit = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: { name: 'import_bank_statement', arguments: { content: csv, limit: 201 } },
+        }),
+      );
+      expect(badLimit.isError).toBe(true);
+      expect(badLimit.data.code).toBe('invalid_params');
+
+      const badCard = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 4,
+          method: 'tools/call',
+          params: { name: 'import_bank_statement', arguments: { content: csv, cardId: 123 } },
+        }),
+      );
+      expect(badCard.isError).toBe(true);
+      expect(badCard.data.code).toBe('invalid_params');
+
+      // quick_add_text installment-only routing
+      const instOnly = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 5,
+          method: 'tools/call',
+          params: { name: 'quick_add_text', arguments: { text: 'notebook 3000 10x nubank' } },
+        }),
+      );
+      expect(instOnly.isError).toBe(false);
+      expect(instOnly.data.mode).toBe('installment');
+      expect((instOnly.data.transactions as Transaction[])).toHaveLength(10);
+
+      // insert_conflict returned instead of ok: true with transaction: null on colliding idGenerator
+      const collidingStore = createInMemoryMcpStore();
+      const collidingServer = createPrumoMcpServer({
+        storage: collidingStore,
+        todayYmd: '2026-12-29',
+        nowIso: '2026-12-29T15:00:00.000Z',
+        idGenerator: () => 'fixed-id',
+      });
+      const okInsert = parseToolPayload(
+        await collidingServer.handleMessage({
+          jsonrpc: '2.0',
+          id: 6,
+          method: 'tools/call',
+          params: {
+            name: 'add_transaction',
+            arguments: { amount: 10, type: 'daily', description: 'First' },
+          },
+        }),
+      );
+      expect(okInsert.isError).toBe(false);
+
+      const conflictInsert = parseToolPayload(
+        await collidingServer.handleMessage({
+          jsonrpc: '2.0',
+          id: 7,
+          method: 'tools/call',
+          params: {
+            name: 'add_transaction',
+            arguments: { amount: 10, type: 'daily', description: 'Collision', idempotencyKey: 'col-k' },
+          },
+        }),
+      );
+      expect(conflictInsert.isError).toBe(true);
+      expect(conflictInsert.data.code).toBe('insert_conflict');
+      expect(await collidingStore.checkIdempotency('col-k')).toBeNull();
+    });
   });
 
   describe('resources & prompts', () => {

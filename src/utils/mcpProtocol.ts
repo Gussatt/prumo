@@ -805,6 +805,13 @@ const WRITE_TOOLS = new Set<string>([
 
 const READ_TOOLS = new Set<string>(['list_tags_and_cards', 'list_transactions']);
 
+const DRY_RUN_TOOLS = new Set<string>([
+  'quick_add_text',
+  'import_receipt_text',
+  'batch_add_transactions',
+  'import_bank_statement',
+]);
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     return false;
@@ -816,6 +823,27 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function hasForbiddenKeys(obj: object): boolean {
   for (const key of Object.getOwnPropertyNames(obj)) {
     if (FORBIDDEN_KEYS.has(key)) return true;
+  }
+  return false;
+}
+
+function hasForbiddenKeysDeep(value: unknown, seen = new Set<object>()): boolean {
+  if (value === null || typeof value !== 'object') return false;
+  if (seen.has(value)) return false;
+  seen.add(value);
+
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (hasForbiddenKeysDeep(item, seen)) return true;
+    }
+    return false;
+  }
+
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (FORBIDDEN_KEYS.has(key)) return true;
+    if (hasForbiddenKeysDeep((value as Record<string, unknown>)[key], seen)) {
+      return true;
+    }
   }
   return false;
 }
@@ -1175,7 +1203,7 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
     toolName: string,
     args: Record<string, unknown>,
   ): Promise<McpToolCallResult> {
-    if (hasForbiddenKeys(args)) {
+    if (hasForbiddenKeysDeep(args)) {
       return toolError('invalid_params', 'Forbidden prototype key in tool arguments');
     }
 
@@ -1189,7 +1217,7 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
       return toolError('invalid_params', idempRes.error);
     }
     const idempotencyKey = idempRes.key;
-    const isDryRun = args.dryRun === true;
+    const isDryRun = DRY_RUN_TOOLS.has(toolName) && args.dryRun === true;
 
     if (idempotencyKey && !isDryRun && WRITE_TOOLS.has(toolName)) {
       const cached = await options.storage.checkIdempotency(idempotencyKey);
@@ -1227,9 +1255,14 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
           idempotencyKey,
           nowIso,
         });
+        if (insertedRes.inserted.length === 0) {
+          return toolError('insert_conflict', 'Transaction ID already exists', {
+            skippedIds: insertedRes.skippedIds ?? [res.value.id],
+          });
+        }
         return persistAndRespond({
           ok: true,
-          transaction: insertedRes.inserted[0] ?? null,
+          transaction: insertedRes.inserted[0],
           draft: res.value,
           warnings: res.warnings,
         });
@@ -1246,9 +1279,14 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
           idempotencyKey,
           nowIso,
         });
+        if (insertedRes.inserted.length === 0) {
+          return toolError('insert_conflict', 'Transaction ID already exists', {
+            skippedIds: insertedRes.skippedIds ?? [res.value.draft.id],
+          });
+        }
         return persistAndRespond({
           ok: true,
-          transaction: insertedRes.inserted[0] ?? null,
+          transaction: insertedRes.inserted[0],
           draft: res.value.draft,
           nextDates: res.value.nextDates,
           warnings: res.warnings,
@@ -1266,6 +1304,11 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
           idempotencyKey,
           nowIso,
         });
+        if (insertedRes.inserted.length === 0 && res.value.drafts.length > 0) {
+          return toolError('insert_conflict', 'All installment transaction IDs already exist', {
+            skippedIds: insertedRes.skippedIds ?? res.value.drafts.map((d) => d.id),
+          });
+        }
         return persistAndRespond({
           ok: true,
           groupId: res.value.groupId,
@@ -1276,6 +1319,9 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
           remainderCents: res.value.remainderCents,
           dueDates: res.value.dueDates,
           transactions: insertedRes.inserted,
+          ...(insertedRes.skippedIds && insertedRes.skippedIds.length > 0
+            ? { skippedIds: insertedRes.skippedIds }
+            : {}),
           drafts: res.value.drafts,
           warnings: res.warnings,
         });
@@ -1292,12 +1338,20 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
           idempotencyKey,
           nowIso,
         });
+        if (insertedRes.inserted.length === 0 && res.value.drafts.length > 0) {
+          return toolError('insert_conflict', 'All split transaction IDs already exist', {
+            skippedIds: insertedRes.skippedIds ?? res.value.drafts.map((d) => d.id),
+          });
+        }
         return persistAndRespond({
           ok: true,
           split: res.value.split,
           splitNote: res.value.splitNote,
           groupId: res.value.groupId,
           transactions: insertedRes.inserted,
+          ...(insertedRes.skippedIds && insertedRes.skippedIds.length > 0
+            ? { skippedIds: insertedRes.skippedIds }
+            : {}),
           drafts: res.value.drafts,
           warnings: res.warnings,
         });
@@ -1358,6 +1412,9 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
           warnings = built.warnings;
           extra = { nextDates: built.value.nextDates };
         } else if (parsed.split) {
+          const hasSplitInstallments = Boolean(
+            parsed.installments && parsed.installments >= MIN_MCP_INSTALLMENTS,
+          );
           const built = buildSplitTransactionInputs(
             {
               amount: parsed.amount,
@@ -1369,15 +1426,12 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
               autoTag: false,
               mode: parsed.split.mode,
               peopleCount: parsed.split.peopleCount,
-              installments:
-                parsed.installments && parsed.installments >= MIN_MCP_INSTALLMENTS
-                  ? parsed.installments
-                  : undefined,
+              installments: hasSplitInstallments ? (parsed.installments ?? undefined) : undefined,
             },
             txCtx,
           );
           if (!built.ok) return toolError(built.code, built.error);
-          mode = parsed.installments ? 'split_installment' : 'split';
+          mode = hasSplitInstallments ? 'split_installment' : 'split';
           drafts = built.value.drafts;
           warnings = built.warnings;
           extra = {
@@ -1631,6 +1685,24 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
         if (typeof args.content !== 'string' || !args.content.trim()) {
           return toolError('invalid_params', 'content must be a non-empty string');
         }
+        if (args.cardId !== undefined && args.cardId !== null && typeof args.cardId !== 'string') {
+          return toolError('invalid_params', 'cardId must be a string or null');
+        }
+        if (args.fromDate !== undefined && typeof args.fromDate !== 'string') {
+          return toolError('invalid_params', 'fromDate must be a YYYY-MM-DD string');
+        }
+        if (args.toDate !== undefined && typeof args.toDate !== 'string') {
+          return toolError('invalid_params', 'toDate must be a YYYY-MM-DD string');
+        }
+        if (
+          args.limit !== undefined &&
+          (typeof args.limit !== 'number' ||
+            !Number.isInteger(args.limit) ||
+            args.limit < 1 ||
+            args.limit > 200)
+        ) {
+          return toolError('invalid_params', 'limit must be an integer between 1 and 200');
+        }
         if (args.dryRun !== undefined && typeof args.dryRun !== 'boolean') {
           return toolError('invalid_params', 'dryRun must be a boolean');
         }
@@ -1651,13 +1723,15 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
           );
         }
 
+        const skipDuplicates = args.skipDuplicates !== false;
+        const includeDuplicatesInOutput = args.includeDuplicates === true;
         const ingCtx = buildIngestionContext(snapshot, options);
         const stmtRes = parseMcpBankStatement(args.content, ingCtx, {
-          cardId: args.cardId as string | null | undefined,
+          ...(args.cardId !== undefined ? { cardId: args.cardId as string | null } : {}),
           defaultType: args.defaultType as Transaction['type'] | undefined,
           fromDate: args.fromDate as string | undefined,
           toDate: args.toDate as string | undefined,
-          includeDuplicates: args.includeDuplicates === true,
+          includeDuplicates: includeDuplicatesInOutput || !skipDuplicates,
           limit: args.limit as number | undefined,
         });
 
@@ -1665,10 +1739,11 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
           return toolError(stmtRes.code, stmtRes.error);
         }
 
-        const skipDuplicates = args.skipDuplicates !== false;
         const itemsToImport = skipDuplicates
           ? stmtRes.items.filter((item) => !item.isDuplicate)
           : stmtRes.items;
+        const previewItems =
+          includeDuplicatesInOutput || !skipDuplicates ? stmtRes.items : itemsToImport;
 
         const drafts: McpTransactionDraft[] = [];
         const externalRefs: string[] = [];
@@ -1708,7 +1783,7 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
             duplicateCount: stmtRes.duplicateCount,
             skippedByDate: stmtRes.skippedByDate,
             truncated: stmtRes.truncated,
-            items: stmtRes.items,
+            items: previewItems,
             drafts,
             warnings,
           });
@@ -1851,13 +1926,13 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
 
         const clearedFields: string[] = [];
         if (
-          'recurringFrequency' in patchRes.value.updatedFields &&
+          Object.hasOwn(patchRes.value.updatedFields, 'recurringFrequency') &&
           patchRes.value.updatedFields.recurringFrequency === undefined
         ) {
           clearedFields.push('recurringFrequency');
         }
         if (
-          'recurringCount' in patchRes.value.updatedFields &&
+          Object.hasOwn(patchRes.value.updatedFields, 'recurringCount') &&
           patchRes.value.updatedFields.recurringCount === undefined
         ) {
           clearedFields.push('recurringCount');
@@ -2082,10 +2157,6 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
     const method = message.method;
     const isNotification = !hasId;
 
-    if (method === 'notifications/initialized' || method.startsWith('notifications/')) {
-      return null;
-    }
-
     if (isNotification) {
       return null;
     }
@@ -2095,7 +2166,7 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
     try {
       switch (method) {
         case 'initialize': {
-          if (params !== undefined && (!isPlainObject(params) || hasForbiddenKeys(params))) {
+          if (params !== undefined && (!isPlainObject(params) || hasForbiddenKeysDeep(params))) {
             return createJsonRpcError(id, JSON_RPC_ERRORS.INVALID_PARAMS, 'Invalid initialize params');
           }
           const requestedVersion =
@@ -2124,14 +2195,19 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
         }
 
         case 'tools/list': {
-          if (params !== undefined && (!isPlainObject(params) || hasForbiddenKeys(params))) {
+          if (params !== undefined && (!isPlainObject(params) || hasForbiddenKeysDeep(params))) {
             return createJsonRpcError(id, JSON_RPC_ERRORS.INVALID_PARAMS, 'Invalid params');
           }
-          return createJsonRpcResult(id, { tools: PRUMO_MCP_TOOLS });
+          const visibleTools = PRUMO_MCP_TOOLS.filter(
+            (t) =>
+              (READ_TOOLS.has(t.name) && allowedScopes.has('read')) ||
+              (WRITE_TOOLS.has(t.name) && allowedScopes.has('write')),
+          );
+          return createJsonRpcResult(id, { tools: visibleTools });
         }
 
         case 'tools/call': {
-          if (!isPlainObject(params) || hasForbiddenKeys(params)) {
+          if (!isPlainObject(params) || hasForbiddenKeysDeep(params)) {
             return createJsonRpcError(id, JSON_RPC_ERRORS.INVALID_PARAMS, 'Invalid params');
           }
           if (typeof params.name !== 'string' || !params.name.trim()) {
@@ -2143,7 +2219,7 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
           }
           const toolArgs =
             params.arguments === undefined ? {} : params.arguments;
-          if (!isPlainObject(toolArgs) || hasForbiddenKeys(toolArgs)) {
+          if (!isPlainObject(toolArgs) || hasForbiddenKeysDeep(toolArgs)) {
             return createJsonRpcError(
               id,
               JSON_RPC_ERRORS.INVALID_PARAMS,
@@ -2162,14 +2238,16 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
         }
 
         case 'resources/list': {
-          if (params !== undefined && (!isPlainObject(params) || hasForbiddenKeys(params))) {
+          if (params !== undefined && (!isPlainObject(params) || hasForbiddenKeysDeep(params))) {
             return createJsonRpcError(id, JSON_RPC_ERRORS.INVALID_PARAMS, 'Invalid params');
           }
-          return createJsonRpcResult(id, { resources: PRUMO_MCP_RESOURCES });
+          return createJsonRpcResult(id, {
+            resources: allowedScopes.has('read') ? PRUMO_MCP_RESOURCES : [],
+          });
         }
 
         case 'resources/read': {
-          if (!isPlainObject(params) || hasForbiddenKeys(params)) {
+          if (!isPlainObject(params) || hasForbiddenKeysDeep(params)) {
             return createJsonRpcError(id, JSON_RPC_ERRORS.INVALID_PARAMS, 'Invalid params');
           }
           if (typeof params.uri !== 'string' || !params.uri.trim()) {
@@ -2202,14 +2280,16 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
         }
 
         case 'prompts/list': {
-          if (params !== undefined && (!isPlainObject(params) || hasForbiddenKeys(params))) {
+          if (params !== undefined && (!isPlainObject(params) || hasForbiddenKeysDeep(params))) {
             return createJsonRpcError(id, JSON_RPC_ERRORS.INVALID_PARAMS, 'Invalid params');
           }
-          return createJsonRpcResult(id, { prompts: PRUMO_MCP_PROMPTS });
+          return createJsonRpcResult(id, {
+            prompts: allowedScopes.has('read') ? PRUMO_MCP_PROMPTS : [],
+          });
         }
 
         case 'prompts/get': {
-          if (!isPlainObject(params) || hasForbiddenKeys(params)) {
+          if (!isPlainObject(params) || hasForbiddenKeysDeep(params)) {
             return createJsonRpcError(id, JSON_RPC_ERRORS.INVALID_PARAMS, 'Invalid params');
           }
           if (typeof params.name !== 'string' || !params.name.trim()) {
@@ -2219,9 +2299,16 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
               'prompts/get requires a non-empty prompt name',
             );
           }
+          if (!allowedScopes.has('read')) {
+            return createJsonRpcError(
+              id,
+              JSON_RPC_ERRORS.INVALID_REQUEST,
+              'Prompt read requires "read" scope',
+            );
+          }
           const promptArgs =
             params.arguments === undefined ? {} : params.arguments;
-          if (!isPlainObject(promptArgs) || hasForbiddenKeys(promptArgs)) {
+          if (!isPlainObject(promptArgs) || hasForbiddenKeysDeep(promptArgs)) {
             return createJsonRpcError(
               id,
               JSON_RPC_ERRORS.INVALID_PARAMS,

@@ -148,6 +148,7 @@ function validateBackupShape(raw: unknown): SheetingBackup {
       !isPlainObject(entry) ||
       typeof entry.id !== 'string' ||
       !entry.id.trim() ||
+      FORBIDDEN_KEYS.has(entry.id.trim()) ||
       typeof entry.name !== 'string' ||
       typeof entry.monthlyAmount !== 'number' ||
       !Number.isFinite(entry.monthlyAmount) ||
@@ -167,6 +168,7 @@ function validateBackupShape(raw: unknown): SheetingBackup {
       !isPlainObject(entry) ||
       typeof entry.id !== 'string' ||
       !entry.id.trim() ||
+      FORBIDDEN_KEYS.has(entry.id.trim()) ||
       typeof entry.name !== 'string'
     ) {
       throw new Error(`Backup tag at index ${idx} is invalid.`);
@@ -183,8 +185,10 @@ function validateBackupShape(raw: unknown): SheetingBackup {
       !isPlainObject(entry) ||
       typeof entry.id !== 'string' ||
       !entry.id.trim() ||
+      FORBIDDEN_KEYS.has(entry.id.trim()) ||
       typeof entry.tagId !== 'string' ||
       !entry.tagId.trim() ||
+      FORBIDDEN_KEYS.has(entry.tagId.trim()) ||
       typeof entry.keyword !== 'string'
     ) {
       throw new Error(`Backup tagKeyword at index ${idx} is invalid.`);
@@ -243,6 +247,7 @@ function validateBackupShape(raw: unknown): SheetingBackup {
         !isPlainObject(entry) ||
         typeof entry.id !== 'string' ||
         !entry.id.trim() ||
+        FORBIDDEN_KEYS.has(entry.id.trim()) ||
         typeof entry.name !== 'string'
       ) {
         throw new Error(`Backup creditCard at index ${idx} is invalid.`);
@@ -375,7 +380,7 @@ export function createInMemoryMcpStore(
       const parsedRefs: unknown = JSON.parse(refsConfigEntry.value);
       if (Array.isArray(parsedRefs)) {
         for (const ref of parsedRefs) {
-          if (typeof ref === 'string' && ref.trim() && !FORBIDDEN_KEYS.has(ref)) {
+          if (typeof ref === 'string' && ref.trim() && !FORBIDDEN_KEYS.has(ref.trim())) {
             importedRefs.add(ref.trim());
           }
         }
@@ -437,7 +442,7 @@ export function createInMemoryMcpStore(
       if (meta.externalRefs && meta.externalRefs.length > 0) {
         let addedRef = false;
         for (const ref of meta.externalRefs) {
-          if (typeof ref === 'string' && ref.trim() && !FORBIDDEN_KEYS.has(ref)) {
+          if (typeof ref === 'string' && ref.trim() && !FORBIDDEN_KEYS.has(ref.trim())) {
             importedRefs.add(ref.trim());
             addedRef = true;
           }

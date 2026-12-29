@@ -248,5 +248,97 @@ describe('mcpLocalStore', () => {
       expect(cached).toEqual({ ok: true, count: 1 });
       expect(await store.checkIdempotency('__proto__')).toBeNull();
     });
+
+    it('advances updatedAt/deletedAt monotonically under backward clock skew and keeps clones immutable', async () => {
+      const store = createInMemoryMcpStore({
+        transactions: [
+          {
+            id: 'tx-future',
+            amount: 80,
+            type: 'expense',
+            date: '2026-12-01T12:00:00.000Z',
+            tagId: 'tag-1',
+            isRecurring: true,
+            recurringFrequency: 'monthly',
+            recurringIndefinite: false,
+            recurringCount: 6,
+            description: 'Future Stamp',
+            updatedAt: '2027-06-01T12:00:00.000Z',
+          },
+        ],
+        config: [
+          {
+            key: 'imported_statement_refs',
+            value: JSON.stringify(['  __proto__  ', 'ref-ok']),
+          },
+        ],
+      });
+
+      const ctx = await store.getContext();
+      expect((ctx.importedRefs as Set<string>).has('__proto__')).toBe(false);
+      expect((ctx.importedRefs as Set<string>).has('ref-ok')).toBe(true);
+
+      // Update with clock behind existing updatedAt and clear recurringCount via recurringIndefinite: true
+      const updated = await store.updateTransaction(
+        'tx-future',
+        { recurringIndefinite: true, recurringCount: undefined },
+        { toolName: 'update_transaction', nowIso: '2026-01-01T00:00:00.000Z' },
+      );
+      expect(updated.updated?.updatedAt).toBe('2027-06-01T12:00:00.001Z');
+      expect(updated.updated?.recurringIndefinite).toBe(true);
+      expect('recurringCount' in (updated.updated ?? {})).toBe(false);
+
+      // Soft-delete with even older clock still advances monotonically past 12:00:00.001Z
+      await store.softDeleteTransactions(['tx-future'], {
+        toolName: 'undo_transactions',
+        nowIso: '2025-01-01T00:00:00.000Z',
+      });
+      const exported = store.exportBackup();
+      expect(exported.transactions[0].deletedAt).toBe('2027-06-01T12:00:00.002Z');
+      expect(exported.transactions[0].updatedAt).toBe('2027-06-01T12:00:00.002Z');
+
+      // Mutating audit log clone must not mutate internal log
+      const logCopy = store.getAuditLog();
+      logCopy[0].toolName = 'TAMPERED';
+      expect(store.getAuditLog()[0].toolName).toBe('update_transaction');
+
+      // Forbidden prototype key values rejected in non-transaction entity IDs
+      expect(() =>
+        parseBackupJson(
+          JSON.stringify({
+            version: 1,
+            transactions: [],
+            tags: [{ id: '__proto__', name: 'Bad' }],
+          }),
+        ),
+      ).toThrow('invalid');
+      expect(() =>
+        parseBackupJson(
+          JSON.stringify({
+            version: 1,
+            transactions: [],
+            creditCards: [{ id: 'constructor', name: 'Bad' }],
+          }),
+        ),
+      ).toThrow('invalid');
+      expect(() =>
+        parseBackupJson(
+          JSON.stringify({
+            version: 1,
+            transactions: [],
+            budgetCategories: [{ id: 'prototype', name: 'Bad', monthlyAmount: 100 }],
+          }),
+        ),
+      ).toThrow('invalid');
+      expect(() =>
+        parseBackupJson(
+          JSON.stringify({
+            version: 1,
+            transactions: [],
+            tagKeywords: [{ id: 'kw-1', tagId: '__proto__', keyword: 'bad' }],
+          }),
+        ),
+      ).toThrow('invalid');
+    });
   });
 });
