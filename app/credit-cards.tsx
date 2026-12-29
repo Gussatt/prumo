@@ -43,6 +43,7 @@ import { MOTION } from '../src/utils/motionConfig';
 import { MovementModal } from '../src/components/Forms/MovementModal';
 import { StatementTransactionsDrawer } from '../src/components/CreditCards/StatementTransactionsDrawer';
 import { InstallmentPayoffSection } from '../src/components/CreditCards/InstallmentPayoffSection';
+import { BestCardAdvisorCard } from '../src/components/CreditCards/BestCardAdvisorCard';
 import {
   compositeHex,
   ensureBadgeTextTone,
@@ -58,6 +59,7 @@ import {
   parseCardLimitsConfig,
   parseCreditLimitInput,
   serializeCardLimitsConfig,
+  type CardUtilizationSummary,
   type CountdownUrgency,
   type StatementKind,
   type UtilizationStatus,
@@ -158,6 +160,14 @@ export default function CreditCardsScreen() {
     () => overview.cards.filter((c) => c.utilization.activeBalance > 0).length,
     [overview.cards],
   );
+
+  const utilizationByCardId = useMemo(() => {
+    const map: Record<string, CardUtilizationSummary> = {};
+    for (const item of overview.cards) {
+      map[item.card.id] = item.utilization;
+    }
+    return map;
+  }, [overview.cards]);
 
   // Create / Edit Card modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -579,6 +589,12 @@ export default function CreditCardsScreen() {
                   </View>
                 )}
             </View>
+
+            <BestCardAdvisorCard
+              cards={cards}
+              utilizationByCardId={utilizationByCardId}
+              todayKey={todayKey}
+            />
 
             {/* Per-Card Statement Breakdown Cards */}
             {overview.cards.map((breakdown) => {
