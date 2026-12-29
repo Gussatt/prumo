@@ -1,6 +1,10 @@
-import { toDateKey, toLocalNoonDate } from './dateKey';
+import { parseDateKey, toDateKey, toLocalNoonDate } from './dateKey';
 
 export const SAVINGS_GOALS_CONFIG_KEY = 'savings_goals_v1';
+
+const FORBIDDEN_GOAL_IDS = new Set(['__proto__', 'constructor', 'prototype']);
+const HEX_COLOR_REGEX = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+const MAX_SAFE_CENTS = Number.MAX_SAFE_INTEGER;
 
 export interface SavingsGoal {
   id: string;
@@ -9,6 +13,7 @@ export interface SavingsGoal {
   tagId?: string | null;
   initialSaved?: number;
   color?: string | null;
+  targetDate?: string | null;
   createdAt: string;
 }
 
@@ -18,6 +23,8 @@ export interface SavingsGoalTransactionInput {
   type: 'income' | 'expense' | 'daily' | 'savings' | 'credit';
   date: Date | string;
   tagId?: string | null;
+  deletedAt?: string | null;
+  isOccurrence?: boolean;
 }
 
 export interface SavingsGoalProgress {
@@ -26,10 +33,38 @@ export interface SavingsGoalProgress {
   remainingAmount: number;
   progressRatio: number;
   progressPercent: number;
+  reachedMilestone: 0 | 25 | 50 | 75 | 100;
   monthlyPace: number;
   projectedMonthsRemaining: number | null;
   projectedCompletionMonth: string | null; // YYYY-MM
+  monthsUntilTarget: number | null;
+  requiredMonthlyPace: number | null;
+  isTargetOverdue: boolean;
   completed: boolean;
+}
+
+export function normalizeSavingsGoalTargetDate(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = parseDateKey(trimmed);
+  return Number.isNaN(parsed.getTime()) ? null : trimmed;
+}
+
+function toSafePositiveCents(amount: unknown): number | null {
+  if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
+    return null;
+  }
+  const cents = Math.round(amount * 100);
+  if (!Number.isSafeInteger(cents) || cents <= 0) {
+    return null;
+  }
+  return cents;
+}
+
+function addSafeCents(a: number, b: number): number {
+  const sum = a + b;
+  return Number.isSafeInteger(sum) ? sum : MAX_SAFE_CENTS;
 }
 
 export function parseSavingsGoals(raw: string | null | undefined): SavingsGoal[] {
@@ -42,29 +77,39 @@ export function parseSavingsGoals(raw: string | null | undefined): SavingsGoal[]
       if (!entry || typeof entry !== 'object') continue;
       const obj = entry as Record<string, unknown>;
       const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : '';
-      const name = typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim().slice(0, 60) : '';
-      const targetAmount =
-        typeof obj.targetAmount === 'number' && Number.isFinite(obj.targetAmount)
-          ? Math.round(obj.targetAmount * 100) / 100
-          : 0;
-      const initialSaved =
-        typeof obj.initialSaved === 'number' && Number.isFinite(obj.initialSaved) && obj.initialSaved > 0
-          ? Math.round(obj.initialSaved * 100) / 100
-          : 0;
-      if (!id || !name || targetAmount <= 0) continue;
+      if (!id || FORBIDDEN_GOAL_IDS.has(id)) continue;
 
-      goals.push({
+      const name = typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim().slice(0, 60) : '';
+      const targetCents = toSafePositiveCents(obj.targetAmount);
+      if (!name || targetCents === null) continue;
+
+      const initialCents = toSafePositiveCents(obj.initialSaved);
+      const initialSaved = initialCents !== null ? initialCents / 100 : 0;
+
+      const rawTagId = typeof obj.tagId === 'string' && obj.tagId.trim() ? obj.tagId.trim() : null;
+      const tagId = rawTagId && !FORBIDDEN_GOAL_IDS.has(rawTagId) ? rawTagId : null;
+
+      const rawColor = typeof obj.color === 'string' ? obj.color.trim() : '';
+      const color = rawColor && HEX_COLOR_REGEX.test(rawColor) ? rawColor : null;
+
+      const targetDate = normalizeSavingsGoalTargetDate(obj.targetDate);
+
+      const goal: SavingsGoal = {
         id,
         name,
-        targetAmount,
-        tagId: typeof obj.tagId === 'string' && obj.tagId.trim() ? obj.tagId.trim() : null,
+        targetAmount: targetCents / 100,
+        tagId,
         initialSaved,
-        color: typeof obj.color === 'string' && obj.color.trim() ? obj.color.trim() : null,
+        color,
         createdAt:
           typeof obj.createdAt === 'string' && obj.createdAt.trim()
             ? obj.createdAt.trim()
             : new Date().toISOString(),
-      });
+      };
+      if (targetDate) {
+        goal.targetDate = targetDate;
+      }
+      goals.push(goal);
     }
     return goals;
   } catch {
@@ -73,7 +118,15 @@ export function parseSavingsGoals(raw: string | null | undefined): SavingsGoal[]
 }
 
 export function serializeSavingsGoals(goals: SavingsGoal[]): string {
-  return JSON.stringify(goals);
+  const sanitized = goals.map((goal) => {
+    const normalizedDate = normalizeSavingsGoalTargetDate(goal.targetDate);
+    if (normalizedDate) {
+      return { ...goal, targetDate: normalizedDate };
+    }
+    const { targetDate: _omitted, ...rest } = goal;
+    return rest;
+  });
+  return JSON.stringify(sanitized);
 }
 
 function monthKeyOffset(todayYmd: string, deltaMonths: number): string {
@@ -92,44 +145,72 @@ export function computeSavingsGoalsProgress(params: {
   const { goals, transactions, todayYmd } = params;
   if (goals.length === 0) return [];
 
+  const todayParsed = parseDateKey(todayYmd);
+  const safeTodayYmd = Number.isNaN(todayParsed.getTime()) ? toDateKey(new Date()) : todayYmd;
+  const todayYear = Number(safeTodayYmd.slice(0, 4));
+  const todayMonth = Number(safeTodayYmd.slice(5, 7));
+
   const recentMonths = new Set([
-    monthKeyOffset(todayYmd, 0),
-    monthKeyOffset(todayYmd, -1),
-    monthKeyOffset(todayYmd, -2),
+    monthKeyOffset(safeTodayYmd, 0),
+    monthKeyOffset(safeTodayYmd, -1),
+    monthKeyOffset(safeTodayYmd, -2),
   ]);
 
   const savingsTxs = transactions
-    .filter((tx) => tx.type === 'savings' && !tx.id.startsWith('virtual-') && tx.amount > 0)
+    .filter((tx) => {
+      if (!tx || tx.type !== 'savings') return false;
+      if (tx.deletedAt != null) return false;
+      if (tx.isOccurrence === true) return false;
+      if (typeof tx.id !== 'string' || !tx.id || tx.id.startsWith('virtual-')) return false;
+      return true;
+    })
     .map((tx) => {
+      const cents = toSafePositiveCents(tx.amount);
+      if (cents === null) return null;
       const dateKey = toDateKey(toLocalNoonDate(tx.date));
+      if (!dateKey || dateKey > safeTodayYmd) return null;
       return {
-        cents: Math.round(tx.amount * 100),
+        cents,
         dateKey,
         monthKey: dateKey.slice(0, 7),
         tagId: tx.tagId ?? null,
       };
     })
-    .filter((tx) => tx.dateKey <= todayYmd);
+    .filter((tx): tx is NonNullable<typeof tx> => tx !== null);
 
   return goals.map((goal) => {
-    const targetCents = Math.round(goal.targetAmount * 100);
-    const initialCents = Math.round((goal.initialSaved ?? 0) * 100);
+    const targetCents = toSafePositiveCents(goal.targetAmount) ?? 0;
+    const initialCents = toSafePositiveCents(goal.initialSaved) ?? 0;
 
     let savedCents = initialCents;
     let recent3MonthsCents = 0;
 
     for (const tx of savingsTxs) {
       if (goal.tagId && tx.tagId !== goal.tagId) continue;
-      savedCents += tx.cents;
+      savedCents = addSafeCents(savedCents, tx.cents);
       if (recentMonths.has(tx.monthKey)) {
-        recent3MonthsCents += tx.cents;
+        recent3MonthsCents = addSafeCents(recent3MonthsCents, tx.cents);
       }
     }
 
     const remainingCents = Math.max(0, targetCents - savedCents);
-    const progressRatio = targetCents > 0 ? Math.min(1, savedCents / targetCents) : 0;
+    const rawRatio = targetCents > 0 ? savedCents / targetCents : 0;
+    const progressRatio = Math.min(1, rawRatio);
     const progressPercent = Math.round(progressRatio * 100);
     const completed = remainingCents === 0 && targetCents > 0;
+
+    const reachedMilestone: SavingsGoalProgress['reachedMilestone'] =
+      targetCents <= 0
+        ? 0
+        : rawRatio >= 1
+          ? 100
+          : rawRatio >= 0.75
+            ? 75
+            : rawRatio >= 0.5
+              ? 50
+              : rawRatio >= 0.25
+                ? 25
+                : 0;
 
     const monthlyPaceCents = Math.round(recent3MonthsCents / 3);
     const monthlyPace = monthlyPaceCents / 100;
@@ -139,10 +220,36 @@ export function computeSavingsGoalsProgress(params: {
 
     if (completed) {
       projectedMonthsRemaining = 0;
-      projectedCompletionMonth = todayYmd.slice(0, 7);
+      projectedCompletionMonth = safeTodayYmd.slice(0, 7);
     } else if (monthlyPaceCents > 0) {
       projectedMonthsRemaining = Math.ceil(remainingCents / monthlyPaceCents);
-      projectedCompletionMonth = monthKeyOffset(todayYmd, projectedMonthsRemaining);
+      projectedCompletionMonth = monthKeyOffset(safeTodayYmd, projectedMonthsRemaining);
+    }
+
+    const validTargetDate = normalizeSavingsGoalTargetDate(goal.targetDate);
+    let monthsUntilTarget: number | null = null;
+    let requiredMonthlyPace: number | null = null;
+    let isTargetOverdue = false;
+
+    if (validTargetDate) {
+      const isPastTarget = validTargetDate < safeTodayYmd;
+      isTargetOverdue = !completed && isPastTarget;
+
+      if (isPastTarget) {
+        monthsUntilTarget = 0;
+      } else {
+        const targetYear = Number(validTargetDate.slice(0, 4));
+        const targetMonth = Number(validTargetDate.slice(5, 7));
+        monthsUntilTarget = Math.max(
+          0,
+          (targetYear - todayYear) * 12 + (targetMonth - todayMonth),
+        );
+      }
+
+      if (!completed && !isTargetOverdue && targetCents > 0) {
+        requiredMonthlyPace =
+          Math.ceil(remainingCents / Math.max(1, monthsUntilTarget)) / 100;
+      }
     }
 
     return {
@@ -151,9 +258,13 @@ export function computeSavingsGoalsProgress(params: {
       remainingAmount: remainingCents / 100,
       progressRatio,
       progressPercent,
+      reachedMilestone,
       monthlyPace,
       projectedMonthsRemaining,
       projectedCompletionMonth,
+      monthsUntilTarget,
+      requiredMonthlyPace,
+      isTargetOverdue,
       completed,
     };
   });
