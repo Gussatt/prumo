@@ -119,7 +119,7 @@ function parseBankNotificationText(
   // Extract merchant / counterparty ("em PADARIA ESTRELA", "para João Silva", "de Maria Souza")
   let description = '';
   const merchantMatch =
-    compact.match(/\b(?:em|no estabelecimento|na loja)\s+([^\n.,;]+)/i) ??
+    compact.match(/\b(?:em|no estabelecimento|na loja)\s+(?!\d{2}\/\d{2}\/\d{4}\b)([^\n.,;]+)/i) ??
     compact.match(/\b(?:para|de)\s+(?!R\$)([A-Za-zÀ-ÿ0-9][^\n.,;]+)/i);
 
   if (merchantMatch) {

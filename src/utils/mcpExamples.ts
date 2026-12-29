@@ -25,13 +25,31 @@ export type McpPromptName =
 
 export type McpParserCheckKind = 'quick_text' | 'receipt' | 'bank_statement' | 'search';
 
+export interface McpExpectedStatementRow {
+  dateYmd: string;
+  amount: number;
+  direction: 'inflow' | 'outflow';
+  description: string;
+  externalId?: string;
+}
+
 export interface McpParserCheck {
   kind: McpParserCheckKind;
   input: string;
   expectedMinItems?: number;
   expectedType?: string;
   expectedAmount?: number;
-  expectedInstallments?: number;
+  expectedDescription?: string;
+  expectedDateYmd?: string;
+  expectedTagId?: string | null;
+  expectedCardId?: string | null;
+  expectedInstallments?: number | null;
+  expectedFormat?: 'csv' | 'ofx';
+  expectedBankHint?: string;
+  expectedMonth?: string;
+  expectedMinAmountCents?: number;
+  expectedFreeTextTokens?: readonly string[];
+  expectedRows?: readonly McpExpectedStatementRow[];
 }
 
 export interface McpToolExample {
@@ -225,7 +243,11 @@ export const MCP_TOOL_EXAMPLES: readonly McpToolExample[] = [
       expectedMinItems: 1,
       expectedType: 'credit',
       expectedAmount: 300,
+      expectedDescription: 'Tênis nike',
+      expectedDateYmd: '2026-12-29',
       expectedInstallments: 3,
+      expectedTagId: null,
+      expectedCardId: null,
     },
   },
   {
@@ -245,6 +267,11 @@ export const MCP_TOOL_EXAMPLES: readonly McpToolExample[] = [
       expectedMinItems: 1,
       expectedType: 'daily',
       expectedAmount: 18.5,
+      expectedDescription: 'Coffee and pastry',
+      expectedDateYmd: '2026-12-29',
+      expectedInstallments: null,
+      expectedTagId: null,
+      expectedCardId: null,
     },
   },
   {
@@ -265,6 +292,11 @@ export const MCP_TOOL_EXAMPLES: readonly McpToolExample[] = [
       expectedMinItems: 1,
       expectedType: 'credit',
       expectedAmount: 47.9,
+      expectedDescription: 'Padaria Estrela',
+      expectedDateYmd: '2026-12-08',
+      expectedTagId: 'tag-food',
+      expectedCardId: 'card-nu',
+      expectedInstallments: null,
     },
   },
   {
@@ -277,7 +309,6 @@ export const MCP_TOOL_EXAMPLES: readonly McpToolExample[] = [
       text: 'Você recebeu um Pix de R$ 850,00 de Ana Beatriz Costa em 15/12/2026',
       default_type: 'daily',
       dry_run: true,
-      idempotency_key: 'mcp-ex-receipt-pix-001',
     },
     parserCheck: {
       kind: 'receipt',
@@ -285,13 +316,18 @@ export const MCP_TOOL_EXAMPLES: readonly McpToolExample[] = [
       expectedMinItems: 1,
       expectedType: 'income',
       expectedAmount: 850,
+      expectedDescription: 'Ana Beatriz Costa',
+      expectedDateYmd: '2026-12-15',
+      expectedTagId: null,
+      expectedCardId: null,
+      expectedInstallments: null,
     },
   },
   {
     tool: 'batch_add_transactions',
-    title: 'Atomic mixed-currency/mode batch (PT-BR & EN)',
+    title: 'Atomic mixed-type batch (PT-BR & EN)',
     description:
-      'Inserts income, daily expenses, savings transfers, and credit card charges in a single atomic batch.',
+      'Inserts income, daily expenses, savings transfers, and credit card charges in a single atomic batch (1–50 items).',
     scope: 'transactions:write',
     payload: {
       items: [
@@ -332,38 +368,79 @@ export const MCP_TOOL_EXAMPLES: readonly McpToolExample[] = [
     tool: 'import_bank_statement',
     title: 'Nubank checking CSV statement import (PT-BR)',
     description:
-      'Parses a Nubank checking CSV export, previews deduplication and auto-tagging, and imports new rows.',
+      'Parses a Nubank checking CSV export (max 200 rows) and previews deduplication and auto-tagging while dry_run is true.',
     scope: 'transactions:write',
     payload: {
       content: SAMPLE_CSV_STATEMENT,
       default_outflow_type: 'daily',
       skip_duplicates: true,
       dry_run: true,
-      idempotency_key: 'mcp-ex-stmt-csv-001',
     },
     parserCheck: {
       kind: 'bank_statement',
       input: SAMPLE_CSV_STATEMENT,
       expectedMinItems: 3,
+      expectedFormat: 'csv',
+      expectedBankHint: 'Nubank',
+      expectedRows: [
+        {
+          dateYmd: '2026-12-05',
+          amount: 5500,
+          direction: 'inflow',
+          description: 'Transferência recebida pelo Pix - Consultoria Tech LTDA',
+          externalId: 'nu-20261205-01',
+        },
+        {
+          dateYmd: '2026-12-06',
+          amount: 45.9,
+          direction: 'outflow',
+          description: 'Compra no débito - Padaria Pão Quente',
+          externalId: 'nu-20261206-02',
+        },
+        {
+          dateYmd: '2026-12-08',
+          amount: 89.9,
+          direction: 'outflow',
+          description: 'Farmácia Droga Raia',
+          externalId: 'nu-20261208-03',
+        },
+      ],
     },
   },
   {
     tool: 'import_bank_statement',
     title: 'Banco Itaú OFX statement import (PT-BR)',
     description:
-      'Parses an OFX 1.x SGML bank statement with BRT timestamps and comma decimals.',
+      'Parses an OFX 1.x SGML bank statement (max 200 rows) with BRT timestamps and comma decimals in dry-run preview mode.',
     scope: 'transactions:write',
     payload: {
       content: SAMPLE_OFX_STATEMENT,
       default_outflow_type: 'daily',
       skip_duplicates: true,
       dry_run: true,
-      idempotency_key: 'mcp-ex-stmt-ofx-001',
     },
     parserCheck: {
       kind: 'bank_statement',
       input: SAMPLE_OFX_STATEMENT,
       expectedMinItems: 2,
+      expectedFormat: 'ofx',
+      expectedBankHint: 'Itaú',
+      expectedRows: [
+        {
+          dateYmd: '2026-12-10',
+          amount: 150.5,
+          direction: 'outflow',
+          description: 'Supermercado Estrela — Compra Debito',
+          externalId: '20261210001',
+        },
+        {
+          dateYmd: '2026-12-11',
+          amount: 3200,
+          direction: 'inflow',
+          description: 'PIX RECEBIDO FREELANCE DESIGN',
+          externalId: '20261211002',
+        },
+      ],
     },
   },
   {
@@ -380,7 +457,7 @@ export const MCP_TOOL_EXAMPLES: readonly McpToolExample[] = [
     tool: 'list_transactions',
     title: 'Filter December credit transactions over R$ 50',
     description:
-      'Queries active transactions using structured date range, type, and Prumo filter search syntax.',
+      'Queries active transactions using structured date range and type. Filter search syntax (type:, month:, >=) applies to local Prumo search (parseSearchFilters); remote prumo-mcp performs case-insensitive description substring matching (ILIKE).',
     scope: 'transactions:read',
     payload: {
       start_date: '2026-12-01',
@@ -394,6 +471,9 @@ export const MCP_TOOL_EXAMPLES: readonly McpToolExample[] = [
       kind: 'search',
       input: 'type:credit month:2026-12 >=50 padaria',
       expectedType: 'credit',
+      expectedMonth: '2026-12',
+      expectedMinAmountCents: 5000,
+      expectedFreeTextTokens: ['padaria'],
     },
   },
   {
@@ -432,7 +512,18 @@ export const MCP_RESOURCE_EXAMPLES: readonly McpResourceExample[] = [
     description: 'Active tags, auto-tag keywords, and monthly budget categories.',
     scope: 'transactions:read',
     sampleResponse: {
-      tags: [{ id: 'tag-food', name: 'Alimentação', color: '#FFB74D' }],
+      tags: [
+        {
+          id: 'tag-food',
+          name: 'Alimentação',
+          color: '#FFB74D',
+          calc_saldos: true,
+          calc_performance: true,
+          calc_economizado: false,
+          calc_custo_vida: true,
+          calc_diario_medio: true,
+        },
+      ],
       tag_keywords: [{ id: 'kw-1', tag_id: 'tag-food', keyword: 'padaria' }],
       budget_categories: [{ id: 'cat-1', name: 'Alimentação', monthly_amount: 1400 }],
     },
@@ -451,18 +542,25 @@ export const MCP_RESOURCE_EXAMPLES: readonly McpResourceExample[] = [
   {
     uri: 'prumo://summary/current-month',
     name: 'Prumo Current Month Summary',
-    description: 'Current month totals by transaction type and top spending tags.',
+    description: 'Current month totals by transaction type, net cashflow, and top spending tags.',
     scope: 'transactions:read',
     sampleResponse: {
       month: '2026-12',
       timezone: 'America/Sao_Paulo',
-      totals: {
+      transaction_count: 18,
+      truncated: false,
+      totals_by_type: {
         income: 6500,
         expense: 1850,
         daily: 642.3,
         savings: 500,
         credit: 980.4,
       },
+      net_cashflow: 3027.3,
+      top_spending_tags: [
+        { tag_id: 'tag-home', tag_name: 'Moradia', amount: 1850 },
+        { tag_id: 'tag-food', tag_name: 'Alimentação', amount: 642.3 },
+      ],
     },
   },
 ];

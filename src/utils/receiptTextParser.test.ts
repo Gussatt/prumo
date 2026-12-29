@@ -41,8 +41,23 @@ describe('parsePastedReceiptText', () => {
     );
     expect(res).toMatchObject({
       amount: 500,
+      description: 'Maria Souza',
       type: 'income',
       dateYmd: '2026-12-09',
+      cardId: null,
+    });
+  });
+
+  it('extracts Pix counterparty instead of trailing date in "em DD/MM/YYYY"', () => {
+    const res = parsePastedReceiptText(
+      'Você recebeu um Pix de R$ 850,00 de Ana Beatriz Costa em 15/12/2026',
+      ctx,
+    );
+    expect(res).toMatchObject({
+      amount: 850,
+      description: 'Ana Beatriz Costa',
+      type: 'income',
+      dateYmd: '2026-12-15',
       cardId: null,
     });
   });

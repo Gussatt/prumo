@@ -35,7 +35,7 @@ npx supabase functions deploy prumo-mcp --no-verify-jwt
 > **Note:** `--no-verify-jwt` is required because external MCP clients authenticate with scoped `prm_...` Bearer tokens validated against `public.mcp_tokens.token_hash`, not Supabase user JWTs.
 
 ### Step 3: Generate a scoped token in Prumo
-1. Open **Prumo → `/menu` → MCP / AI Agents**.
+1. Open **Prumo → `/menu` → MCP / AI Agents** (route `/mcp`; PT-BR: **MCP / Agentes de IA**).
 2. Choose a label, scopes (`transactions:read` and/or `transactions:write`), optional expiry (`1–365` days), default entry type, and IANA timezone (default `America/Sao_Paulo`).
 3. Copy the `prm_...` token immediately — it is shown **once** and cannot be retrieved again.
 
@@ -146,7 +146,7 @@ args = [
 
 ### Tools (12)
 
-All write tools accept an optional `idempotency_key` (max 128 chars). Reusing the same `idempotency_key` replays the original audit result (`replayed: true`) instead of inserting duplicate rows.
+All write tools accept an optional `idempotency_key` (max 128 chars). Reusing the same `idempotency_key` replays the original audit result (`replayed: true`) instead of inserting duplicate rows (skipped when `dry_run: true`).
 
 | Tool | Scope | Required Inputs | Example Payload | Idempotency |
 |---|---|---|---|---|
@@ -155,21 +155,23 @@ All write tools accept an optional `idempotency_key` (max 128 chars). Reusing th
 | `add_installment_purchase` | `transactions:write` | `amount`, `description`, `installments` | `{"amount":3600,"description":"Notebook Dell Inspiron","installments":12,"amount_mode":"total","type":"credit","card_name":"Nubank"}` | `idempotency_key` replays prior result |
 | `add_split_transaction` | `transactions:write` | `total_amount`, `description` | `{"total_amount":240,"description":"Jantar Pizzaria","mode":"equal","people_count":4,"type":"credit"}` | `idempotency_key` replays prior result |
 | `quick_add_text` | `transactions:write` | `text` | `{"text":"tênis nike 300 3x cartão","default_type":"daily"}` | `idempotency_key` replays prior result |
-| `import_receipt_text` | `transactions:write` | `text` | `{"text":"Compra aprovada no cartão Nubank de R$ 47,90 em PADARIA ESTRELA em 08/12/2026","dry_run":false}` | `idempotency_key` replays prior result |
+| `import_receipt_text` | `transactions:write` | `text` (max 25 items) | `{"text":"Compra aprovada no cartão Nubank de R$ 47,90 em PADARIA ESTRELA em 08/12/2026","dry_run":false}` | `idempotency_key` replays prior result |
 | `batch_add_transactions` | `transactions:write` | `items` (1–50) | `{"items":[{"amount":189.4,"description":"Supermercado","type":"daily","date":"2026-12-07"}]}` | `idempotency_key` replays prior result |
-| `import_bank_statement` | `transactions:write` | `content` (CSV/OFX) | `{"content":"Data,Valor,Identificador,Descrição\n06/12/2026,-45.90,nu-1,Padaria","skip_duplicates":true,"dry_run":true}` | `idempotency_key` + intra-file/DB deduplication |
+| `import_bank_statement` | `transactions:write` | `content` (CSV/OFX, max 200 rows) | `{"content":"Data,Valor,Identificador,Descrição\n06/12/2026,-45.90,nu-1,Padaria","skip_duplicates":true,"dry_run":true}` | `idempotency_key` + intra-file/DB deduplication |
 | `list_tags_and_cards` | `transactions:read` | — | `{"include_keywords":true}` | Read-only |
-| `list_transactions` | `transactions:read` | — | `{"start_date":"2026-12-01","end_date":"2026-12-31","type":"credit","search":"type:credit month:2026-12 >=50 padaria","limit":25}` | Read-only |
+| `list_transactions` | `transactions:read` | — | `{"start_date":"2026-12-01","end_date":"2026-12-31","type":"credit","search":"padaria","limit":25}` | Read-only |
 | `update_transaction` | `transactions:write` | `transaction_id` | `{"transaction_id":"7d9c2a10-4b3e-4f8a-9c1d-2e5f6a7b8c9d","amount":52.4,"tag_name":"Alimentação"}` | `idempotency_key` replays prior result |
-| `undo_transactions` | `transactions:write` | `audit_log_id` or `transaction_ids` | `{"audit_log_id":"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"}` | `idempotency_key` + safe repeat (`already_undone`) |
+| `undo_transactions` | `transactions:write` | `audit_log_id` or `transaction_ids` (max 100) | `{"audit_log_id":"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"}` | `idempotency_key` + safe repeat (`already_undone`) |
+
+> **Search note:** Remote Streamable HTTP (`prumo-mcp`) applies `search` as a case-insensitive `description` substring match (`ILIKE`). Structured filter syntax (such as `type:credit month:2026-12 >=50 padaria`) is supported by local Prumo search (`parseSearchFilters`).
 
 ### Resources (3) — requires `transactions:read`
 
 | URI | Description |
 |---|---|
-| `prumo://tags` | Active tags, auto-tag keywords, and monthly budget categories |
+| `prumo://tags` | Active tags (with `calc_*` flags), auto-tag keywords, and monthly budget categories |
 | `prumo://credit-cards` | Active credit cards with closing and due days |
-| `prumo://summary/current-month` | Current month totals by type (`income`, `expense`, `daily`, `savings`, `credit`) and top spending tags |
+| `prumo://summary/current-month` | Current month `totals_by_type` (`income`, `expense`, `daily`, `savings`, `credit`), `net_cashflow`, `transaction_count`, `truncated`, and `top_spending_tags` |
 
 ### Prompts (2) — requires `transactions:read`
 
@@ -187,8 +189,8 @@ All write tools accept an optional `idempotency_key` (max 128 chars). Reusing th
 - **Token limits & lifecycle:** Maximum **20 active (unrevoked) tokens** per account; optional `1–365` day expiration; instant revocation via `revoke_mcp_token()` or `/menu` → **MCP / AI Agents**.
 - **PostgreSQL RLS:** `public.mcp_tokens` and `public.mcp_audit_log` enforce `ENABLE ROW LEVEL SECURITY` + `FORCE ROW LEVEL SECURITY` with `auth.uid() = user_id` and no direct client `INSERT`/`UPDATE` policies.
 - **Account deletion cleanup:** `public.delete_my_account()` deletes `mcp_audit_log` and `mcp_tokens` rows before deleting `auth.users`.
-- **Audit log & soft-delete Undo:** Every write records `transaction_ids` in `mcp_audit_log` and can be reverted via `undo_transactions` (sets `deleted_at` and `updated_at` for LWW cloud sync).
-- **Zero secrets logged:** `prumo-mcp` redacts Bearer tokens and `SUPABASE_SERVICE_ROLE_KEY` before writing server error logs.
+- **Audit log & soft-delete Undo:** Every committed write (non-`dry_run`) records `transaction_ids` in `mcp_audit_log` and can be reverted via `undo_transactions` (sets `deleted_at` and `updated_at` for LWW cloud sync).
+- **Zero secrets logged:** `prumo-mcp` redacts Bearer tokens, `prm_...` tokens, JWTs, and `SUPABASE_SERVICE_ROLE_KEY` before writing server error logs.
 
 ---
 
@@ -196,8 +198,8 @@ All write tools accept an optional `idempotency_key` (max 128 chars). Reusing th
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `SyntaxError` or `fetch is not defined` in stdio script | Node.js older than 22 | Upgrade to **Node 22+** (`node -v`) before running `scripts/prumo-mcp-stdio.mjs` |
+| `SyntaxError`, `module-typescript` error, or `ERR_UNKNOWN_FILE_EXTENSION` in stdio script | Node.js older than 22 | Upgrade to **Node 22+** (`node -v`) before running `scripts/prumo-mcp-stdio.mjs` |
 | `schemaMissing` (`42P01` / `PGRST205` / `PGRST202`) | `0007_mcp_tokens.sql` not applied yet | Apply `supabase/migrations/0007_mcp_tokens.sql` in Supabase SQL Editor or `npx supabase db push` |
 | `401 Unauthorized` (`-32001`) | Invalid, expired, or revoked `prm_...` token | Generate a new token in `/menu` → **MCP / AI Agents** and update your client config |
-| Duplicate warnings or skipped statement rows | `import_bank_statement` matched existing `date\|cents\|description` or `idempotency_key` | Run with `dry_run: true` to review `duplicate_count`, or pass `skip_duplicates: false` only when intentional |
+| Duplicate warnings or skipped statement rows | `import_bank_statement` matched existing `date\|cents\|normalized_description` (reusing `idempotency_key` replays with `replayed: true`) | Run with `dry_run: true` to review `duplicate_count`, or pass `skip_duplicates: false` only when intentional |
 | Off-by-one day on dates | Wrong token timezone or non-noon UTC timestamp | Set the token's IANA timezone (e.g. `America/Sao_Paulo`); Prumo anchors dates at `YYYY-MM-DDT12:00:00.000Z` to stay timezone-safe |

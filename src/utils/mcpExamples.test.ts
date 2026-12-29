@@ -63,6 +63,58 @@ const EXPECTED_PROMPTS = [
 ] as const;
 
 const PLACEHOLDER_JUNK_RE = /\b(?:foo|bar|baz|lorem|ipsum|placeholder|asdf|qwerty|tbd|dummy)\b/i;
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function assertValidTomlServerConfig(toml: string): void {
+  const lines = toml
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#'));
+
+  expect(lines.length).toBeGreaterThan(0);
+
+  let sectionCount = 0;
+  let inArray = false;
+  let currentArrayItems: string[] = [];
+
+  for (const line of lines) {
+    if (inArray) {
+      if (line === ']') {
+        expect(currentArrayItems.length).toBeGreaterThan(0);
+        inArray = false;
+        currentArrayItems = [];
+        continue;
+      }
+      // Every non-final item may end with a single comma; disallow double commas or unquoted values.
+      expect(line).toMatch(/^"[^"]*",?$/);
+      currentArrayItems.push(line);
+      continue;
+    }
+
+    if (line.startsWith('[')) {
+      expect(line).toMatch(/^\[mcp_servers\.[a-zA-Z0-9_-]+\]$/);
+      sectionCount += 1;
+      continue;
+    }
+
+    const kv = line.match(/^([a-zA-Z0-9_-]+)\s*=\s*(.+)$/);
+    expect(kv).not.toBeNull();
+    const [, key, value] = kv!;
+
+    if (value === '[') {
+      expect(key).toBe('args');
+      inArray = true;
+      continue;
+    }
+
+    // Single-line string value
+    expect(value).toMatch(/^"[^"]*"$/);
+  }
+
+  expect(inArray).toBe(false);
+  expect(sectionCount).toBeGreaterThanOrEqual(2);
+}
 
 describe('MCP Examples Catalog', () => {
   it('lists all 12 tool names, 3 resource URIs, and 2 prompt names with no duplicates', () => {
@@ -98,6 +150,16 @@ describe('MCP Examples Catalog', () => {
     expect(promptNames).toEqual([...EXPECTED_PROMPTS]);
   });
 
+  it('keeps src/utils/mcpExamples.ts free of database, react-native, and expo runtime imports', () => {
+    const sourcePath = path.resolve(REPO_ROOT, 'src', 'utils', 'mcpExamples.ts');
+    const source = fs.readFileSync(sourcePath, 'utf8');
+
+    expect(source).not.toMatch(/from\s+['"]\.\.\/db\/db['"]/);
+    expect(source).not.toMatch(/from\s+['"]react-native['"]/);
+    expect(source).not.toMatch(/from\s+['"]expo-[^'"]+['"]/);
+    expect(source).not.toMatch(/require\s*\(/);
+  });
+
   it('assigns accurate read vs write scopes across all tool examples', () => {
     const readOnlyTools = new Set(['list_tags_and_cards', 'list_transactions']);
     for (const example of MCP_TOOL_EXAMPLES) {
@@ -108,7 +170,7 @@ describe('MCP Examples Catalog', () => {
     }
   });
 
-  it('round-trips every payload cleanly through JSON and avoids placeholder junk across PT-BR & EN examples', () => {
+  it('round-trips every payload cleanly through JSON, obeys Prumo conventions, and avoids placeholder junk', () => {
     const serializedPayloads: string[] = [];
 
     for (const example of MCP_TOOL_EXAMPLES) {
@@ -118,6 +180,46 @@ describe('MCP Examples Catalog', () => {
       expect(serialized).not.toMatch(PLACEHOLDER_JUNK_RE);
       expect(example.title.trim().length).toBeGreaterThan(5);
       expect(example.description.trim().length).toBeGreaterThan(10);
+      expect(example.payload).not.toHaveProperty('amountCents');
+      expect(example.payload).not.toHaveProperty('tagId');
+      expect(example.payload).not.toHaveProperty('cardId');
+
+      for (const dateField of ['date', 'start_date', 'end_date']) {
+        const value = example.payload[dateField];
+        if (value !== undefined) {
+          expect(typeof value).toBe('string');
+          expect(value).toMatch(YMD_RE);
+        }
+      }
+
+      if (example.payload.card_name !== undefined || example.payload.card_id !== undefined) {
+        expect(example.payload.type).toBe('credit');
+      }
+
+      if (example.tool === 'batch_add_transactions') {
+        const items = example.payload.items as Record<string, unknown>[];
+        expect(Array.isArray(items)).toBe(true);
+        expect(items.length).toBeGreaterThanOrEqual(1);
+        expect(items.length).toBeLessThanOrEqual(50);
+        for (const item of items) {
+          expect(item).not.toHaveProperty('amountCents');
+          if (item.date !== undefined) {
+            expect(item.date).toMatch(YMD_RE);
+          }
+          if (item.card_name !== undefined || item.card_id !== undefined) {
+            expect(item.type).toBe('credit');
+          }
+        }
+      }
+
+      if (example.tool === 'update_transaction') {
+        expect(example.payload.transaction_id).toMatch(UUID_RE);
+      }
+
+      if (example.tool === 'undo_transactions' && example.payload.audit_log_id !== undefined) {
+        expect(example.payload.audit_log_id).toMatch(UUID_RE);
+      }
+
       serializedPayloads.push(serialized);
     }
 
@@ -136,6 +238,50 @@ describe('MCP Examples Catalog', () => {
     const combined = serializedPayloads.join('\n');
     expect(combined).toMatch(/Padaria|Almoço|Aluguel|Alimentação|tênis/i);
     expect(combined).toMatch(/Coffee|Emergency Reserve Transfer/i);
+  });
+
+  it('matches the real prumo-mcp response shapes for all 3 resources', () => {
+    const byUri = new Map(MCP_RESOURCE_EXAMPLES.map((r) => [r.uri, r.sampleResponse]));
+
+    const tags = byUri.get('prumo://tags')!;
+    expect(Object.keys(tags).sort()).toEqual(['budget_categories', 'tag_keywords', 'tags']);
+    const firstTag = (tags.tags as Record<string, unknown>[])[0];
+    expect(firstTag).toMatchObject({
+      id: expect.any(String),
+      name: expect.any(String),
+      color: expect.any(String),
+      calc_saldos: expect.any(Boolean),
+      calc_performance: expect.any(Boolean),
+      calc_economizado: expect.any(Boolean),
+      calc_custo_vida: expect.any(Boolean),
+      calc_diario_medio: expect.any(Boolean),
+    });
+
+    const cards = byUri.get('prumo://credit-cards')!;
+    expect(Object.keys(cards)).toEqual(['credit_cards']);
+    const firstCard = (cards.credit_cards as Record<string, unknown>[])[0];
+    expect(firstCard).toMatchObject({
+      id: expect.any(String),
+      name: expect.any(String),
+      closing_day: expect.any(Number),
+      due_day: expect.any(Number),
+      color: expect.any(String),
+    });
+
+    const summary = byUri.get('prumo://summary/current-month')!;
+    expect(Object.keys(summary).sort()).toEqual([
+      'month',
+      'net_cashflow',
+      'timezone',
+      'top_spending_tags',
+      'totals_by_type',
+      'transaction_count',
+      'truncated',
+    ]);
+    const totals = summary.totals_by_type as Record<string, number>;
+    const expectedNet =
+      Math.round((totals.income - totals.expense - totals.daily - totals.credit) * 100) / 100;
+    expect(summary.net_cashflow).toBe(expectedNet);
   });
 
   it('parses every quick_text example accurately via parseQuickTextPurchase + resolveTagAndCard', () => {
@@ -159,8 +305,20 @@ describe('MCP Examples Catalog', () => {
       if (check.expectedAmount !== undefined) {
         expect(parsed!.amount).toBe(check.expectedAmount);
       }
+      if (check.expectedDescription !== undefined) {
+        expect(parsed!.description).toBe(check.expectedDescription);
+      }
+      if (check.expectedDateYmd !== undefined) {
+        expect(parsed!.date).toBe(check.expectedDateYmd);
+      }
       if (check.expectedInstallments !== undefined) {
         expect(parsed!.installments).toBe(check.expectedInstallments);
+      }
+      if (check.expectedTagId !== undefined) {
+        expect(resolved.tagId).toBe(check.expectedTagId);
+      }
+      if (check.expectedCardId !== undefined) {
+        expect(resolved.cardId).toBe(check.expectedCardId);
       }
     }
   });
@@ -182,8 +340,20 @@ describe('MCP Examples Catalog', () => {
       if (check.expectedAmount !== undefined) {
         expect(parsed!.amount).toBe(check.expectedAmount);
       }
-      if (check.expectedMinItems !== undefined) {
-        expect(check.expectedMinItems).toBe(1);
+      if (check.expectedDescription !== undefined) {
+        expect(parsed!.description).toBe(check.expectedDescription);
+      }
+      if (check.expectedDateYmd !== undefined) {
+        expect(parsed!.dateYmd).toBe(check.expectedDateYmd);
+      }
+      if (check.expectedTagId !== undefined) {
+        expect(parsed!.tagId).toBe(check.expectedTagId);
+      }
+      if (check.expectedCardId !== undefined) {
+        expect(parsed!.cardId).toBe(check.expectedCardId);
+      }
+      if (check.expectedInstallments !== undefined) {
+        expect(parsed!.installments).toBe(check.expectedInstallments);
       }
     }
   });
@@ -201,6 +371,18 @@ describe('MCP Examples Catalog', () => {
       detectedFormats.add(result.format);
       expect(result.skipped).toHaveLength(0);
       expect(result.rows.length).toBeGreaterThanOrEqual(check.expectedMinItems ?? 1);
+      if (check.expectedFormat !== undefined) {
+        expect(result.format).toBe(check.expectedFormat);
+      }
+      if (check.expectedBankHint !== undefined) {
+        expect(result.bankHint).toBe(check.expectedBankHint);
+      }
+      if (check.expectedRows !== undefined) {
+        expect(result.rows).toHaveLength(check.expectedRows.length);
+        for (let i = 0; i < check.expectedRows.length; i++) {
+          expect(result.rows[i]).toMatchObject(check.expectedRows[i]);
+        }
+      }
     }
 
     expect(detectedFormats.has('csv')).toBe(true);
@@ -222,10 +404,22 @@ describe('MCP Examples Catalog', () => {
       if (check.expectedType !== undefined) {
         expect(parsed.typeFilters).toContain(check.expectedType);
       }
+      if (check.expectedMonth !== undefined) {
+        expect(parsed.monthFilters).toContain(check.expectedMonth);
+      }
+      if (check.expectedMinAmountCents !== undefined) {
+        expect(parsed.amountFilters).toContainEqual({
+          op: '>=',
+          cents: check.expectedMinAmountCents,
+        });
+      }
+      if (check.expectedFreeTextTokens !== undefined) {
+        expect(parsed.freeTextTokens).toEqual([...check.expectedFreeTextTokens]);
+      }
     }
   });
 
-  it('verifies docs/mcp-setup.md covers all tools, resources, prompts, migrations, scripts, and scopes', () => {
+  it('verifies docs/mcp-setup.md contract coverage and validates all JSON, TOML, and markdown tables', () => {
     const docPath = path.resolve(REPO_ROOT, 'docs', 'mcp-setup.md');
     const docContent = fs.readFileSync(docPath, 'utf8');
 
@@ -242,7 +436,56 @@ describe('MCP Examples Catalog', () => {
     expect(docContent).toContain('0007_mcp_tokens.sql');
     expect(docContent).toContain('prumo-mcp');
     expect(docContent).toContain('prumo-mcp-stdio.mjs');
+    expect(docContent).toContain('/mcp');
+    expect(docContent).toContain('--no-verify-jwt');
+    expect(docContent).toContain('1–50');
+    expect(docContent).toContain('max 200 rows');
+    expect(docContent).toContain('totals_by_type');
     expect(docContent).toContain('transactions:read');
     expect(docContent).toContain('transactions:write');
+    expect(docContent).toContain('ILIKE');
+    expect(docContent).toContain('parseSearchFilters');
+
+    // Validate all fenced JSON blocks
+    const jsonBlocks = [...docContent.matchAll(/```json\n([\s\S]*?)```/g)];
+    expect(jsonBlocks.length).toBeGreaterThanOrEqual(4);
+    for (const match of jsonBlocks) {
+      const parsed = JSON.parse(match[1]) as { mcpServers?: Record<string, unknown> };
+      expect(parsed.mcpServers).toBeDefined();
+      expect(Object.keys(parsed.mcpServers!).length).toBeGreaterThanOrEqual(1);
+    }
+
+    // Validate TOML config snippet
+    const tomlBlocks = [...docContent.matchAll(/```toml\n([\s\S]*?)```/g)];
+    expect(tomlBlocks).toHaveLength(1);
+    assertValidTomlServerConfig(tomlBlocks[0][1]);
+
+    // Validate markdown table column counts and inline JSON payloads for all 12 tool rows
+    const lines = docContent.split(/\r?\n/);
+    let inTable = false;
+    let expectedCols = 0;
+    let toolTableJsonCount = 0;
+
+    for (const line of lines) {
+      if (line.startsWith('|')) {
+        const cols = line.split(/(?<!\\)\|/).length - 2;
+        if (!inTable) {
+          inTable = true;
+          expectedCols = cols;
+        } else {
+          expect(cols).toBe(expectedCols);
+        }
+
+        const inlineJsonMatch = line.match(/`(\{[^`]+\})`/);
+        if (inlineJsonMatch) {
+          expect(() => JSON.parse(inlineJsonMatch[1])).not.toThrow();
+          toolTableJsonCount += 1;
+        }
+      } else {
+        inTable = false;
+      }
+    }
+
+    expect(toolTableJsonCount).toBe(12);
   });
 });
