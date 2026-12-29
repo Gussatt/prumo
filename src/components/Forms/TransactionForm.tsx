@@ -11,6 +11,7 @@ import {
   Platform,
 } from 'react-native';
 import {
+  Bookmark,
   ChevronDown,
   Copy,
   X,
@@ -25,7 +26,8 @@ import {
   Layers,
   Users,
 } from 'lucide-react-native';
-import type { Transaction, Tag } from '../../db/db';
+import * as Crypto from 'expo-crypto';
+import { setConfigValue, useConfigValue, type Transaction, type Tag } from '../../db/db';
 import { format } from 'date-fns';
 import { useAppTheme, type AppColors } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
@@ -35,12 +37,22 @@ import { AppIcon, AppIconName } from '../AppIcon';
 import { TagTrapezoid } from '../Ledger/TagTrapezoid';
 import { appAlert } from '../ui/AppAlertHost';
 import { ResponsiveModal } from '../ui/ResponsiveModal';
+import { showToast } from '../ui/ToastHost';
 import { CalendarPicker } from './CalendarPicker';
+import { QuickTemplatesStrip } from './QuickTemplatesStrip';
 import { getContrastOnHex } from '../../utils/color';
 import { formatAmountDigits } from '../../utils/format';
-import { toLocalNoonDate } from '../../utils/dateKey';
+import { toDateKey, toLocalNoonDate } from '../../utils/dateKey';
 import { interpolate } from '../../utils/interpolate';
 import { computeRecentPresets } from '../../utils/recentPresets';
+import {
+  MAX_QUICK_TEMPLATES,
+  QUICK_TEMPLATES_CONFIG_KEY,
+  addOrUpdateQuickTemplate,
+  parseQuickTemplatesConfig,
+  serializeQuickTemplatesConfig,
+  type QuickTemplate,
+} from '../../utils/quickTemplates';
 import {
   calculateInstallmentPreview,
   formatInstallmentDescription,
@@ -76,6 +88,7 @@ interface Props {
   ) => void;
   onDelete?: () => void;
   onDuplicate?: () => void;
+  onQuickLogged?: () => void;
 }
 
 const TYPE_OPTIONS: {
@@ -160,6 +173,7 @@ export const TransactionForm: React.FC<Props> = ({
   onSubmit,
   onDelete,
   onDuplicate,
+  onQuickLogged,
 }) => {
   const { colors, isDark } = useAppTheme();
   const splitErrorColor = isDark ? colors.redDark : colors.red;
@@ -283,6 +297,85 @@ export const TransactionForm: React.FC<Props> = ({
 
   const validTagIds = useMemo(() => new Set(tags.map((tg) => tg.id)), [tags]);
   const validCardIds = useMemo(() => new Set(cards.map((c) => c.id)), [cards]);
+
+  const rawTemplatesConfig = useConfigValue(QUICK_TEMPLATES_CONFIG_KEY, '');
+  const pinnedTemplates = useMemo(
+    () => parseQuickTemplatesConfig(rawTemplatesConfig),
+    [rawTemplatesConfig],
+  );
+  const isDraftPinnable =
+    !initialData?.id && amount > 0 && description.trim().length > 0;
+
+  const handlePrefillTemplate = useCallback(
+    (tpl: QuickTemplate) => {
+      applyPreset({
+        key: tpl.id,
+        description: tpl.description,
+        amount: tpl.amount,
+        type: tpl.type,
+        tagId: tpl.tagId && validTagIds.has(tpl.tagId) ? tpl.tagId : '',
+        cardId: tpl.type === 'credit' && tpl.cardId && validCardIds.has(tpl.cardId) ? tpl.cardId : null,
+        count: 1,
+        lastDate: toDateKey(pickerDate),
+      });
+    },
+    [applyPreset, validTagIds, validCardIds, pickerDate],
+  );
+
+  const handlePinTemplate = useCallback(async () => {
+    if (initialData?.id || amount <= 0 || !description.trim()) return;
+    const resolvedTagId =
+      tagId && validTagIds.has(tagId)
+        ? tagId
+        : autoMatchedTag?.id && validTagIds.has(autoMatchedTag.id)
+          ? autoMatchedTag.id
+          : null;
+    const resolvedCardId =
+      type === 'credit' && cardId && validCardIds.has(cardId) ? cardId : null;
+
+    const result = addOrUpdateQuickTemplate(pinnedTemplates, {
+      id: Crypto.randomUUID(),
+      description: description.trim().slice(0, 80),
+      amount: Math.round(amount * 100) / 100,
+      type,
+      tagId: resolvedTagId,
+      cardId: resolvedCardId,
+      createdAt: new Date().toISOString(),
+    });
+
+    if (result.status === 'duplicate') {
+      showToast({ message: t('quick_tpl.toast_duplicate') });
+      return;
+    }
+    if (result.status === 'limit_reached') {
+      showToast({
+        message: interpolate(t('quick_tpl.toast_limit'), { max: MAX_QUICK_TEMPLATES }),
+      });
+      return;
+    }
+
+    try {
+      await setConfigValue(
+        QUICK_TEMPLATES_CONFIG_KEY,
+        serializeQuickTemplatesConfig(result.list),
+      );
+      showToast({ message: t('quick_tpl.toast_pinned') });
+    } catch (err) {
+      appAlert(t('common.error'), err instanceof Error ? err.message : String(err));
+    }
+  }, [
+    initialData?.id,
+    amount,
+    description,
+    tagId,
+    validTagIds,
+    autoMatchedTag,
+    type,
+    cardId,
+    validCardIds,
+    pinnedTemplates,
+    t,
+  ]);
 
   const recentPresets = useMemo(
     () =>
@@ -477,6 +570,15 @@ export const TransactionForm: React.FC<Props> = ({
             );
           })}
         </ScrollView>
+
+        {/* Pinned Quick Templates (Add mode) */}
+        {!initialData?.id && pinnedTemplates.length > 0 && (
+          <QuickTemplatesStrip
+            dateYmd={toDateKey(pickerDate)}
+            onQuickLogged={onQuickLogged}
+            onPrefillTemplate={handlePrefillTemplate}
+          />
+        )}
 
         {/* Recent Presets (Add mode, empty form) */}
         {!initialData?.id && recentPresets.length > 0 && amount === 0 && !description && (
@@ -1282,6 +1384,28 @@ export const TransactionForm: React.FC<Props> = ({
                 : `${t('form.add_prefix')} ${t(selectedType.labelKey).toLowerCase()}`}
             </Text>
           </Pressable>
+          {isDraftPinnable && (
+            <Pressable
+              onPress={() => {
+                void handlePinTemplate();
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={t('quick_tpl.pin_btn_a11y')}
+              style={({ pressed }) => [
+                styles.pinBtn,
+                {
+                  borderColor: colors.border,
+                  backgroundColor: colors.surface,
+                  opacity: pressed ? 0.78 : 1,
+                },
+              ]}
+            >
+              <Bookmark size={16} color={colors.textSecondary} />
+              <Text style={[styles.pinText, { color: colors.textSecondary }]}>
+                {t('quick_tpl.pin_btn')}
+              </Text>
+            </Pressable>
+          )}
           {onDuplicate && (
             <Pressable
               onPress={onDuplicate}
@@ -1615,6 +1739,20 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   duplicateText: { fontSize: 16, fontWeight: '600' },
+  pinBtn: {
+    width: '100%',
+    minHeight: 44,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    marginTop: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  pinText: { fontSize: 14, fontWeight: '600' },
   deleteBtn: { width: '100%', padding: 16, marginTop: 12, alignItems: 'center' },
   deleteText: { fontSize: 16, fontWeight: '600' },
   modalBody: { padding: 22, paddingBottom: 28 },

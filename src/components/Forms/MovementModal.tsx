@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import {
   ActivityIndicator,
   View,
@@ -10,6 +10,7 @@ import {
   Platform,
 } from 'react-native';
 import {
+  Bookmark,
   Calendar,
   Check,
   ChevronDown,
@@ -26,7 +27,7 @@ import {
 } from 'lucide-react-native';
 import { format } from 'date-fns';
 import * as Crypto from 'expo-crypto';
-import { db, nowIso } from '../../db/db';
+import { db, nowIso, setConfigValue, useConfigValue } from '../../db/db';
 import { useAppTheme, type AppColors } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
 import { usePrivacy } from '../../context/PrivacyContext';
@@ -37,11 +38,20 @@ import { showToast } from '../ui/ToastHost';
 import { AppIcon, type AppIconName } from '../AppIcon';
 import { TagTrapezoid } from '../Ledger/TagTrapezoid';
 import { CalendarPicker } from './CalendarPicker';
+import { QuickTemplatesStrip } from './QuickTemplatesStrip';
 import { getContrastOnHex } from '../../utils/color';
 import { formatAmountDigits } from '../../utils/format';
 import { toDateKey, toLocalNoonDate } from '../../utils/dateKey';
 import { interpolate } from '../../utils/interpolate';
 import { computeRecentPresets } from '../../utils/recentPresets';
+import {
+  MAX_QUICK_TEMPLATES,
+  QUICK_TEMPLATES_CONFIG_KEY,
+  addOrUpdateQuickTemplate,
+  parseQuickTemplatesConfig,
+  serializeQuickTemplatesConfig,
+  type QuickTemplate,
+} from '../../utils/quickTemplates';
 import { parsePastedReceiptText } from '../../utils/receiptTextParser';
 import { useTransaction } from '../../hooks/useTransaction';
 import {
@@ -267,6 +277,84 @@ export const MovementModal: React.FC<MovementModalProps> = ({
 
   const validTagIds = useMemo(() => new Set(tags.map((tg) => tg.id)), [tags]);
   const validCardIds = useMemo(() => new Set(cards.map((c) => c.id)), [cards]);
+
+  const rawTemplatesConfig = useConfigValue(QUICK_TEMPLATES_CONFIG_KEY, '');
+  const pinnedTemplates = useMemo(
+    () => parseQuickTemplatesConfig(rawTemplatesConfig),
+    [rawTemplatesConfig],
+  );
+  const isDraftPinnable = !editId && amount > 0 && description.trim().length > 0;
+
+  const handlePrefillTemplate = useCallback(
+    (tpl: QuickTemplate) => {
+      applyPreset({
+        key: tpl.id,
+        description: tpl.description,
+        amount: tpl.amount,
+        type: tpl.type,
+        tagId: tpl.tagId && validTagIds.has(tpl.tagId) ? tpl.tagId : '',
+        cardId: tpl.type === 'credit' && tpl.cardId && validCardIds.has(tpl.cardId) ? tpl.cardId : null,
+        count: 1,
+        lastDate: toDateKey(pickerDate),
+      });
+    },
+    [applyPreset, validTagIds, validCardIds, pickerDate],
+  );
+
+  const handlePinTemplate = useCallback(async () => {
+    if (editId || amount <= 0 || !description.trim()) return;
+    const resolvedTagId =
+      tagId && validTagIds.has(tagId)
+        ? tagId
+        : autoMatchedTag?.id && validTagIds.has(autoMatchedTag.id)
+          ? autoMatchedTag.id
+          : null;
+    const resolvedCardId =
+      type === 'credit' && cardId && validCardIds.has(cardId) ? cardId : null;
+
+    const result = addOrUpdateQuickTemplate(pinnedTemplates, {
+      id: Crypto.randomUUID(),
+      description: description.trim().slice(0, 80),
+      amount: Math.round(amount * 100) / 100,
+      type,
+      tagId: resolvedTagId,
+      cardId: resolvedCardId,
+      createdAt: new Date().toISOString(),
+    });
+
+    if (result.status === 'duplicate') {
+      showToast({ message: t('quick_tpl.toast_duplicate') });
+      return;
+    }
+    if (result.status === 'limit_reached') {
+      showToast({
+        message: interpolate(t('quick_tpl.toast_limit'), { max: MAX_QUICK_TEMPLATES }),
+      });
+      return;
+    }
+
+    try {
+      await setConfigValue(
+        QUICK_TEMPLATES_CONFIG_KEY,
+        serializeQuickTemplatesConfig(result.list),
+      );
+      showToast({ message: t('quick_tpl.toast_pinned') });
+    } catch (err) {
+      appAlert(t('common.error'), err instanceof Error ? err.message : String(err));
+    }
+  }, [
+    editId,
+    amount,
+    description,
+    tagId,
+    validTagIds,
+    autoMatchedTag,
+    type,
+    cardId,
+    validCardIds,
+    pinnedTemplates,
+    t,
+  ]);
 
   const recentPresets = useMemo(
     () =>
@@ -526,6 +614,15 @@ export const MovementModal: React.FC<MovementModalProps> = ({
             );
           })}
         </View>
+
+        {/* Pinned Quick Templates (Add mode) */}
+        {!editId && pinnedTemplates.length > 0 && (
+          <QuickTemplatesStrip
+            dateYmd={toDateKey(pickerDate)}
+            onQuickLogged={onClose}
+            onPrefillTemplate={handlePrefillTemplate}
+          />
+        )}
 
         {/* Recent Presets (Add mode, empty form) */}
         {!editId && recentPresets.length > 0 && amount === 0 && !description && (
@@ -1063,6 +1160,29 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                 : meta.ctaEn}
           </Text>
         </Pressable>
+
+        {isDraftPinnable && (
+          <Pressable
+            onPress={() => {
+              void handlePinTemplate();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={t('quick_tpl.pin_btn_a11y')}
+            style={({ pressed }) => [
+              styles.pinBtn,
+              {
+                borderColor: colors.border,
+                backgroundColor: colors.surface,
+                opacity: pressed ? 0.78 : 1,
+              },
+            ]}
+          >
+            <Bookmark size={15} color={colors.textSecondary} />
+            <Text style={[styles.pinBtnText, { color: colors.textSecondary }]}>
+              {t('quick_tpl.pin_btn')}
+            </Text>
+          </Pressable>
+        )}
       </ScrollView>
       )}
     </ResponsiveModal>
@@ -1300,6 +1420,17 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   submitBtnText: { fontSize: 15, fontWeight: '700' },
+  pinBtn: {
+    minHeight: 44,
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  pinBtnText: { fontSize: 13, fontWeight: '600' },
   pasteWrap: { gap: 6 },
   pasteToggle: {
     flexDirection: 'row',
