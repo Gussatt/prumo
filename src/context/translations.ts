@@ -1055,6 +1055,31 @@ export const translations = {
     'sd_v2.kpi_net': 'Resultado',
     'sd_v2.a11y_month_chip': 'Selecionar mês {month}',
     'sd_v2.a11y_format_toggle': 'Formato {format}',
+    // Top Merchants Insights
+    'merchants.section_title': 'Principais estabelecimentos',
+    'merchants.empty_title': 'Sem gastos agrupados no mês',
+    'merchants.empty_body':
+      'Registre saídas com descrição para ver onde seu dinheiro mais se concentra.',
+    'merchants.subtitle_count': '{count} estabelecimentos',
+    'merchants.subtitle_count_one': '1 estabelecimento',
+    'merchants.scope_mtd': 'Até dia {day}',
+    'merchants.meta_row': '{count}x · média {avg}',
+    'merchants.chip_new': 'Novo',
+    'merchants.show_more': 'Ver mais ({count})',
+    'merchants.show_less': 'Ver menos',
+    'merchants.modal_meta': '{count}x · média {avg} · {share}% do mês',
+    'merchants.modal_mom_line': 'vs. {month}: {delta}',
+    'merchants.modal_tap_hint': 'Toque em um lançamento para editar',
+    'merchants.a11y_row':
+      '{name}, {count} lançamentos, total {total}, média {avg}, {trend}',
+    'merchants.a11y_trend_up': 'alta de {percent}%',
+    'merchants.a11y_trend_down': 'queda de {percent}%',
+    'merchants.a11y_trend_flat': 'estável',
+    'merchants.a11y_trend_new': 'novo no mês',
+    'merchants.a11y_trend_none': 'sem histórico anterior',
+    'merchants.a11y_show_more': 'Mostrar mais {count} estabelecimentos',
+    'merchants.a11y_show_less': 'Mostrar menos estabelecimentos',
+    'merchants.a11y_tx_row': 'Editar {description}, {date}, {amount}',
   },
   en: {
     // Tabs
@@ -2108,6 +2133,31 @@ export const translations = {
     'sd_v2.kpi_net': 'Net',
     'sd_v2.a11y_month_chip': 'Select month {month}',
     'sd_v2.a11y_format_toggle': 'Format {format}',
+    // Top Merchants Insights
+    'merchants.section_title': 'Top merchants',
+    'merchants.empty_title': 'No merchant spending this month',
+    'merchants.empty_body':
+      'Log expenses with a description to see where your spending concentrates.',
+    'merchants.subtitle_count': '{count} merchants',
+    'merchants.subtitle_count_one': '1 merchant',
+    'merchants.scope_mtd': 'Through day {day}',
+    'merchants.meta_row': '{count}x · avg {avg}',
+    'merchants.chip_new': 'New',
+    'merchants.show_more': 'Show more ({count})',
+    'merchants.show_less': 'Show less',
+    'merchants.modal_meta': '{count}x · avg {avg} · {share}% of month',
+    'merchants.modal_mom_line': 'vs. {month}: {delta}',
+    'merchants.modal_tap_hint': 'Tap an entry to edit',
+    'merchants.a11y_row':
+      '{name}, {count} entries, total {total}, average {avg}, {trend}',
+    'merchants.a11y_trend_up': 'up {percent}%',
+    'merchants.a11y_trend_down': 'down {percent}%',
+    'merchants.a11y_trend_flat': 'flat',
+    'merchants.a11y_trend_new': 'new this month',
+    'merchants.a11y_trend_none': 'no prior comparison',
+    'merchants.a11y_show_more': 'Show {count} more merchants',
+    'merchants.a11y_show_less': 'Show fewer merchants',
+    'merchants.a11y_tx_row': 'Edit {description}, {date}, {amount}',
   },
 } as const;
 
