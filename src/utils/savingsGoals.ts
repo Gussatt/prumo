@@ -43,12 +43,18 @@ export interface SavingsGoalProgress {
   completed: boolean;
 }
 
+const MIN_TARGET_YEAR = 1900;
+const MAX_MILESTONE_SAFE_TARGET_CENTS = Math.floor(MAX_SAFE_CENTS / 4);
+
 export function normalizeSavingsGoalTargetDate(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
   const parsed = parseDateKey(trimmed);
-  return Number.isNaN(parsed.getTime()) ? null : trimmed;
+  if (Number.isNaN(parsed.getTime())) return null;
+  const year = Number(trimmed.slice(0, 4));
+  if (!Number.isInteger(year) || year < MIN_TARGET_YEAR) return null;
+  return trimmed;
 }
 
 function toSafePositiveCents(amount: unknown): number | null {
@@ -67,17 +73,43 @@ function addSafeCents(a: number, b: number): number {
   return Number.isSafeInteger(sum) ? sum : MAX_SAFE_CENTS;
 }
 
+function ceilDiv(numerator: number, denominator: number): number {
+  if (numerator <= 0 || denominator <= 0) return 0;
+  return Math.floor(numerator / denominator) + (numerator % denominator === 0 ? 0 : 1);
+}
+
+function computeReachedMilestone(
+  savedCents: number,
+  targetCents: number,
+): SavingsGoalProgress['reachedMilestone'] {
+  if (targetCents <= 0) return 0;
+  if (savedCents >= targetCents) return 100;
+  if (targetCents <= MAX_MILESTONE_SAFE_TARGET_CENTS) {
+    const scaledSaved = savedCents * 4;
+    if (scaledSaved >= targetCents * 3) return 75;
+    if (scaledSaved >= targetCents * 2) return 50;
+    if (scaledSaved >= targetCents) return 25;
+    return 0;
+  }
+  const rawRatio = savedCents / targetCents;
+  if (rawRatio >= 0.75) return 75;
+  if (rawRatio >= 0.5) return 50;
+  if (rawRatio >= 0.25) return 25;
+  return 0;
+}
+
 export function parseSavingsGoals(raw: string | null | undefined): SavingsGoal[] {
   if (!raw || typeof raw !== 'string') return [];
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     const goals: SavingsGoal[] = [];
+    const seenIds = new Set<string>();
     for (const entry of parsed) {
       if (!entry || typeof entry !== 'object') continue;
       const obj = entry as Record<string, unknown>;
       const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : '';
-      if (!id || FORBIDDEN_GOAL_IDS.has(id)) continue;
+      if (!id || FORBIDDEN_GOAL_IDS.has(id) || seenIds.has(id)) continue;
 
       const name = typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim().slice(0, 60) : '';
       const targetCents = toSafePositiveCents(obj.targetAmount);
@@ -109,6 +141,7 @@ export function parseSavingsGoals(raw: string | null | undefined): SavingsGoal[]
       if (targetDate) {
         goal.targetDate = targetDate;
       }
+      seenIds.add(id);
       goals.push(goal);
     }
     return goals;
@@ -145,8 +178,9 @@ export function computeSavingsGoalsProgress(params: {
   const { goals, transactions, todayYmd } = params;
   if (goals.length === 0) return [];
 
-  const todayParsed = parseDateKey(todayYmd);
-  const safeTodayYmd = Number.isNaN(todayParsed.getTime()) ? toDateKey(new Date()) : todayYmd;
+  const trimmedToday = typeof todayYmd === 'string' ? todayYmd.trim() : '';
+  const todayParsed = parseDateKey(trimmedToday);
+  const safeTodayYmd = Number.isNaN(todayParsed.getTime()) ? toDateKey(new Date()) : trimmedToday;
   const todayYear = Number(safeTodayYmd.slice(0, 4));
   const todayMonth = Number(safeTodayYmd.slice(5, 7));
 
@@ -156,6 +190,7 @@ export function computeSavingsGoalsProgress(params: {
     monthKeyOffset(safeTodayYmd, -2),
   ]);
 
+  // Sums logged non-deleted, non-virtual, non-occurrence savings rows (recurring base rows count once).
   const savingsTxs = transactions
     .filter((tx) => {
       if (!tx || tx.type !== 'savings') return false;
@@ -199,18 +234,7 @@ export function computeSavingsGoalsProgress(params: {
     const progressPercent = Math.round(progressRatio * 100);
     const completed = remainingCents === 0 && targetCents > 0;
 
-    const reachedMilestone: SavingsGoalProgress['reachedMilestone'] =
-      targetCents <= 0
-        ? 0
-        : rawRatio >= 1
-          ? 100
-          : rawRatio >= 0.75
-            ? 75
-            : rawRatio >= 0.5
-              ? 50
-              : rawRatio >= 0.25
-                ? 25
-                : 0;
+    const reachedMilestone = computeReachedMilestone(savedCents, targetCents);
 
     const monthlyPaceCents = Math.round(recent3MonthsCents / 3);
     const monthlyPace = monthlyPaceCents / 100;
@@ -222,7 +246,7 @@ export function computeSavingsGoalsProgress(params: {
       projectedMonthsRemaining = 0;
       projectedCompletionMonth = safeTodayYmd.slice(0, 7);
     } else if (monthlyPaceCents > 0) {
-      projectedMonthsRemaining = Math.ceil(remainingCents / monthlyPaceCents);
+      projectedMonthsRemaining = ceilDiv(remainingCents, monthlyPaceCents);
       projectedCompletionMonth = monthKeyOffset(safeTodayYmd, projectedMonthsRemaining);
     }
 
@@ -247,8 +271,7 @@ export function computeSavingsGoalsProgress(params: {
       }
 
       if (!completed && !isTargetOverdue && targetCents > 0) {
-        requiredMonthlyPace =
-          Math.ceil(remainingCents / Math.max(1, monthsUntilTarget)) / 100;
+        requiredMonthlyPace = ceilDiv(remainingCents, Math.max(1, monthsUntilTarget)) / 100;
       }
     }
 

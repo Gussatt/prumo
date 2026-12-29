@@ -390,4 +390,165 @@ describe('savingsGoals', () => {
     expect(result.progressPercent).toBe(100);
     expect(result.reachedMilestone).toBe(100);
   });
+
+  it('validates leap/non-leap, century rules, invalid months/days, whitespace, and rejects implausible years < 1900', () => {
+    expect(normalizeSavingsGoalTargetDate('2026-02-29')).toBeNull();
+    expect(normalizeSavingsGoalTargetDate('2028-02-29')).toBe('2028-02-29');
+    expect(normalizeSavingsGoalTargetDate('1900-02-29')).toBeNull();
+    expect(normalizeSavingsGoalTargetDate('2000-02-29')).toBe('2000-02-29');
+    expect(normalizeSavingsGoalTargetDate('2026-13-01')).toBeNull();
+    expect(normalizeSavingsGoalTargetDate('2026-00-10')).toBeNull();
+    expect(normalizeSavingsGoalTargetDate('2026-04-31')).toBeNull();
+    expect(normalizeSavingsGoalTargetDate('  2027-06-15  ')).toBe('2027-06-15');
+    expect(normalizeSavingsGoalTargetDate('0027-12-31')).toBeNull();
+    expect(normalizeSavingsGoalTargetDate('0000-01-01')).toBeNull();
+    expect(normalizeSavingsGoalTargetDate('2027-06-15T12:00:00Z')).toBeNull();
+  });
+
+  it('deduplicates IDs, ignores non-array JSON, blocks __proto__ injection, and rejects 1e308 overflow in parseSavingsGoals', () => {
+    expect(parseSavingsGoals('{}')).toEqual([]);
+    expect(parseSavingsGoals('null')).toEqual([]);
+    expect(parseSavingsGoals('42')).toEqual([]);
+
+    const raw =
+      '[{"id":"dup","name":"First","targetAmount":1000,"targetDate":"  2027-08-01  ","__proto__":{"polluted":true}},' +
+      '{"id":"dup","name":"Second","targetAmount":2000},' +
+      '{"id":"g-big","name":"Huge","targetAmount":1e308},' +
+      '{"id":"g-big-init","name":"HugeInit","targetAmount":500,"initialSaved":1e308,"tagId":"constructor"},' +
+      '{"id":"g-proto-tag","name":"ProtoTag","targetAmount":500,"tagId":"prototype"}]';
+
+    const parsed = parseSavingsGoals(raw);
+    expect(({} as { polluted?: boolean }).polluted).toBeUndefined();
+    expect(parsed).toHaveLength(3);
+    expect(parsed[0]).toMatchObject({
+      id: 'dup',
+      name: 'First',
+      targetAmount: 1000,
+      targetDate: '2027-08-01',
+    });
+    expect(parsed[1]).toMatchObject({
+      id: 'g-big-init',
+      initialSaved: 0,
+      tagId: null,
+    });
+    expect(parsed[2]).toMatchObject({
+      id: 'g-proto-tag',
+      tagId: null,
+    });
+  });
+
+  it('handles monthsUntilTarget month-end vs next-month-start boundaries, trimmed todayYmd, and exact ceil rounding', () => {
+    // Last day of month vs 1st of next month -> 1 month remaining
+    const [nextMonth] = computeSavingsGoalsProgress({
+      goals: [
+        {
+          id: 'dec31-to-jan01',
+          name: 'Year rollover',
+          targetAmount: 1000,
+          initialSaved: 250,
+          targetDate: '2027-01-01',
+          createdAt: '2026-01-01T12:00:00.000Z',
+        },
+      ],
+      transactions: [],
+      todayYmd: '  2026-12-31  ',
+    });
+    expect(nextMonth.monthsUntilTarget).toBe(1);
+    expect(nextMonth.requiredMonthlyPace).toBe(750);
+    expect(nextMonth.isTargetOverdue).toBe(false);
+
+    // Same day -> 0 months remaining, not overdue, pace equals full remaining
+    const [dueToday] = computeSavingsGoalsProgress({
+      goals: [
+        {
+          id: 'due-today',
+          name: 'Today',
+          targetAmount: 500,
+          initialSaved: 100,
+          targetDate: '2026-12-31',
+          createdAt: '2026-01-01T12:00:00.000Z',
+        },
+      ],
+      transactions: [],
+      todayYmd: '2026-12-31',
+    });
+    expect(dueToday.monthsUntilTarget).toBe(0);
+    expect(dueToday.requiredMonthlyPace).toBe(400);
+    expect(dueToday.isTargetOverdue).toBe(false);
+
+    // Exact vs rounded Math.ceil requiredMonthlyPace across 3 months
+    const rounding = computeSavingsGoalsProgress({
+      goals: [
+        { id: 'r1', name: 'Exact', targetAmount: 99.99, targetDate: '2027-03-01', createdAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'r2', name: 'One cent', targetAmount: 0.01, targetDate: '2027-03-01', createdAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'r3', name: 'Ceil up', targetAmount: 100.01, targetDate: '2027-03-01', createdAt: '2026-01-01T00:00:00.000Z' },
+      ],
+      transactions: [],
+      todayYmd: '2026-12-01',
+    });
+    expect(rounding[0].requiredMonthlyPace).toBe(33.33);
+    expect(rounding[1].requiredMonthlyPace).toBe(0.01);
+    expect(rounding[2].requiredMonthlyPace).toBe(33.34);
+
+    // Same month (1st to 31st) -> 0 months until target, not overdue
+    const [sameMonthSpan] = computeSavingsGoalsProgress({
+      goals: [
+        { id: 's1', name: 'Dec span', targetAmount: 300, targetDate: '2026-12-31', createdAt: '2026-01-01T00:00:00.000Z' },
+      ],
+      transactions: [],
+      todayYmd: '2026-12-01',
+    });
+    expect(sameMonthSpan.monthsUntilTarget).toBe(0);
+    expect(sameMonthSpan.requiredMonthlyPace).toBe(300);
+    expect(sameMonthSpan.isTargetOverdue).toBe(false);
+  });
+
+  it('counts logged recurring base rows once without expanding occurrences and includes tagged deposits in untagged goals', () => {
+    const goals: SavingsGoal[] = [
+      { id: 'g-untagged', name: 'All savings', targetAmount: 1000, createdAt: '2026-01-01T00:00:00.000Z' },
+      { id: 'g-tagged', name: 'Trip', targetAmount: 500, tagId: 'tag-trip', createdAt: '2026-01-01T00:00:00.000Z' },
+    ];
+    const transactions: SavingsGoalTransactionInput[] = [
+      // Base recurring savings row counts once (not expanded across months)
+      { id: 'rec-base-1', amount: 200, type: 'savings', date: '2026-09-05T00:00:00.000Z', tagId: 'tag-trip' },
+      // Expanded occurrence / virtual rows are ignored
+      { id: 'rec-base-1__occ_2026-10-05', amount: 200, type: 'savings', date: '2026-10-05', tagId: 'tag-trip', isOccurrence: true },
+      { id: 'virtual-rec-base-1-2026-11-05', amount: 200, type: 'savings', date: '2026-11-05', tagId: 'tag-trip' },
+      // Overflowing 1e308 deposit is safely ignored
+      { id: 'huge-tx', amount: 1e308, type: 'savings', date: '2026-12-01' },
+    ];
+
+    const [untagged, tagged] = computeSavingsGoalsProgress({
+      goals,
+      transactions,
+      todayYmd: '2026-12-09',
+    });
+
+    expect(untagged.savedAmount).toBe(200);
+    expect(tagged.savedAmount).toBe(200);
+  });
+
+  it('uses exact integer milestone checks and guards direct 1e308 goal inputs', () => {
+    const results = computeSavingsGoalsProgress({
+      goals: [
+        { id: 'm-below-25', name: 'Below 25', targetAmount: 116, initialSaved: 28.99, createdAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'm-25', name: 'Exact 25', targetAmount: 116, initialSaved: 29, createdAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'm-50', name: 'Exact 50', targetAmount: 116, initialSaved: 58, createdAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'm-75', name: 'Exact 75', targetAmount: 116, initialSaved: 87, createdAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'm-100', name: 'Exact 100', targetAmount: 116, initialSaved: 116, createdAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'm-overflow', name: 'Inf target', targetAmount: 1e308, initialSaved: 1e308, createdAt: '2026-01-01T00:00:00.000Z' },
+      ],
+      transactions: [],
+      todayYmd: '2026-12-09',
+    });
+
+    expect(results.map((r) => r.reachedMilestone)).toEqual([0, 25, 50, 75, 100, 0]);
+    expect(results[5]).toMatchObject({
+      savedAmount: 0,
+      remainingAmount: 0,
+      progressRatio: 0,
+      progressPercent: 0,
+      completed: false,
+    });
+  });
 });

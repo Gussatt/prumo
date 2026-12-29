@@ -9,7 +9,7 @@ import {
 } from 'react-native';
 import * as Crypto from 'expo-crypto';
 import { format } from 'date-fns';
-import { Plus, Trash2, X } from 'lucide-react-native';
+import { Check, Plus, Trash2, X } from 'lucide-react-native';
 import { setConfigValue, useConfigValue } from '../../db/db';
 import { useFinanceData } from '../../context/FinanceDataContext';
 import { useAppTheme } from '../../styles/theme';
@@ -21,7 +21,7 @@ import { AnimatedProgressBar } from '../ui/Motion';
 import { appAlert } from '../ui/AppAlertHost';
 import { showToast } from '../ui/ToastHost';
 import { parseDateKey, toDateKey } from '../../utils/dateKey';
-import { getDateLocale } from '../../utils/format';
+import { getDateLocale, MASKED_CURRENCY } from '../../utils/format';
 import { interpolate } from '../../utils/interpolate';
 import { parseFlexibleAmount } from '../../utils/telegramReceipt';
 import {
@@ -43,6 +43,7 @@ import {
 
 const MILESTONE_TICKS = [25, 50, 75] as const;
 const BASE_DEPOSIT_PRESETS = [50, 100, 250, 500] as const;
+const MAX_DEPOSIT_AMOUNT = 9_999_999_999.99;
 
 interface DepositPresetOption {
   cents: number;
@@ -50,10 +51,26 @@ interface DepositPresetOption {
   hint?: string;
 }
 
+function parseOptionalInitialAmount(
+  raw: string,
+): { ok: true; value: number } | { ok: false } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: 0 };
+  const stripped = trimmed.replace(/R\$/gi, '').replace(/\s+/g, '');
+  if (/^0+(?:[.,]0+)?$/.test(stripped)) {
+    return { ok: true, value: 0 };
+  }
+  const parsed = parseFlexibleAmount(trimmed);
+  if (parsed === null || parsed <= 0) {
+    return { ok: false };
+  }
+  return { ok: true, value: parsed };
+}
+
 export const SavingsGoalsSection: React.FC = () => {
   const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
-  const { formatMoney } = usePrivacy();
+  const { hideBalances, formatMoney } = usePrivacy();
   const { transactions, tags } = useFinanceData();
   const rawGoals = useConfigValue(SAVINGS_GOALS_CONFIG_KEY, '');
 
@@ -77,6 +94,7 @@ export const SavingsGoalsSection: React.FC = () => {
   const [initialInput, setInitialInput] = useState('');
   const [targetDateInput, setTargetDateInput] = useState('');
   const [selectedTagId, setSelectedTagId] = useState<string>('');
+  const [goalSaving, setGoalSaving] = useState(false);
 
   const [depositModalOpen, setDepositModalOpen] = useState(false);
   const [depositGoalId, setDepositGoalId] = useState<string | null>(null);
@@ -105,9 +123,13 @@ export const SavingsGoalsSection: React.FC = () => {
       const cents = Math.round(amount * 100);
       byCents.set(cents, { cents, amount });
     }
-    if (depositItem.requiredMonthlyPace && depositItem.requiredMonthlyPace > 0) {
+    if (
+      depositItem.requiredMonthlyPace &&
+      depositItem.requiredMonthlyPace > 0 &&
+      depositItem.requiredMonthlyPace <= MAX_DEPOSIT_AMOUNT
+    ) {
       const cents = Math.round(depositItem.requiredMonthlyPace * 100);
-      if (cents > 0) {
+      if (Number.isSafeInteger(cents) && cents > 0) {
         const existing = byCents.get(cents);
         byCents.set(cents, {
           cents,
@@ -116,9 +138,12 @@ export const SavingsGoalsSection: React.FC = () => {
         });
       }
     }
-    if (depositItem.remainingAmount > 0) {
+    if (
+      depositItem.remainingAmount > 0 &&
+      depositItem.remainingAmount <= MAX_DEPOSIT_AMOUNT
+    ) {
       const cents = Math.round(depositItem.remainingAmount * 100);
-      if (cents > 0) {
+      if (Number.isSafeInteger(cents) && cents > 0) {
         const existing = byCents.get(cents);
         if (!existing) {
           byCents.set(cents, {
@@ -140,8 +165,15 @@ export const SavingsGoalsSection: React.FC = () => {
   const accentColor = isDark ? colors.lightGreenDark : colors.lightGreen;
   const dangerColor = isDark ? colors.redDark : colors.red;
   const overdueTextColor = ensureBadgeTextTone(dangerColor, colors.bg, isDark, 4.5);
+  const unfilledTickColor = hexToRgba(colors.textMuted, 0.75);
+
+  const formatAmountForInput = (amount: number): string => {
+    const raw = Number.isInteger(amount) ? String(amount) : amount.toFixed(2);
+    return language === 'pt' ? raw.replace('.', ',') : raw;
+  };
 
   const openCreate = () => {
+    if (busyRef.current) return;
     setEditingGoal(null);
     setNameInput('');
     setTargetInput('');
@@ -152,13 +184,19 @@ export const SavingsGoalsSection: React.FC = () => {
   };
 
   const openEdit = (goal: SavingsGoal) => {
+    if (busyRef.current) return;
     setEditingGoal(goal);
     setNameInput(goal.name);
-    setTargetInput(String(goal.targetAmount).replace('.', ','));
-    setInitialInput(goal.initialSaved ? String(goal.initialSaved).replace('.', ',') : '');
+    setTargetInput(formatAmountForInput(goal.targetAmount));
+    setInitialInput(goal.initialSaved ? formatAmountForInput(goal.initialSaved) : '');
     setTargetDateInput(goal.targetDate ?? '');
     setSelectedTagId(goal.tagId ?? '');
     setModalOpen(true);
+  };
+
+  const closeGoalModal = () => {
+    if (busyRef.current) return;
+    setModalOpen(false);
   };
 
   const openDeposit = (item: SavingsGoalProgress) => {
@@ -173,19 +211,15 @@ export const SavingsGoalsSection: React.FC = () => {
     setDepositModalOpen(false);
   };
 
-  const formatAmountForInput = (amount: number): string => {
-    const raw = Number.isInteger(amount) ? String(amount) : amount.toFixed(2);
-    return language === 'pt' ? raw.replace('.', ',') : raw;
-  };
-
   const handleSave = async () => {
+    if (busyRef.current) return;
     const cleanName = nameInput.trim();
     const targetAmount = parseFlexibleAmount(targetInput);
-    const initialSaved = initialInput.trim() ? (parseFlexibleAmount(initialInput) ?? 0) : 0;
+    const initialParsed = parseOptionalInitialAmount(initialInput);
     const rawTargetDate = targetDateInput.trim();
     const normalizedTargetDate = rawTargetDate ? normalizeSavingsGoalTargetDate(rawTargetDate) : null;
 
-    if (!cleanName || !targetAmount || targetAmount <= 0) {
+    if (!cleanName || !targetAmount || targetAmount <= 0 || !initialParsed.ok) {
       appAlert(
         editingGoal ? t('goals.modal_title_edit') : t('goals.modal_title_new'),
         t('goals.validation_error'),
@@ -208,7 +242,7 @@ export const SavingsGoalsSection: React.FC = () => {
         ...restEditing,
         name: cleanName.slice(0, 60),
         targetAmount,
-        initialSaved,
+        initialSaved: initialParsed.value,
         tagId: selectedTagId || null,
         ...(normalizedTargetDate ? { targetDate: normalizedTargetDate } : {}),
       };
@@ -217,7 +251,7 @@ export const SavingsGoalsSection: React.FC = () => {
         id: Crypto.randomUUID(),
         name: cleanName.slice(0, 60),
         targetAmount,
-        initialSaved,
+        initialSaved: initialParsed.value,
         tagId: selectedTagId || null,
         createdAt: new Date().toISOString(),
         ...(normalizedTargetDate ? { targetDate: normalizedTargetDate } : {}),
@@ -228,20 +262,52 @@ export const SavingsGoalsSection: React.FC = () => {
       ? goals.map((g) => (g.id === editingGoal.id ? nextGoal : g))
       : [...goals, nextGoal];
 
-    await setConfigValue(SAVINGS_GOALS_CONFIG_KEY, serializeSavingsGoals(nextList));
-    setModalOpen(false);
+    busyRef.current = true;
+    setGoalSaving(true);
+    try {
+      await setConfigValue(SAVINGS_GOALS_CONFIG_KEY, serializeSavingsGoals(nextList));
+      if (isMountedRef.current) {
+        setModalOpen(false);
+      }
+    } catch {
+      if (isMountedRef.current) {
+        appAlert(t('common.error'), t('tx.save_error'));
+      }
+    } finally {
+      busyRef.current = false;
+      if (isMountedRef.current) {
+        setGoalSaving(false);
+      }
+    }
   };
 
   const handleDelete = (goal: SavingsGoal) => {
+    if (busyRef.current) return;
     appAlert(t('goals.delete_title'), t('goals.delete_confirm'), [
       { text: t('common.cancel'), style: 'cancel' },
       {
         text: t('common.delete'),
         style: 'destructive',
         onPress: async () => {
-          const nextList = goals.filter((g) => g.id !== goal.id);
-          await setConfigValue(SAVINGS_GOALS_CONFIG_KEY, serializeSavingsGoals(nextList));
-          setModalOpen(false);
+          if (busyRef.current) return;
+          busyRef.current = true;
+          setGoalSaving(true);
+          try {
+            const nextList = goals.filter((g) => g.id !== goal.id);
+            await setConfigValue(SAVINGS_GOALS_CONFIG_KEY, serializeSavingsGoals(nextList));
+            if (isMountedRef.current) {
+              setModalOpen(false);
+            }
+          } catch {
+            if (isMountedRef.current) {
+              appAlert(t('common.error'), t('tx.delete_error'));
+            }
+          } finally {
+            busyRef.current = false;
+            if (isMountedRef.current) {
+              setGoalSaving(false);
+            }
+          }
         },
       },
     ]);
@@ -262,18 +328,21 @@ export const SavingsGoalsSection: React.FC = () => {
     setDepositSubmitting(true);
     try {
       const goalName = depositItem.goal.name;
+      const depositDateYmd = toDateKey(new Date());
       const createdIds = await createQuickTransaction({
         amount,
         type: 'savings',
         description: goalName,
-        dateYmd: todayYmd,
+        dateYmd: depositDateYmd,
         tagId: depositItem.goal.tagId ?? null,
       });
 
-      if (!isMountedRef.current) return;
-      setDepositModalOpen(false);
-      setDepositAmountInput('');
+      if (isMountedRef.current) {
+        setDepositModalOpen(false);
+        setDepositAmountInput('');
+      }
 
+      let undoStarted = false;
       showToast({
         message: interpolate(t('goals_qc.deposit_toast'), {
           name: goalName,
@@ -282,8 +351,8 @@ export const SavingsGoalsSection: React.FC = () => {
         actionLabel: t('toast.undo'),
         durationMs: 5000,
         onAction: () => {
-          if (busyRef.current) return;
-          busyRef.current = true;
+          if (undoStarted) return;
+          undoStarted = true;
           void softDeleteActiveTransactions(createdIds)
             .then((deletedIds) => {
               if (deletedIds.length > 0) {
@@ -296,9 +365,6 @@ export const SavingsGoalsSection: React.FC = () => {
             })
             .catch(() => {
               showToast({ message: t('tx.delete_error') });
-            })
-            .finally(() => {
-              busyRef.current = false;
             });
         },
       });
@@ -330,12 +396,15 @@ export const SavingsGoalsSection: React.FC = () => {
   return (
     <View style={styles.sectionWrapper}>
       <View style={styles.sectionHeaderRow}>
-        <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>
+        <Text
+          numberOfLines={1}
+          style={[styles.sectionHeader, { color: colors.textSecondary }]}
+        >
           {t('goals.section_title')}
         </Text>
         <Pressable
           onPress={openCreate}
-          hitSlop={9}
+          hitSlop={{ top: 4, bottom: 4, left: 6, right: 6 }}
           accessibilityRole="button"
           accessibilityLabel={t('goals.add_cta')}
           style={({ pressed }) => [
@@ -382,13 +451,28 @@ export const SavingsGoalsSection: React.FC = () => {
                   : colors.brandText
                 : fallbackTextColor;
 
+            const displayPercent =
+              !item.completed && item.progressPercent >= 100 ? 99 : item.progressPercent;
+            const showPlainPercent =
+              item.reachedMilestone < 25 || displayPercent !== item.reachedMilestone;
+
             const badgeBaseColor = item.completed ? accentColor : barColor;
             const badgeBg = compositeHex(badgeBaseColor, colors.bg, 0.12);
             const badgeTextColor = ensureBadgeTextTone(badgeBaseColor, badgeBg, isDark, 4.5);
-            const filledTickColor = hexToRgba(getContrastOnHex(barColor), 0.45);
+            const filledTickColor = hexToRgba(getContrastOnHex(barColor), 0.75);
 
             const validTargetDate = normalizeSavingsGoalTargetDate(item.goal.targetDate);
             const formattedTargetDate = validTargetDate ? formatTargetDate(validTargetDate) : null;
+
+            const editGoalBaseA11y = interpolate(t('goals_qc.edit_goal_a11y'), {
+              name: item.goal.name,
+            });
+            const editGoalA11y =
+              item.reachedMilestone >= 25
+                ? `${editGoalBaseA11y} · ${interpolate(t('goals_qc.milestone_reached_a11y'), {
+                    percent: item.reachedMilestone,
+                  })}`
+                : editGoalBaseA11y;
 
             return (
               <View
@@ -404,9 +488,7 @@ export const SavingsGoalsSection: React.FC = () => {
                 <Pressable
                   onPress={() => openEdit(item.goal)}
                   accessibilityRole="button"
-                  accessibilityLabel={interpolate(t('goals_qc.edit_goal_a11y'), {
-                    name: item.goal.name,
-                  })}
+                  accessibilityLabel={editGoalA11y}
                   style={({ pressed }) => [
                     styles.goalMainPressable,
                     { opacity: pressed ? 0.78 : 1 },
@@ -425,12 +507,8 @@ export const SavingsGoalsSection: React.FC = () => {
                     </View>
                     <View style={styles.percentCluster}>
                       {item.reachedMilestone >= 25 && (
-                        <View
-                          accessibilityLabel={interpolate(t('goals_qc.milestone_reached_a11y'), {
-                            percent: item.reachedMilestone,
-                          })}
-                          style={[styles.milestoneBadge, { backgroundColor: badgeBg }]}
-                        >
+                        <View style={[styles.milestoneBadge, { backgroundColor: badgeBg }]}>
+                          <Check size={10} strokeWidth={2.5} color={badgeTextColor} />
                           <Text style={[styles.milestoneBadgeText, { color: badgeTextColor }]}>
                             {interpolate(t('goals_qc.milestone_badge'), {
                               percent: item.reachedMilestone,
@@ -438,20 +516,22 @@ export const SavingsGoalsSection: React.FC = () => {
                           </Text>
                         </View>
                       )}
-                      <Text style={[styles.percentText, { color: percentTextColor }]}>
-                        {item.progressPercent}%
-                      </Text>
+                      {showPlainPercent && (
+                        <Text style={[styles.percentText, { color: percentTextColor }]}>
+                          {displayPercent}%
+                        </Text>
+                      )}
                     </View>
                   </View>
 
                   <View style={[styles.track, { backgroundColor: colors.surface }]}>
                     <AnimatedProgressBar
-                      percent={item.progressPercent}
+                      percent={displayPercent}
                       color={barColor}
                       style={styles.fill}
                     />
                     {MILESTONE_TICKS.map((tick) => {
-                      const isOverFill = item.progressPercent >= tick;
+                      const isOverFill = displayPercent >= tick;
                       return (
                         <View
                           key={tick}
@@ -460,7 +540,7 @@ export const SavingsGoalsSection: React.FC = () => {
                             styles.milestoneTick,
                             {
                               left: `${tick}%`,
-                              backgroundColor: isOverFill ? filledTickColor : colors.border,
+                              backgroundColor: isOverFill ? filledTickColor : unfilledTickColor,
                             },
                           ]}
                         />
@@ -473,9 +553,7 @@ export const SavingsGoalsSection: React.FC = () => {
                   <Pressable
                     onPress={() => openEdit(item.goal)}
                     accessibilityRole="button"
-                    accessibilityLabel={interpolate(t('goals_qc.edit_goal_a11y'), {
-                      name: item.goal.name,
-                    })}
+                    accessibilityLabel={editGoalBaseA11y}
                     style={({ pressed }) => [
                       styles.goalMetaPressable,
                       { opacity: pressed ? 0.78 : 1 },
@@ -513,7 +591,7 @@ export const SavingsGoalsSection: React.FC = () => {
 
                   <Pressable
                     onPress={() => openDeposit(item)}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    hitSlop={{ top: 5, bottom: 5, left: 4, right: 4 }}
                     accessibilityRole="button"
                     accessibilityLabel={interpolate(t('goals_qc.deposit_a11y'), {
                       name: item.goal.name,
@@ -542,24 +620,36 @@ export const SavingsGoalsSection: React.FC = () => {
         </View>
       )}
 
-      <ResponsiveModal visible={modalOpen} onClose={() => setModalOpen(false)} maxWidth={440}>
-        <ScrollView contentContainerStyle={styles.modalBody} keyboardShouldPersistTaps="handled">
+      <ResponsiveModal visible={modalOpen} onClose={closeGoalModal} maxWidth={440}>
+        <ScrollView
+          style={styles.modalScroll}
+          contentContainerStyle={styles.modalBody}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+        >
           <View style={styles.modalHeader}>
-            <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
+            <Text numberOfLines={1} style={[styles.modalTitle, styles.modalTitleFlex, { color: colors.textPrimary }]}>
               {editingGoal ? t('goals.modal_title_edit') : t('goals.modal_title_new')}
             </Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <View style={styles.modalHeaderActions}>
               {editingGoal && (
                 <Pressable
+                  disabled={goalSaving}
                   onPress={() => handleDelete(editingGoal)}
-                  hitSlop={8}
                   accessibilityRole="button"
+                  accessibilityState={{ disabled: goalSaving }}
                   accessibilityLabel={t('common.delete')}
+                  style={styles.modalIconBtn}
                 >
                   <Trash2 size={18} color={dangerColor} />
                 </Pressable>
               )}
-              <Pressable onPress={() => setModalOpen(false)} hitSlop={8}>
+              <Pressable
+                onPress={closeGoalModal}
+                accessibilityRole="button"
+                accessibilityLabel={t('common.close')}
+                style={styles.modalIconBtn}
+              >
                 <X size={20} color={colors.textPrimary} />
               </Pressable>
             </View>
@@ -569,7 +659,9 @@ export const SavingsGoalsSection: React.FC = () => {
           <TextInput
             value={nameInput}
             onChangeText={setNameInput}
+            editable={!goalSaving}
             maxLength={60}
+            accessibilityLabel={t('goals.field_name')}
             placeholder={t('goals.field_name_placeholder')}
             placeholderTextColor={colors.textMuted}
             style={[
@@ -584,11 +676,15 @@ export const SavingsGoalsSection: React.FC = () => {
           <TextInput
             value={targetInput}
             onChangeText={setTargetInput}
+            editable={!goalSaving}
+            secureTextEntry={hideBalances}
             keyboardType="decimal-pad"
-            placeholder="15000,00"
+            accessibilityLabel={t('goals.field_target')}
+            placeholder={hideBalances ? MASKED_CURRENCY : language === 'pt' ? '15000,00' : '15000.00'}
             placeholderTextColor={colors.textMuted}
             style={[
               styles.input,
+              styles.depositInput,
               { color: colors.textPrimary, borderColor: colors.border, backgroundColor: colors.surface },
             ]}
           />
@@ -599,11 +695,15 @@ export const SavingsGoalsSection: React.FC = () => {
           <TextInput
             value={initialInput}
             onChangeText={setInitialInput}
+            editable={!goalSaving}
+            secureTextEntry={hideBalances}
             keyboardType="decimal-pad"
-            placeholder="0,00"
+            accessibilityLabel={t('goals.field_initial')}
+            placeholder={hideBalances ? MASKED_CURRENCY : language === 'pt' ? '0,00' : '0.00'}
             placeholderTextColor={colors.textMuted}
             style={[
               styles.input,
+              styles.depositInput,
               { color: colors.textPrimary, borderColor: colors.border, backgroundColor: colors.surface },
             ]}
           />
@@ -614,9 +714,11 @@ export const SavingsGoalsSection: React.FC = () => {
           <TextInput
             value={targetDateInput}
             onChangeText={setTargetDateInput}
+            editable={!goalSaving}
             maxLength={10}
             autoCapitalize="none"
             autoCorrect={false}
+            accessibilityLabel={t('goals_qc.field_target_date')}
             placeholder={t('goals_qc.field_target_date_placeholder')}
             placeholderTextColor={colors.textMuted}
             style={[
@@ -632,7 +734,11 @@ export const SavingsGoalsSection: React.FC = () => {
               </Text>
               <View style={styles.tagChipsRow}>
                 <Pressable
+                  disabled={goalSaving}
                   onPress={() => setSelectedTagId('')}
+                  hitSlop={{ top: 3, bottom: 3 }}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: !selectedTagId, disabled: goalSaving }}
                   style={[
                     styles.tagChip,
                     {
@@ -655,7 +761,11 @@ export const SavingsGoalsSection: React.FC = () => {
                   return (
                     <Pressable
                       key={tg.id}
+                      disabled={goalSaving}
                       onPress={() => setSelectedTagId(tg.id)}
+                      hitSlop={{ top: 3, bottom: 3 }}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active, disabled: goalSaving }}
                       style={[
                         styles.tagChip,
                         {
@@ -680,10 +790,16 @@ export const SavingsGoalsSection: React.FC = () => {
           )}
 
           <Pressable
+            disabled={goalSaving}
             onPress={() => void handleSave()}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: goalSaving, busy: goalSaving }}
             style={({ pressed }) => [
               styles.saveBtn,
-              { backgroundColor: colors.brand, opacity: pressed ? 0.85 : 1 },
+              {
+                backgroundColor: colors.brand,
+                opacity: goalSaving ? 0.6 : pressed ? 0.85 : 1,
+              },
             ]}
           >
             <Text style={[styles.saveBtnText, { color: colors.brandOn }]}>{t('common.save')}</Text>
@@ -697,7 +813,12 @@ export const SavingsGoalsSection: React.FC = () => {
         maxWidth={420}
       >
         {depositItem && (
-          <ScrollView contentContainerStyle={styles.modalBody} keyboardShouldPersistTaps="handled">
+          <ScrollView
+            style={styles.modalScroll}
+            contentContainerStyle={styles.modalBody}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+          >
             <View style={styles.modalHeader}>
               <View style={styles.depositModalTitleBlock}>
                 <Text numberOfLines={1} style={[styles.modalTitle, { color: colors.textPrimary }]}>
@@ -714,9 +835,9 @@ export const SavingsGoalsSection: React.FC = () => {
               </View>
               <Pressable
                 onPress={closeDepositModal}
-                hitSlop={8}
                 accessibilityRole="button"
                 accessibilityLabel={t('common.close')}
+                style={styles.modalIconBtn}
               >
                 <X size={20} color={colors.textPrimary} />
               </Pressable>
@@ -728,30 +849,39 @@ export const SavingsGoalsSection: React.FC = () => {
             <View style={styles.presetChipsRow}>
               {depositPresets.map((preset) => {
                 const selected = parsedDepositCents === preset.cents;
+                const displayAmount = formatMoney(preset.amount, language);
+                const chipA11yLabel = preset.hint
+                  ? `${displayAmount} · ${preset.hint}`
+                  : displayAmount;
                 return (
                   <Pressable
                     key={preset.cents}
+                    disabled={depositSubmitting}
                     onPress={() => setDepositAmountInput(formatAmountForInput(preset.amount))}
                     accessibilityRole="button"
+                    accessibilityLabel={chipA11yLabel}
+                    accessibilityState={{ selected, disabled: depositSubmitting }}
                     style={({ pressed }) => [
                       styles.presetChip,
                       {
                         backgroundColor: selected ? colors.brand : colors.surface,
                         borderColor: selected ? colors.brand : colors.border,
-                        opacity: pressed ? 0.8 : 1,
+                        opacity: depositSubmitting ? 0.6 : pressed ? 0.8 : 1,
                       },
                     ]}
                   >
                     <Text
+                      numberOfLines={1}
                       style={[
                         styles.presetChipAmount,
                         { color: selected ? colors.brandOn : colors.textPrimary },
                       ]}
                     >
-                      {formatMoney(preset.amount, language)}
+                      {displayAmount}
                     </Text>
                     {preset.hint && (
                       <Text
+                        numberOfLines={1}
                         style={[
                           styles.presetChipHint,
                           { color: selected ? colors.brandOn : colors.textSecondary },
@@ -771,8 +901,13 @@ export const SavingsGoalsSection: React.FC = () => {
             <TextInput
               value={depositAmountInput}
               onChangeText={setDepositAmountInput}
+              editable={!depositSubmitting}
+              secureTextEntry={hideBalances}
               keyboardType="decimal-pad"
-              placeholder={t('goals_qc.deposit_custom_placeholder')}
+              returnKeyType="done"
+              onSubmitEditing={() => void handleDepositSubmit()}
+              accessibilityLabel={t('goals_qc.deposit_custom_label')}
+              placeholder={hideBalances ? MASKED_CURRENCY : t('goals_qc.deposit_custom_placeholder')}
               placeholderTextColor={colors.textMuted}
               style={[
                 styles.input,
@@ -800,6 +935,7 @@ export const SavingsGoalsSection: React.FC = () => {
               disabled={depositSubmitting}
               onPress={() => void handleDepositSubmit()}
               accessibilityRole="button"
+              accessibilityState={{ disabled: depositSubmitting, busy: depositSubmitting }}
               style={({ pressed }) => [
                 styles.saveBtn,
                 {
@@ -825,19 +961,24 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
     marginBottom: 10,
   },
   sectionHeader: {
     fontSize: 13,
     fontWeight: '700',
+    flexShrink: 1,
   },
   addBtn: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 4,
+    minHeight: 36,
     paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingVertical: 7,
     borderRadius: 8,
+    flexShrink: 0,
   },
   addBtnText: { fontSize: 12, fontWeight: '700' },
   emptyCard: {
@@ -875,6 +1016,9 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   milestoneBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
     borderRadius: 6,
     paddingHorizontal: 6,
     paddingVertical: 2,
@@ -928,15 +1072,36 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '600',
   },
-  modalBody: { padding: 20, gap: 10 },
+  modalScroll: {
+    flexShrink: 1,
+  },
+  modalBody: {
+    padding: 20,
+    paddingBottom: 24,
+    gap: 10,
+  },
   modalHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: 4,
-    gap: 12,
+    gap: 8,
+  },
+  modalHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    flexShrink: 0,
+  },
+  modalIconBtn: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 10,
   },
   modalTitle: { fontSize: 17, fontWeight: '700' },
+  modalTitleFlex: { flex: 1, minWidth: 0 },
   depositModalTitleBlock: {
     flex: 1,
     minWidth: 0,
@@ -964,9 +1129,10 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   presetChip: {
-    minHeight: 36,
+    minHeight: 44,
+    maxWidth: '100%',
     paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingVertical: 8,
     borderRadius: 10,
     borderWidth: 1,
     flexDirection: 'row',
@@ -977,10 +1143,12 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
+    flexShrink: 1,
   },
   presetChipHint: {
     fontSize: 11,
     fontWeight: '600',
+    flexShrink: 0,
   },
   sharedNoteBox: {
     borderWidth: 1,
@@ -996,21 +1164,25 @@ const styles = StyleSheet.create({
   tagChipsRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 6,
+    gap: 8,
     marginTop: 2,
   },
   tagChip: {
+    minHeight: 38,
+    justifyContent: 'center',
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 8,
     borderRadius: 8,
     borderWidth: 1,
   },
   tagChipText: { fontSize: 12, fontWeight: '600' },
   saveBtn: {
     marginTop: 12,
+    minHeight: 46,
     paddingVertical: 13,
     borderRadius: 12,
     alignItems: 'center',
+    justifyContent: 'center',
   },
   saveBtnText: { fontSize: 15, fontWeight: '700' },
 });
