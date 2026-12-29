@@ -19,6 +19,7 @@ import {
 } from 'date-fns';
 import { LedgerRow, type TransactionType } from '../../src/components/Ledger/LedgerRow';
 import { DesktopLedgerGrid } from '../../src/components/Ledger/DesktopLedgerGrid';
+import { SafeToSpendBar } from '../../src/components/Ledger/SafeToSpendBar';
 import { UpcomingBillsStrip } from '../../src/components/Ledger/UpcomingBillsStrip';
 import { FilterSheet, type FilterType } from '../../src/components/Ledger/FilterSheet';
 import { OnboardingModal } from '../../src/components/Onboarding/OnboardingModal';
@@ -54,6 +55,7 @@ import { useAppTheme } from '../../src/styles/theme';
 import { toDateKey } from '../../src/utils/dateKey';
 import { formatMonthShort } from '../../src/utils/format';
 import { computeDailyLedger } from '../../src/utils/ledgerEngine';
+import { computeSafeToSpend } from '../../src/utils/safeToSpend';
 import { aggregateUpcomingBills } from '../../src/utils/upcomingBills';
 
 const COMPACT_DAYS_KEY = '@prumo_mobile_compact_days';
@@ -234,6 +236,16 @@ export default function LedgerScreen() {
   const upcomingBillsSummary = useMemo(
     () =>
       aggregateUpcomingBills({
+        transactions: filteredAllTransactions,
+        creditCards,
+        today: todayKey,
+      }),
+    [filteredAllTransactions, creditCards, todayKey],
+  );
+
+  const safeToSpendResult = useMemo(
+    () =>
+      computeSafeToSpend({
         transactions: filteredAllTransactions,
         creditCards,
         today: todayKey,
@@ -458,6 +470,13 @@ export default function LedgerScreen() {
     return (
       <View style={{ flex: 1, backgroundColor: colors.bg }}>
         {onboardingBanner}
+        <SafeToSpendBar
+          result={safeToSpendResult}
+          creditCards={creditCards}
+          onPressTransaction={handlePressUpcomingTransaction}
+          onPressCard={handlePressUpcomingCard}
+          isDesktop
+        />
         <DesktopLedgerGrid
           startMonth={currentDate}
           monthsCount={12}
@@ -576,6 +595,13 @@ export default function LedgerScreen() {
 
       <UpcomingBillsStrip
         summary={upcomingBillsSummary}
+        onPressTransaction={handlePressUpcomingTransaction}
+        onPressCard={handlePressUpcomingCard}
+      />
+
+      <SafeToSpendBar
+        result={safeToSpendResult}
+        creditCards={creditCards}
         onPressTransaction={handlePressUpcomingTransaction}
         onPressCard={handlePressUpcomingCard}
       />
