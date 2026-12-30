@@ -355,7 +355,13 @@ export const TagEditorModal: React.FC<Props> = ({
         <Text style={[styles.title, { color: colors.textPrimary }]}>
           {tag ? t('tags.edit') : t('tags.create')}
         </Text>
-        <Pressable onPress={onClose} style={styles.closeBtn} hitSlop={8}>
+        <Pressable
+          onPress={onClose}
+          style={styles.closeBtn}
+          hitSlop={4}
+          accessibilityRole="button"
+          accessibilityLabel={t('common.close')}
+        >
           <X size={24} color={colors.textPrimary} />
         </Pressable>
       </View>
@@ -391,7 +397,11 @@ export const TagEditorModal: React.FC<Props> = ({
                   accessibilityHint={t('tag_budgets.cap_hint')}
                   style={[
                     styles.input,
-                    { color: colors.textPrimary, borderBottomColor: colors.border },
+                    {
+                      color: colors.textPrimary,
+                      borderBottomColor: colors.border,
+                      fontVariant: ['tabular-nums'],
+                    },
                   ]}
                 />
                 <Text style={[styles.capHint, { color: colors.textMuted }]}>
@@ -609,7 +619,13 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   title: { fontSize: 18, fontWeight: '700' },
-  closeBtn: { padding: 4 },
+  closeBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   content: { padding: 24 },
   section: { marginBottom: 24 },
   label: { fontSize: 14, marginBottom: 8 },

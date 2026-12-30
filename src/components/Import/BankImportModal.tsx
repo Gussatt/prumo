@@ -1314,8 +1314,10 @@ const styles = StyleSheet.create({
   },
   totalsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: 14,
+    columnGap: 14,
+    rowGap: 4,
   },
   totalAmount: {
     fontSize: 14,
@@ -1552,5 +1554,6 @@ const styles = StyleSheet.create({
   confirmBtnText: {
     fontSize: 14.5,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
 });

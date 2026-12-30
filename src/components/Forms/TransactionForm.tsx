@@ -623,6 +623,7 @@ export const TransactionForm: React.FC<Props> = ({
                         color: isInstallment
                           ? getContrastOnHex(installmentAccent)
                           : colors.textSecondary,
+                        fontVariant: ['tabular-nums'],
                       }}
                     >
                       {isInstallment ? `${installmentCount}x` : t('installment.off')}
@@ -654,6 +655,7 @@ export const TransactionForm: React.FC<Props> = ({
                                 fontSize: 13,
                                 fontWeight: '700',
                                 color: active ? colors.brandOn : colors.textPrimary,
+                                fontVariant: ['tabular-nums'],
                               }}
                             >
                               {preset}x
@@ -1600,7 +1602,13 @@ const styles = StyleSheet.create({
     marginBottom: 20,
   },
   modalTitle: { fontSize: 20, fontWeight: '700' },
-  modalCloseBtn: { padding: 4 },
+  modalCloseBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   modalOption: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingVertical: 14 },
   modalOptionText: { fontSize: 17 },
   cardDot: { width: 12, height: 12, borderRadius: 6 },
