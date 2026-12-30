@@ -20,6 +20,7 @@ import {
 } from 'date-fns';
 import { LedgerRow, type TransactionType } from '../../src/components/Ledger/LedgerRow';
 import { DesktopLedgerGrid } from '../../src/components/Ledger/DesktopLedgerGrid';
+import { SafeToSpendBar } from '../../src/components/Ledger/SafeToSpendBar';
 import { UpcomingBillsStrip } from '../../src/components/Ledger/UpcomingBillsStrip';
 import { FilterSheet, type FilterType } from '../../src/components/Ledger/FilterSheet';
 import { OnboardingModal } from '../../src/components/Onboarding/OnboardingModal';
@@ -58,6 +59,7 @@ import { toDateKey } from '../../src/utils/dateKey';
 import { formatMonthShort } from '../../src/utils/format';
 import { interpolate } from '../../src/utils/interpolate';
 import { computeDailyLedger } from '../../src/utils/ledgerEngine';
+import { computeSafeToSpend } from '../../src/utils/safeToSpend';
 import {
   aggregateUpcomingBills,
   CONFIRMED_BILLS_CONFIG_KEY,
@@ -341,6 +343,16 @@ export default function LedgerScreen() {
     [todayKey, user, syncNow, t],
   );
 
+  const safeToSpendResult = useMemo(
+    () =>
+      computeSafeToSpend({
+        transactions: filteredAllTransactions,
+        creditCards,
+        today: todayKey,
+      }),
+    [filteredAllTransactions, creditCards, todayKey],
+  );
+
   const handlePressUpcomingTransaction = useCallback(
     (sourceId: string) => {
       router.push(`/add?id=${encodeURIComponent(sourceId)}`);
@@ -558,6 +570,13 @@ export default function LedgerScreen() {
     return (
       <View style={{ flex: 1, backgroundColor: colors.bg }}>
         {onboardingBanner}
+        <SafeToSpendBar
+          result={safeToSpendResult}
+          creditCards={creditCards}
+          onPressTransaction={handlePressUpcomingTransaction}
+          onPressCard={handlePressUpcomingCard}
+          isDesktop
+        />
         <DesktopLedgerGrid
           startMonth={currentDate}
           monthsCount={12}
@@ -706,6 +725,13 @@ export default function LedgerScreen() {
         onPressTransaction={handlePressUpcomingTransaction}
         onPressCard={handlePressUpcomingCard}
         onMarkPaid={handleMarkBillPaid}
+      />
+
+      <SafeToSpendBar
+        result={safeToSpendResult}
+        creditCards={creditCards}
+        onPressTransaction={handlePressUpcomingTransaction}
+        onPressCard={handlePressUpcomingCard}
       />
 
       <View
