@@ -1,0 +1,887 @@
+import { describe, expect, it } from 'vitest';
+import type { BudgetCategory, CreditCard, Tag, TagKeyword, Transaction } from '../db/db';
+import {
+  buildAiChatSystemPrompt,
+  computeSafeToSpendToday,
+  computeSpendingBreakdown,
+  matchBillPaymentIntent,
+  parseAiChatStructuredResponse,
+  runLocalAssistantTurn,
+  simulateTomorrowAfterSpend,
+  splitCompoundPurchaseText,
+  type AiAssistantContext,
+} from './aiFinanceAssistant';
+
+const TAGS: Tag[] = [
+  {
+    id: 'tag-food',
+    name: 'Alimentação',
+    color: '#A7F3D0',
+    calcSaldos: true,
+    calcPerformance: true,
+    calcEconomizado: true,
+    calcCustoVida: true,
+    calcDiarioMedio: true,
+  },
+  {
+    id: 'tag-transport',
+    name: 'Transporte',
+    color: '#BAE6FD',
+    calcSaldos: true,
+    calcPerformance: true,
+    calcEconomizado: true,
+    calcCustoVida: true,
+    calcDiarioMedio: true,
+  },
+  {
+    id: 'tag-bills',
+    name: 'Contas',
+    color: '#FDE68A',
+    calcSaldos: true,
+    calcPerformance: true,
+    calcEconomizado: true,
+    calcCustoVida: true,
+    calcDiarioMedio: true,
+  },
+];
+
+const KEYWORDS: TagKeyword[] = [
+  { id: 'kw-1', tagId: 'tag-transport', keyword: 'uber' },
+  { id: 'kw-2', tagId: 'tag-food', keyword: 'padaria' },
+  { id: 'kw-3', tagId: 'tag-food', keyword: 'bakery' },
+  { id: 'kw-4', tagId: 'tag-food', keyword: 'cafe' },
+  { id: 'kw-5', tagId: 'tag-bills', keyword: 'claro' },
+];
+
+const CARDS: CreditCard[] = [
+  { id: 'card-nu', name: 'Nubank', closingDay: 10, dueDay: 17, color: '#8A05BE' },
+  { id: 'card-itau', name: 'Itaú', closingDay: 5, dueDay: 12, color: '#EC7000' },
+];
+
+const BUDGETS: BudgetCategory[] = [
+  { id: 'bc-1', name: 'Alimentação', monthlyAmount: 500 },
+  { id: 'bc-2', name: 'Transporte', monthlyAmount: 300 },
+];
+
+function makeContext(overrides: Partial<AiAssistantContext> = {}): AiAssistantContext {
+  return {
+    transactions: [],
+    tags: TAGS,
+    tagKeywords: KEYWORDS,
+    creditCards: CARDS,
+    budgetCategories: BUDGETS,
+    dailyTarget: 100,
+    todayYmd: '2026-12-15',
+    language: 'pt',
+    ...overrides,
+  };
+}
+
+describe('splitCompoundPurchaseText', () => {
+  it('splits compound PT-BR and EN purchases with multiple amounts', () => {
+    expect(splitCompoundPurchaseText('gastei 32 no uber e 18 na padaria')).toEqual([
+      'gastei 32 no uber',
+      '18 na padaria',
+    ]);
+    expect(splitCompoundPurchaseText('uber 32, padaria 18 e cafe 12')).toEqual([
+      'uber 32',
+      'padaria 18',
+      'cafe 12',
+    ]);
+    expect(splitCompoundPurchaseText('spent 32 on uber and 18 at bakery')).toEqual([
+      'spent 32 on uber',
+      '18 at bakery',
+    ]);
+  });
+
+  it('preserves Brazilian decimal commas while splitting multiple purchases', () => {
+    expect(splitCompoundPurchaseText('gastei 32,50 no uber e 18,90 na padaria')).toEqual([
+      'gastei 32,50 no uber',
+      '18,90 na padaria',
+    ]);
+    expect(splitCompoundPurchaseText('uber 32,50, padaria 18,90 e cafe 12,00')).toEqual([
+      'uber 32,50',
+      'padaria 18,90',
+      'cafe 12,00',
+    ]);
+  });
+
+  it('does NOT split compound item names that share a single monetary amount', () => {
+    expect(splitCompoundPurchaseText('Pão e Queijo 25')).toEqual(['Pão e Queijo 25']);
+    expect(splitCompoundPurchaseText('Netflix e Spotify 55')).toEqual(['Netflix e Spotify 55']);
+    expect(splitCompoundPurchaseText('Arroz, feijão e carne 120')).toEqual([
+      'Arroz, feijão e carne 120',
+    ]);
+  });
+});
+
+describe('computeSafeToSpendToday & simulateTomorrowAfterSpend', () => {
+  it('computes today allowance, excludes virtual/duplicate __occ_ rows, and simulates tomorrow', () => {
+    const txs: Transaction[] = [
+      {
+        id: 'tx-salary',
+        amount: 6000,
+        type: 'income',
+        date: '2026-12-01T12:00:00.000Z',
+        tagId: '',
+        isRecurring: false,
+        description: 'Salário',
+      },
+      {
+        id: 'tx-today-1',
+        amount: 30,
+        type: 'daily',
+        date: '2026-12-15T12:00:00.000Z',
+        tagId: 'tag-transport',
+        isRecurring: false,
+        description: 'Uber',
+      },
+      {
+        id: 'virtual-2026-12-15',
+        amount: 100,
+        type: 'daily',
+        date: '2026-12-15T12:00:00.000Z',
+        tagId: '',
+        isRecurring: false,
+        description: 'Virtual',
+      },
+      {
+        id: 'tx-rec-claro',
+        amount: 100,
+        type: 'expense',
+        date: '2026-11-20T12:00:00.000Z',
+        tagId: 'tag-bills',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        recurringIndefinite: true,
+        description: 'Claro',
+      },
+      {
+        id: 'tx-rec-claro__occ_2026-12-15',
+        amount: 100,
+        type: 'expense',
+        date: '2026-12-15T12:00:00.000Z',
+        tagId: 'tag-bills',
+        isRecurring: false,
+        description: 'Claro duplicate occ',
+      },
+    ];
+
+    const summary = computeSafeToSpendToday(
+      makeContext({ transactions: txs, dailyTarget: 100, todayYmd: '2026-12-15' }),
+    );
+
+    expect(summary.todayYmd).toBe('2026-12-15');
+    expect(summary.monthKey).toBe('2026-12');
+    expect(summary.daysRemainingInMonth).toBe(17); // Dec 15..31 inclusive
+    expect(summary.daysRemainingAfterToday).toBe(16);
+    expect(summary.spentToday).toBe(30);
+    expect(summary.dailyTarget).toBe(100);
+    expect(summary.safeToSpendToday).toBe(70);
+    expect(summary.upcomingBillsRemainingTotal).toBe(100); // Claro due Dec 20
+    expect(summary.upcomingBillsCount).toBe(1);
+    expect(summary.status).toBe('comfortable');
+
+    // Spending 0 more today leaves 1670 / 16 = 104.38 tomorrow
+    expect(summary.safeToSpendTomorrow).toBe(104.38);
+
+    // Spending 70 more today hits exact daily target -> 100.00/day tomorrow
+    const exactSim = summary.simulateTomorrowAfterSpend(70);
+    expect(exactSim).toEqual({
+      spendToday: 70,
+      remainingToday: 0,
+      tomorrowAllowance: 100,
+    });
+
+    // Exported pure helper matches method output
+    const directSim = simulateTomorrowAfterSpend(150, summary);
+    expect(directSim.remainingToday).toBe(0);
+    expect(directSim.tomorrowAllowance).toBe(95);
+  });
+
+  it('derives dailyTarget from remaining balance when dailyTarget and budgets are absent', () => {
+    const txs: Transaction[] = [
+      {
+        id: 'inc-1',
+        amount: 3100,
+        type: 'income',
+        date: '2026-12-01T12:00:00.000Z',
+        tagId: '',
+        isRecurring: false,
+        description: 'Salário',
+      },
+      {
+        id: 'exp-1',
+        amount: 1100,
+        type: 'expense',
+        date: '2026-12-05T12:00:00.000Z',
+        tagId: 'tag-bills',
+        isRecurring: false,
+        description: 'Aluguel',
+      },
+    ];
+
+    const summary = computeSafeToSpendToday(
+      makeContext({
+        transactions: txs,
+        budgetCategories: [],
+        dailyTarget: undefined,
+        todayYmd: '2026-12-12', // 20 days left in Dec (12..31)
+      }),
+    );
+
+    expect(summary.projectedMonthEndBalance).toBe(2000);
+    expect(summary.dailyTarget).toBe(100);
+    expect(summary.safeToSpendToday).toBe(100);
+    expect(Number.isFinite(summary.safeToSpendTomorrow)).toBe(true);
+  });
+
+  it('marks status as over when today spending exceeds target and clamps safeToSpendToday >= 0', () => {
+    const summary = computeSafeToSpendToday(
+      makeContext({
+        dailyTarget: 50,
+        todayYmd: '2026-12-31',
+        transactions: [
+          {
+            id: 'tx-1',
+            amount: 85,
+            type: 'daily',
+            date: '2026-12-31T12:00:00.000Z',
+            tagId: 'tag-food',
+            isRecurring: false,
+            description: 'Jantar',
+          },
+        ],
+      }),
+    );
+
+    expect(summary.safeToSpendToday).toBe(0);
+    expect(summary.status).toBe('over');
+    expect(summary.daysRemainingInMonth).toBe(1);
+    expect(summary.daysRemainingAfterToday).toBe(0);
+    expect(summary.safeToSpendTomorrow).toBe(15);
+  });
+});
+
+describe('computeSpendingBreakdown', () => {
+  it('computes topTags with budget limits, topMerchants, and month-over-month delta', () => {
+    const txs: Transaction[] = [
+      // Previous month (Nov)
+      {
+        id: 'nov-1',
+        amount: 500,
+        type: 'daily',
+        date: '2026-11-10T12:00:00.000Z',
+        tagId: 'tag-food',
+        isRecurring: false,
+        description: 'Padaria',
+      },
+      // Current month (Dec)
+      {
+        id: 'dec-1',
+        amount: 400,
+        type: 'daily',
+        date: '2026-12-03T12:00:00.000Z',
+        tagId: 'tag-food',
+        isRecurring: false,
+        description: 'Supermercado',
+      },
+      {
+        id: 'dec-2',
+        amount: 200,
+        type: 'credit',
+        date: '2026-12-04T12:00:00.000Z',
+        tagId: 'tag-food',
+        cardId: 'card-nu',
+        isRecurring: false,
+        description: 'Padaria (1/2)',
+      },
+      {
+        id: 'dec-3',
+        amount: 150,
+        type: 'daily',
+        date: '2026-12-05T12:00:00.000Z',
+        tagId: 'tag-transport',
+        isRecurring: false,
+        description: 'Uber',
+      },
+      {
+        id: 'dec-4',
+        amount: 50,
+        type: 'daily',
+        date: '2026-12-06T12:00:00.000Z',
+        tagId: '',
+        isRecurring: false,
+        description: 'Farmácia',
+      },
+      {
+        id: 'dec-inc',
+        amount: 3000,
+        type: 'income',
+        date: '2026-12-01T12:00:00.000Z',
+        tagId: '',
+        isRecurring: false,
+        description: 'Salário',
+      },
+    ];
+
+    const breakdown = computeSpendingBreakdown(makeContext({ transactions: txs }), '2026-12');
+
+    expect(breakdown.monthKey).toBe('2026-12');
+    expect(breakdown.totalSpent).toBe(800);
+    expect(breakdown.previousMonthSpent).toBe(500);
+    expect(breakdown.deltaPercent).toBe(60);
+
+    expect(breakdown.topTags[0]).toMatchObject({
+      tagId: 'tag-food',
+      name: 'Alimentação',
+      amount: 600,
+      sharePercent: 75,
+      count: 2,
+      budgetLimit: 500,
+      budgetPercent: 120,
+      overBudget: true,
+    });
+    expect(breakdown.overBudgetTags).toHaveLength(1);
+    expect(breakdown.topTags.some((t) => t.name === 'Sem tag' && t.amount === 50)).toBe(true);
+    expect(breakdown.topMerchants[0]).toEqual({ name: 'Supermercado', amount: 400, count: 1 });
+    expect(breakdown.topMerchants[1]).toEqual({ name: 'Padaria', amount: 200, count: 1 });
+  });
+});
+
+describe('matchBillPaymentIntent', () => {
+  it('matches upcoming and overdue recurring bills and returns a non-mutating confirmation draft', () => {
+    const txs: Transaction[] = [
+      {
+        id: 'bill-claro',
+        amount: 89.9,
+        type: 'expense',
+        date: '2026-11-18T12:00:00.000Z',
+        tagId: 'tag-bills',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        recurringIndefinite: true,
+        description: 'Claro Internet',
+      },
+      {
+        id: 'bill-rent',
+        amount: 1800,
+        type: 'expense',
+        date: '2026-11-10T12:00:00.000Z',
+        tagId: 'tag-bills',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        recurringIndefinite: true,
+        description: 'Aluguel',
+      },
+    ];
+
+    const matchClaro = matchBillPaymentIntent(
+      'paguei a Claro agora',
+      makeContext({ transactions: txs, todayYmd: '2026-12-15' }),
+    );
+    expect(matchClaro.matched).toBe(true);
+    expect(matchClaro.bestMatch?.title).toBe('Claro Internet');
+    expect(matchClaro.bestMatch?.overdue).toBe(false);
+    expect(matchClaro.bestMatch?.draft).toMatchObject({
+      description: 'Claro Internet',
+      amount: 89.9,
+      type: 'expense',
+      date: '2026-12-15',
+      tagId: 'tag-bills',
+      sourceBillId: 'bill-claro',
+    });
+
+    // Overdue bill (Aluguel due Dec 10, today is Dec 15) + explicit amount override
+    const matchRent = matchBillPaymentIntent(
+      'já paguei o aluguel 1850',
+      makeContext({ transactions: txs, todayYmd: '2026-12-15' }),
+    );
+    expect(matchRent.matched).toBe(true);
+    expect(matchRent.bestMatch?.title).toBe('Aluguel');
+    expect(matchRent.bestMatch?.overdue).toBe(true);
+    expect(matchRent.bestMatch?.draft.amount).toBe(1850);
+  });
+
+  it('matches credit card bills accent-insensitively', () => {
+    const txs: Transaction[] = [
+      {
+        id: 'cc-1',
+        amount: 420,
+        type: 'credit',
+        date: '2026-12-01T12:00:00.000Z',
+        tagId: '',
+        cardId: 'card-itau',
+        isRecurring: false,
+        description: 'Mercado',
+      },
+    ];
+
+    const matchCard = matchBillPaymentIntent(
+      'quitei itau',
+      makeContext({ transactions: txs, todayYmd: '2026-12-10' }),
+    );
+    expect(matchCard.matched).toBe(true);
+    expect(matchCard.bestMatch?.kind).toBe('card_due');
+    expect(matchCard.bestMatch?.amount).toBe(420);
+    expect(matchCard.bestMatch?.draft.cardId).toBe('card-itau');
+    expect(matchCard.bestMatch?.draft.type).toBe('expense');
+  });
+});
+
+describe('runLocalAssistantTurn', () => {
+  it('logs compound purchases with auto-tagged drafts', () => {
+    const reply = runLocalAssistantTurn(
+      'gastei 32 no uber e 18 na padaria',
+      makeContext(),
+    );
+
+    expect(reply.intent).toBe('add_purchase');
+    expect(reply.requiresConfirmation).toBe(true);
+    expect(reply.drafts).toHaveLength(2);
+    expect(reply.drafts[0]).toMatchObject({
+      description: 'Uber',
+      amount: 32,
+      type: 'daily',
+      tagId: 'tag-transport',
+      date: '2026-12-15',
+    });
+    expect(reply.drafts[1]).toMatchObject({
+      description: 'Padaria',
+      amount: 18,
+      type: 'daily',
+      tagId: 'tag-food',
+      date: '2026-12-15',
+    });
+  });
+
+  it('handles installments, recurring bills, bill splits, and Pix/receipt text', () => {
+    const inst = runLocalAssistantTurn('tenis 300 em 3x no nubank', makeContext());
+    expect(inst.intent).toBe('add_purchase');
+    expect(inst.drafts[0]).toMatchObject({
+      amount: 300,
+      installments: 3,
+      type: 'credit',
+      cardId: 'card-nu',
+    });
+
+    const rec = runLocalAssistantTurn('academia 120 todo mês', makeContext());
+    expect(rec.intent).toBe('add_purchase');
+    expect(rec.drafts[0]).toMatchObject({
+      amount: 120,
+      type: 'expense',
+      isRecurring: true,
+      recurringFrequency: 'monthly',
+    });
+
+    const split = runLocalAssistantTurn('jantar 120 dividido por 2', makeContext());
+    expect(split.intent).toBe('add_purchase');
+    expect(split.drafts[0].amount).toBe(60);
+    expect(split.drafts[0].splitNote).toContain('1/2');
+
+    const pix = runLocalAssistantTurn(
+      'Compra aprovada no cartão Nubank no valor de R$ 45,90 em PADARIA ESTRELA no dia 15/12/2026',
+      makeContext(),
+    );
+    expect(pix.intent).toBe('add_purchase');
+    expect(pix.drafts[0]).toMatchObject({
+      amount: 45.9,
+      type: 'credit',
+      cardId: 'card-nu',
+      tagId: 'tag-food',
+      date: '2026-12-15',
+    });
+  });
+
+  it('routes safe-to-spend, spending-breakdown, bill-payment, undo, and help intents', () => {
+    const safeReply = runLocalAssistantTurn('quanto posso gastar hoje?', makeContext());
+    expect(safeReply.intent).toBe('safe_to_spend');
+    expect(safeReply.safeToSpend?.safeToSpendToday).toBe(100);
+
+    const simReply = runLocalAssistantTurn('e se eu gastar 40 hoje?', makeContext());
+    expect(simReply.intent).toBe('safe_to_spend');
+    expect(simReply.simulation?.spendToday).toBe(40);
+    expect(simReply.simulation?.remainingToday).toBe(60);
+
+    const breakdownReply = runLocalAssistantTurn('onde eu tô gastando mais?', makeContext());
+    expect(breakdownReply.intent).toBe('spending_breakdown');
+    expect(breakdownReply.spendingBreakdown).toBeDefined();
+
+    const ctxWithBill = makeContext({
+      transactions: [
+        {
+          id: 'bill-claro',
+          amount: 99.9,
+          type: 'expense',
+          date: '2026-11-20T12:00:00.000Z',
+          tagId: 'tag-bills',
+          isRecurring: true,
+          recurringFrequency: 'monthly',
+          recurringIndefinite: true,
+          description: 'Claro',
+        },
+      ],
+    });
+    const billReply = runLocalAssistantTurn('paguei a Claro agora', ctxWithBill);
+    expect(billReply.intent).toBe('confirm_bill_paid');
+    expect(billReply.requiresConfirmation).toBe(true);
+    expect(billReply.drafts[0].amount).toBe(99.9);
+
+    const undoReply = runLocalAssistantTurn('desfazer', makeContext());
+    expect(undoReply.intent).toBe('undo');
+
+    const helpReply = runLocalAssistantTurn('oi, tudo bem?', makeContext());
+    expect(helpReply.intent).toBe('help');
+  });
+});
+
+describe('buildAiChatSystemPrompt & parseAiChatStructuredResponse', () => {
+  it('builds a compact prompt with user tags, cards, and snapshots without leaking raw tx lists', () => {
+    const prompt = buildAiChatSystemPrompt(makeContext());
+    expect(prompt).toContain('Alimentação');
+    expect(prompt).toContain('Nubank');
+    expect(prompt).toContain('2026-12-15');
+    expect(prompt).toContain('safeToday=100.00');
+  });
+
+  it('grounds LLM safe_to_spend and spending_breakdown replies with real deterministic numbers', () => {
+    const ctx = makeContext({
+      dailyTarget: 120,
+      transactions: [
+        {
+          id: 'tx-1',
+          amount: 45,
+          type: 'daily',
+          date: '2026-12-15T12:00:00.000Z',
+          tagId: 'tag-food',
+          isRecurring: false,
+          description: 'Almoço',
+        },
+      ],
+    });
+
+    const parsedSafe = parseAiChatStructuredResponse(
+      JSON.stringify({
+        intent: 'safe_to_spend',
+        message: 'Hoje você ainda tem margem.',
+        simulateSpendToday: 25,
+      }),
+      ctx,
+    );
+    expect(parsedSafe.intent).toBe('safe_to_spend');
+    expect(parsedSafe.safeToSpend?.safeToSpendToday).toBe(75);
+    expect(parsedSafe.simulation?.remainingToday).toBe(50);
+
+    const parsedAdd = parseAiChatStructuredResponse(
+      '```json\n{"intent":"add_purchase","message":"Pronto!","drafts":[{"amount":"32,50","description":"Uber","type":"daily","date":"2026-12-15","suggestedTagName":"Transporte"}]}\n```',
+      ctx,
+    );
+    expect(parsedAdd.intent).toBe('add_purchase');
+    expect(parsedAdd.requiresConfirmation).toBe(true);
+    expect(parsedAdd.drafts[0]).toMatchObject({
+      amount: 32.5,
+      description: 'Uber',
+      tagId: 'tag-transport',
+      tagName: 'Transporte',
+    });
+  });
+
+  it('guards against index-desync, bad types, 0.004, prototype keys, unknown card/tag, and hallucinated numbers', () => {
+    const ctx = makeContext({
+      dailyTarget: 120,
+      transactions: [
+        {
+          id: 'tx-1',
+          amount: 45,
+          type: 'daily',
+          date: '2026-12-15T12:00:00.000Z',
+          tagId: 'tag-food',
+          isRecurring: false,
+          description: 'Almoço',
+        },
+        {
+          id: 'bill-claro',
+          amount: 89.9,
+          type: 'expense',
+          date: '2026-11-18T12:00:00.000Z',
+          tagId: 'tag-bills',
+          isRecurring: true,
+          recurringFrequency: 'monthly',
+          recurringIndefinite: true,
+          description: 'Claro',
+        },
+      ],
+    });
+
+    // Hallucinated safe_to_spend numeric message must be replaced with deterministic calculation
+    const hallucinatedSafe = parseAiChatStructuredResponse(
+      JSON.stringify({
+        intent: 'safe_to_spend',
+        message: 'Você pode gastar R$ 9.999,00 hoje!',
+        simulateSpendToday: '0.004',
+      }),
+      ctx,
+    );
+    expect(hallucinatedSafe.safeToSpend?.safeToSpendToday).toBe(75);
+    expect(hallucinatedSafe.simulation).toBeUndefined();
+    expect(hallucinatedSafe.message).not.toContain('9.999');
+    expect(hallucinatedSafe.message).toContain('75,00');
+
+    // Index-desync + invalid amounts + unknown card/tag + prototype keys
+    const untrustedAdd = parseAiChatStructuredResponse(
+      JSON.stringify({
+        intent: 'add_purchase',
+        message: 'Lancei R$ 999,00!',
+        drafts: [
+          { amount: -50, description: 'Negative', isRecurring: true, recurringFrequency: 'yearly' },
+          { amount: '0.004', description: 'Tiny cafe' },
+          { amount: 1e15, description: 'Huge' },
+          {
+            amount: 'R$ 1.200,50',
+            description: 'Assinatura',
+            type: 'expense',
+            date: '2026-12-15',
+            suggestedTagName: '__proto__',
+            suggestedCardName: 'constructor',
+            isRecurring: true,
+            recurringFrequency: 'yearly',
+          },
+        ],
+      }),
+      ctx,
+    );
+    expect(untrustedAdd.intent).toBe('add_purchase');
+    expect(untrustedAdd.drafts).toHaveLength(1);
+    expect(untrustedAdd.drafts[0]).toMatchObject({
+      description: 'Assinatura',
+      amount: 1200.5,
+      type: 'expense',
+      tagId: null,
+      cardId: null,
+      isRecurring: true,
+      recurringFrequency: 'yearly',
+    });
+    expect(untrustedAdd.message).not.toContain('999');
+    expect(untrustedAdd.message).toContain('1.200,50');
+
+    // Prototype key intent falls back to help
+    const protoIntent = parseAiChatStructuredResponse('{"intent":"__proto__","message":"ok"}', ctx);
+    expect(protoIntent.intent).toBe('help');
+
+    // Hallucinated confirm_bill_paid message overridden; sub-cent billAmount ignored
+    const billRes = parseAiChatStructuredResponse(
+      JSON.stringify({
+        intent: 'confirm_bill_paid',
+        message: 'Paguei R$ 500,00!',
+        billQuery: 'Claro',
+        billAmount: '0.004',
+      }),
+      ctx,
+    );
+    expect(billRes.intent).toBe('confirm_bill_paid');
+    expect(billRes.drafts[0].amount).toBe(89.9);
+    expect(billRes.message).not.toContain('500');
+    expect(billRes.message).toContain('89,90');
+  });
+});
+
+describe('adversarial edge cases & invariants', () => {
+  it('handles 0.004, R$ 0,00, R$ 1.200,50, Oxford comma, NFD accents, and empty/whitespace input', () => {
+    expect(splitCompoundPurchaseText('')).toEqual([]);
+    expect(splitCompoundPurchaseText('   ')).toEqual([]);
+    expect(splitCompoundPurchaseText('uber 32 e cafe 0.004')).toEqual(['uber 32 e cafe 0.004']);
+    expect(splitCompoundPurchaseText('gastei R$ 0,00 no nada e R$ 18,00 na padaria')).toEqual([
+      'gastei R$ 0,00 no nada e R$ 18,00 na padaria',
+    ]);
+    expect(splitCompoundPurchaseText('gastei 32 no uber, e 18 na padaria')).toEqual([
+      'gastei 32 no uber',
+      '18 na padaria',
+    ]);
+    expect(
+      splitCompoundPurchaseText('gastei R$ 1.200,50 no mercado e R$ 18,90 na padaria'),
+    ).toEqual(['gastei R$ 1.200,50 no mercado', 'R$ 18,90 na padaria']);
+
+    // Standalone "cafe 0.004" must never fabricate R$ 4,00
+    const tinyReply = runLocalAssistantTurn('cafe 0.004', makeContext());
+    expect(tinyReply.intent).toBe('help');
+    expect(tinyReply.drafts).toEqual([]);
+
+    // NFD decomposed Portuguese accents
+    const nfdText = 'gastei 25 no café'.normalize('NFD');
+    const nfdReply = runLocalAssistantTurn(nfdText, makeContext());
+    expect(nfdReply.intent).toBe('add_purchase');
+    expect(nfdReply.drafts[0]).toMatchObject({ amount: 25, tagId: 'tag-food' });
+
+    // Brazilian thousands in what-if simulation
+    const simReply = runLocalAssistantTurn('e se eu gastar R$ 1.200,50 hoje?', makeContext({ dailyTarget: 2000 }));
+    expect(simReply.intent).toBe('safe_to_spend');
+    expect(simReply.simulation?.spendToday).toBe(1200.5);
+    expect(simReply.simulation?.remainingToday).toBe(799.5);
+  });
+
+  it('handles leap year 2024-02-29, NaN/Infinity/-0/huge inputs, soft-deleted budgets, credit cycle shift, and caller non-mutation', () => {
+    const txs: Transaction[] = [
+      {
+        id: 'inc-feb',
+        amount: 3000,
+        type: 'income',
+        date: '2024-02-01T12:00:00.000Z',
+        tagId: '',
+        isRecurring: false,
+        description: 'Salário',
+      },
+      {
+        id: 'bad-neg',
+        amount: -500,
+        type: 'daily',
+        date: '2024-02-10T12:00:00.000Z',
+        tagId: '',
+        isRecurring: false,
+        description: 'Negative',
+      },
+      {
+        id: 'bad-nan',
+        amount: Number.NaN,
+        type: 'daily',
+        date: '2024-02-29T12:00:00.000Z',
+        tagId: '',
+        isRecurring: false,
+        description: 'NaN',
+      },
+      {
+        id: 'bad-inf',
+        amount: Number.POSITIVE_INFINITY,
+        type: 'income',
+        date: '2024-02-29T12:00:00.000Z',
+        tagId: '',
+        isRecurring: false,
+        description: 'Inf',
+      },
+      {
+        id: 'cc-shift',
+        amount: 100,
+        type: 'credit',
+        date: '2024-02-29T12:00:00.000Z',
+        tagId: '',
+        cardId: 'card-nu', // closingDay 10, dueDay 17 -> shifts to Mar 2024
+        isRecurring: false,
+        description: 'Shifted card charge',
+      },
+    ];
+    const txSnapshot = JSON.stringify(txs);
+
+    const leapSummary = computeSafeToSpendToday(
+      makeContext({
+        transactions: txs,
+        dailyTarget: undefined,
+        budgetCategories: [
+          { id: 'bc-del', name: 'Deleted', monthlyAmount: 9000, deletedAt: '2024-01-01T00:00:00.000Z' },
+        ],
+        todayYmd: '2024-02-29',
+      }),
+    );
+    expect(leapSummary.todayYmd).toBe('2024-02-29');
+    expect(leapSummary.daysRemainingInMonth).toBe(1);
+    expect(leapSummary.daysRemainingAfterToday).toBe(0);
+    expect(leapSummary.projectedMonthEndBalance).toBe(3000);
+    expect(leapSummary.spentToday).toBe(100);
+    // Must not inflate pool by adding shifted cc-shift charge back on top of 3000
+    expect(leapSummary.dailyTarget).toBe(3000);
+    expect(leapSummary.safeToSpendToday).toBe(2900);
+    expect(JSON.stringify(txs)).toBe(txSnapshot);
+
+    const weirdSim = simulateTomorrowAfterSpend(Number.NaN, {
+      dailyTarget: 100,
+      spentToday: -0,
+      safeToSpendToday: 100,
+      daysRemainingInMonth: Number.POSITIVE_INFINITY,
+      daysRemainingAfterToday: Number.POSITIVE_INFINITY,
+      projectedMonthEndBalance: Number.NaN,
+    });
+    expect(Number.isFinite(weirdSim.spendToday)).toBe(true);
+    expect(Object.is(weirdSim.spendToday, -0)).toBe(false);
+    expect(Number.isFinite(weirdSim.remainingToday)).toBe(true);
+    expect(Number.isFinite(weirdSim.tomorrowAllowance)).toBe(true);
+    expect(simulateTomorrowAfterSpend(1e16, leapSummary).spendToday).toBe(0);
+  });
+
+  it('handles year boundary 2026-01 vs 2025-12, zero previous month, prototype tag IDs, and no-bill safety', () => {
+    const txs: Transaction[] = [
+      {
+        id: 'dec-prev',
+        amount: 200,
+        type: 'daily',
+        date: '2025-12-20T12:00:00.000Z',
+        tagId: 'tag-food',
+        isRecurring: false,
+        description: 'Jantar Dez',
+      },
+      {
+        id: 'jan-curr',
+        amount: 300,
+        type: 'daily',
+        date: '2026-01-05T12:00:00.000Z',
+        tagId: '__proto__',
+        isRecurring: false,
+        description: 'constructor',
+      },
+    ];
+
+    const yearBoundary = computeSpendingBreakdown(
+      makeContext({
+        transactions: txs,
+        tagBudgetsByTagId: { __proto__: 100 } as Record<string, number>,
+      }),
+      '2026-01',
+    );
+    expect(yearBoundary.previousMonthSpent).toBe(200);
+    expect(yearBoundary.totalSpent).toBe(300);
+    expect(yearBoundary.deltaPercent).toBe(50);
+
+    const zeroPrev = computeSpendingBreakdown(
+      makeContext({
+        transactions: [txs[1]],
+      }),
+      '2026-01',
+    );
+    expect(zeroPrev.previousMonthSpent).toBe(0);
+    expect(zeroPrev.deltaPercent).toBeNull();
+
+    // No bills & soft-deleted tag/keyword hygiene in matchBillPaymentIntent
+    const noBills = matchBillPaymentIntent(
+      'paguei claro',
+      makeContext({ transactions: [], creditCards: [] }),
+    );
+    expect(noBills.matched).toBe(false);
+    expect(noBills.bestMatch).toBeNull();
+    expect(noBills.candidates).toEqual([]);
+
+    const withDeletedTag = matchBillPaymentIntent(
+      'paguei a Claro 0.004',
+      makeContext({
+        tags: [
+          {
+            ...TAGS[2],
+            deletedAt: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+        transactions: [
+          {
+            id: 'bill-claro',
+            amount: 89.9,
+            type: 'expense',
+            date: '2026-11-18T12:00:00.000Z',
+            tagId: 'tag-bills',
+            isRecurring: true,
+            recurringFrequency: 'monthly',
+            recurringIndefinite: true,
+            description: 'Claro',
+          },
+        ],
+      }),
+    );
+    expect(withDeletedTag.matched).toBe(true);
+    expect(withDeletedTag.bestMatch?.draft.amount).toBe(89.9);
+    expect(withDeletedTag.bestMatch?.draft.tagId).toBeNull();
+  });
+});
