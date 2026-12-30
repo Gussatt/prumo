@@ -443,9 +443,12 @@ export const TagEditorModal: React.FC<Props> = ({
                           formatBudgetCapForInput(budgetSuggestion.suggestedCap, language)
                         )
                       }
-                      style={[
+                      style={({ pressed }) => [
                         styles.suggestionBtn,
-                        { backgroundColor: colors.brandSoft },
+                        {
+                          backgroundColor: colors.brandSoft,
+                          opacity: pressed ? 0.72 : 1,
+                        },
                       ]}
                     >
                       <Text
@@ -706,6 +709,7 @@ const styles = StyleSheet.create({
   },
   suggestionBtn: {
     minHeight: 36,
+    maxWidth: '100%',
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 6,

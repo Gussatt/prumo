@@ -67,6 +67,16 @@ function isOutflowType(type: Transaction['type']): boolean {
   return type === 'expense' || type === 'daily' || type === 'credit';
 }
 
+function isDeletedTx(tx: Pick<Transaction, 'deletedAt'>): boolean {
+  return typeof tx.deletedAt === 'string'
+    ? tx.deletedAt.trim().length > 0
+    : Boolean(tx.deletedAt);
+}
+
+function isSyntheticTxId(id: unknown): boolean {
+  return typeof id === 'string' && (id.startsWith('virtual-') || id.includes('__occ_'));
+}
+
 function classifyTagBudgetStatus(spentCents: number, capCents: number): TagBudgetStatus {
   if (spentCents > capCents) return 'over';
   if (
@@ -156,8 +166,8 @@ export function computeTagBudgetsProgress({
 
   const eligible = (transactions ?? []).filter((tx) => {
     if (!tx) return false;
-    if (tx.deletedAt) return false;
-    if (typeof tx.id === 'string' && tx.id.startsWith('virtual-')) return false;
+    if (isDeletedTx(tx)) return false;
+    if (isSyntheticTxId(tx.id)) return false;
     if (!isValidTagId(tx.tagId) || !capCentsByTagId.has(tx.tagId)) return false;
     if (!isOutflowType(tx.type)) return false;
     return toPositiveCents(tx.amount) > 0;
@@ -218,9 +228,11 @@ export function roundSuggestedBudgetCap(rawAverage: number): number {
   } else {
     step = 50;
   }
-  const rounded = Math.round(rawAverage / step) * step;
-  if (!Number.isFinite(rounded)) return 0;
-  return Math.max(5, rounded);
+  const rounded = Math.max(5, Math.round(rawAverage / step) * step);
+  if (!Number.isSafeInteger(rounded) || !Number.isSafeInteger(Math.round(rounded * 100))) {
+    return 0;
+  }
+  return rounded;
 }
 
 /**
@@ -245,8 +257,8 @@ export function computeSuggestedTagBudgetCap({
 
   const eligible = (transactions ?? []).filter((tx) => {
     if (!tx) return false;
-    if (tx.deletedAt) return false;
-    if (typeof tx.id === 'string' && tx.id.startsWith('virtual-')) return false;
+    if (isDeletedTx(tx)) return false;
+    if (isSyntheticTxId(tx.id)) return false;
     if (tx.tagId !== tagId) return false;
     if (!isOutflowType(tx.type)) return false;
     return toPositiveCents(tx.amount) > 0;

@@ -429,17 +429,25 @@ describe('computeTagBudgetsProgress', () => {
 });
 
 describe('roundSuggestedBudgetCap', () => {
-  it('returns 0 for non-finite and non-positive inputs', () => {
+  it('returns 0 for non-finite, non-positive, and unsafe-cent overflowing inputs', () => {
     expect(roundSuggestedBudgetCap(0)).toBe(0);
     expect(roundSuggestedBudgetCap(-0)).toBe(0);
     expect(roundSuggestedBudgetCap(-100)).toBe(0);
     expect(roundSuggestedBudgetCap(Number.NaN)).toBe(0);
     expect(roundSuggestedBudgetCap(Number.POSITIVE_INFINITY)).toBe(0);
     expect(roundSuggestedBudgetCap(Number.NEGATIVE_INFINITY)).toBe(0);
+    expect(roundSuggestedBudgetCap(1e16)).toBe(0);
+    expect(roundSuggestedBudgetCap(1e308)).toBe(0);
+    expect(roundSuggestedBudgetCap(Number.MAX_SAFE_INTEGER)).toBe(0);
+    // Rounds up to 90071992547450, whose * 100 exceeds Number.MAX_SAFE_INTEGER
+    expect(roundSuggestedBudgetCap(90071992547425)).toBe(0);
+    // Largest safe-cent value rounds down to 90071992547400 (still safe in cents)
+    expect(roundSuggestedBudgetCap(90071992547409.9)).toBe(90071992547400);
   });
 
   it('rounds deterministically across all magnitude brackets with a minimum of 5', () => {
     // < 50 -> nearest 5, floor 5
+    expect(roundSuggestedBudgetCap(0.001)).toBe(5);
     expect(roundSuggestedBudgetCap(0.01)).toBe(5);
     expect(roundSuggestedBudgetCap(2.49)).toBe(5);
     expect(roundSuggestedBudgetCap(7.4)).toBe(5);
@@ -655,5 +663,161 @@ describe('computeSuggestedTagBudgetCap', () => {
       monthsWithSpend: 2,
       windowMonths: 3,
     });
+  });
+
+  it('looks back across Oct-Dec when anchored in January', () => {
+    const txs: Transaction[] = [
+      // Sep 2025 -> outside 3-month window
+      makeTx({ id: 'sep', amount: 900, date: '2025-09-15' }),
+      // Oct, Nov, Dec 2025 -> inside 3-month window
+      makeTx({ id: 'oct', amount: 120, date: '2025-10-10' }),
+      makeTx({ id: 'nov', amount: 180, date: '2025-11-15' }),
+      makeTx({ id: 'dec', amount: 240, date: '2025-12-20' }),
+    ];
+
+    const suggestion = computeSuggestedTagBudgetCap({
+      tagId: 'tag-food',
+      transactions: txs,
+      anchorMonth: toLocalNoonDate('2026-01-05'),
+      windowMonths: 3,
+    });
+
+    // (120 + 180 + 240) / 3 = 180
+    expect(suggestion).toEqual({
+      tagId: 'tag-food',
+      suggestedCap: 180,
+      monthlyAverage: 180,
+      monthsWithSpend: 3,
+      windowMonths: 3,
+    });
+  });
+
+  it('handles non-finite, -0, huge, and sub-cent amounts safely without overflow', () => {
+    const invalidOnly: Transaction[] = [
+      makeTx({ id: 'nan', amount: Number.NaN, date: '2026-04-01' }),
+      makeTx({ id: 'inf', amount: Number.POSITIVE_INFINITY, date: '2026-04-02' }),
+      makeTx({ id: 'ninf', amount: Number.NEGATIVE_INFINITY, date: '2026-04-03' }),
+      makeTx({ id: 'nzero', amount: -0, date: '2026-04-04' }),
+      makeTx({ id: 'e16', amount: 1e16, date: '2026-04-05' }),
+      makeTx({ id: 'e308', amount: 1e308, date: '2026-04-06' }),
+      makeTx({ id: 'maxsafe', amount: Number.MAX_SAFE_INTEGER, date: '2026-04-07' }),
+      makeTx({ id: 'subcent-drop', amount: 0.004, date: '2026-04-08' }),
+    ];
+    expect(
+      computeSuggestedTagBudgetCap({
+        tagId: 'tag-food',
+        transactions: invalidOnly,
+        anchorMonth: anchorMay,
+      }),
+    ).toBeNull();
+
+    // Sub-cent >= 0.005 rounds to 1 cent -> floor suggestedCap = 5
+    const subCentKeep = computeSuggestedTagBudgetCap({
+      tagId: 'tag-food',
+      transactions: [makeTx({ id: 'subcent-keep', amount: 0.005, date: '2026-04-08' })],
+      anchorMonth: anchorMay,
+    });
+    expect(subCentKeep).toEqual({
+      tagId: 'tag-food',
+      suggestedCap: 5,
+      monthlyAverage: 0.01,
+      monthsWithSpend: 1,
+      windowMonths: 3,
+    });
+
+    // Overflowing sum across two valid safe-cent transactions -> null
+    const halfMax = 50_000_000_000_000; // 5e15 cents (safe individually, sum > MAX_SAFE_INTEGER)
+    expect(
+      computeSuggestedTagBudgetCap({
+        tagId: 'tag-food',
+        transactions: [
+          makeTx({ id: 'big-1', amount: halfMax, date: '2026-04-01' }),
+          makeTx({ id: 'big-2', amount: halfMax, date: '2026-04-02' }),
+        ],
+        anchorMonth: anchorMay,
+      }),
+    ).toBeNull();
+
+    // Single transaction just above MAX_SAFE_INTEGER / 100 -> null
+    expect(
+      computeSuggestedTagBudgetCap({
+        tagId: 'tag-food',
+        transactions: [makeTx({ id: 'over-max', amount: 90071992547410, date: '2026-04-01' })],
+        anchorMonth: anchorMay,
+      }),
+    ).toBeNull();
+  });
+
+  it('distinguishes empty/whitespace deletedAt from ISO tombstones and skips synthetic __occ_ rows', () => {
+    const txs: Transaction[] = [
+      makeTx({ id: 'active-empty', amount: 100, date: '2026-04-05', deletedAt: '' }),
+      makeTx({ id: 'active-space', amount: 50, date: '2026-04-06', deletedAt: '   ' }),
+      makeTx({ id: 'deleted-iso', amount: 500, date: '2026-04-07', deletedAt: '2026-04-08T00:00:00.000Z' }),
+      makeTx({ id: 'rec-base__occ_2026-04-10', amount: 400, date: '2026-04-10' }),
+    ];
+
+    const suggestion = computeSuggestedTagBudgetCap({
+      tagId: 'tag-food',
+      transactions: txs,
+      anchorMonth: anchorMay,
+    });
+
+    expect(suggestion).toEqual({
+      tagId: 'tag-food',
+      suggestedCap: 150,
+      monthlyAverage: 150,
+      monthsWithSpend: 1,
+      windowMonths: 3,
+    });
+  });
+
+  it('falls back gracefully for non-finite windowMonths and invalid anchorMonth', () => {
+    const txs: Transaction[] = [
+      makeTx({ id: 'feb', amount: 100, date: '2026-02-10' }),
+      makeTx({ id: 'mar', amount: 200, date: '2026-03-10' }),
+      makeTx({ id: 'apr', amount: 300, date: '2026-04-10' }),
+    ];
+
+    expect(
+      computeSuggestedTagBudgetCap({
+        tagId: 'tag-food',
+        transactions: txs,
+        anchorMonth: anchorMay,
+        windowMonths: Number.NaN,
+      })?.windowMonths,
+    ).toBe(3);
+
+    expect(
+      computeSuggestedTagBudgetCap({
+        tagId: 'tag-food',
+        transactions: txs,
+        anchorMonth: anchorMay,
+        windowMonths: Number.POSITIVE_INFINITY,
+      })?.windowMonths,
+    ).toBe(3);
+
+    const fractional = computeSuggestedTagBudgetCap({
+      tagId: 'tag-food',
+      transactions: txs,
+      anchorMonth: anchorMay,
+      windowMonths: 2.9,
+    });
+    // Window floored to 2 (Mar + Apr: (200 + 300) / 2 = 250)
+    expect(fractional).toEqual({
+      tagId: 'tag-food',
+      suggestedCap: 250,
+      monthlyAverage: 250,
+      monthsWithSpend: 2,
+      windowMonths: 2,
+    });
+
+    // Invalid anchorMonth should not throw
+    expect(() =>
+      computeSuggestedTagBudgetCap({
+        tagId: 'tag-food',
+        transactions: txs,
+        anchorMonth: new Date('invalid'),
+      }),
+    ).not.toThrow();
   });
 });
