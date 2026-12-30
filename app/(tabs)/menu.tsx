@@ -39,6 +39,7 @@ import {
   Info,
   Palette,
   Bot,
+  Plug,
   CalendarRange,
   Repeat,
 } from 'lucide-react-native';
@@ -676,6 +677,12 @@ export default function MenuScreen() {
               label={t('menu.telegram')}
               value={t('menu.telegram_sub')}
               onClick={() => router.push('/telegram')}
+            />
+            <SettingItem
+              icon={Plug}
+              label={t('mcp.menu_label')}
+              value={t('mcp.menu_sub')}
+              onClick={() => router.push('/mcp')}
             />
             <SettingItem
               icon={CalendarRange}
