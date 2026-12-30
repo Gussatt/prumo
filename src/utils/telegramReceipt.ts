@@ -72,10 +72,13 @@ export function parseFlexibleAmount(raw: unknown): number | null {
   }
   if (typeof raw !== 'string') return null;
 
-  const cleaned = raw
+  const strippedCurrency = raw
     .replace(/R\$/gi, '')
-    .replace(/\s+/g, '')
-    .replace(/[^\d.,-]/g, '');
+    .replace(/\bBRL\b/gi, '')
+    .replace(/\s+/g, '');
+  if (!strippedCurrency || /[a-z]/i.test(strippedCurrency)) return null;
+
+  const cleaned = strippedCurrency.replace(/[^\d.,-]/g, '');
   if (!cleaned) return null;
 
   let normalized = cleaned;
@@ -91,12 +94,9 @@ export function parseFlexibleAmount(raw: unknown): number | null {
       normalized = cleaned.replace(/,/g, '');
     }
   } else if (lastComma > -1) {
-    const decimals = cleaned.length - lastComma - 1;
-    const intPart = cleaned.slice(0, lastComma);
-    normalized =
-      decimals === 3 && /^-?[1-9]\d{0,2}(?:,\d{3})+$/.test(cleaned) && intPart !== '0' && intPart !== '-0'
-        ? cleaned.replace(/,/g, '')
-        : cleaned.replace(',', '.');
+    normalized = /^-?[1-9]\d{0,2}(?:,\d{3})+$/.test(cleaned)
+      ? cleaned.replace(/,/g, '')
+      : cleaned.replace(',', '.');
   } else if (lastDot > -1) {
     // Handle Brazilian thousands separator like "1.250" vs decimal "25.50" or "0.004"
     if (/^-?[1-9]\d{0,2}(?:\.\d{3})+$/.test(cleaned)) {

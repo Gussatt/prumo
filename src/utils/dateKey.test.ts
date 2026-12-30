@@ -78,5 +78,20 @@ describe('dateKey', () => {
     expect(y99.getDate()).toBe(31);
     expect(y99.getHours()).toBe(12);
     expect(toDateKey(y99)).toBe('0099-12-31');
+
+    // Invalid calendar dates in sub-100 years must still be rejected
+    expect(Number.isNaN(parseDateKey('0050-02-30').getTime())).toBe(true);
+    expect(Number.isNaN(toLocalNoonDate('0050-02-30').getTime())).toBe(true);
+    expect(Number.isNaN(parseDateKey('0001-02-29').getTime())).toBe(true);
+  });
+
+  it('keeps local-noon date keys stable across DST transition boundaries', () => {
+    for (const dstDate of ['2018-11-04', '2019-02-17', '2026-03-08', '2026-11-01']) {
+      const parsed = parseDateKey(dstDate);
+      expect(toDateKey(parsed)).toBe(dstDate);
+      expect(parsed.getHours()).toBe(12);
+      expect(getDateKey(`${dstDate}T00:00:00.000Z`)).toBe(dstDate);
+      expect(toLocalNoonIso(parsed)).toBe(`${dstDate}T12:00:00.000Z`);
+    }
   });
 });

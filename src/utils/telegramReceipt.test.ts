@@ -299,10 +299,23 @@ describe('parseFlexibleAmount', () => {
   it('handles sub-cent decimals without misreading them as thousands and preserves valid thousands separators', () => {
     expect(parseFlexibleAmount('0.004')).toBeNull();
     expect(parseFlexibleAmount('0,004')).toBeNull();
+    expect(parseFlexibleAmount('-0.004')).toBeNull();
+    expect(parseFlexibleAmount('-0,004')).toBeNull();
+    expect(parseFlexibleAmount('0.500')).toBe(0.5);
+    expect(parseFlexibleAmount('0,500')).toBe(0.5);
     expect(parseFlexibleAmount('1000,004')).toBe(1000);
+    expect(parseFlexibleAmount('1000.004')).toBe(1000);
     expect(parseFlexibleAmount('01,004')).toBe(1);
     expect(parseFlexibleAmount('10,004')).toBe(10004);
     expect(parseFlexibleAmount('1.250')).toBe(1250);
     expect(parseFlexibleAmount('1.234.567')).toBe(1234567);
+    expect(parseFlexibleAmount('BRL 1.250,50')).toBe(1250.5);
+    expect(parseFlexibleAmount(NaN)).toBeNull();
+    expect(parseFlexibleAmount(Infinity)).toBeNull();
+    expect(parseFlexibleAmount(-Infinity)).toBeNull();
+    expect(parseFlexibleAmount(1e16)).toBeNull();
+    expect(parseFlexibleAmount('NaN')).toBeNull();
+    expect(parseFlexibleAmount('Infinity')).toBeNull();
+    expect(parseFlexibleAmount('1e16')).toBeNull();
   });
 });

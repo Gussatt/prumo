@@ -337,4 +337,88 @@ describe('SheetingSQLiteDB withTransactionAsync event emission', () => {
       subTx.unsubscribe();
     }
   });
+
+  it('emits 0 events when concurrent txA and txB both fail, then restores normal emission', async () => {
+    const globalListener = vi.fn();
+    const txListener = vi.fn();
+    const subGlobal = dbEvents.subscribe(globalListener);
+    const subTx = dbEvents.subscribe(txListener, ['transactions']);
+
+    let releaseB!: () => void;
+    const waitForB = new Promise<void>((resolve) => {
+      releaseB = resolve;
+    });
+
+    try {
+      const txA = db.withTransactionAsync(async () => {
+        await db.exec(
+          'INSERT INTO transactions (id, amount, type, date, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, NULL)',
+          ['tx-both-fail-a', 10, 'expense', '2026-12-27', '2026-12-27T12:00:00.000Z'],
+        );
+        throw new Error('fail A');
+      });
+
+      const txB = db.withTransactionAsync(async () => {
+        await waitForB;
+        await db.exec(
+          'INSERT INTO tags (id, name, color, updated_at, deleted_at) VALUES (?, ?, ?, ?, NULL)',
+          ['tag-both-fail-b', 'Fail', '#457753', '2026-12-27T12:00:00.000Z'],
+        );
+        throw new Error('fail B');
+      });
+
+      await expect(txA).rejects.toThrow('fail A');
+      releaseB();
+      await expect(txB).rejects.toThrow('fail B');
+
+      expect(globalListener).not.toHaveBeenCalled();
+      expect(txListener).not.toHaveBeenCalled();
+
+      await db.exec(
+        'INSERT INTO transactions (id, amount, type, date, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, NULL)',
+        ['tx-after-both-fail', 12, 'expense', '2026-12-27', '2026-12-27T12:00:00.000Z'],
+      );
+      expect(globalListener).toHaveBeenCalledTimes(1);
+      expect(txListener).toHaveBeenCalledTimes(1);
+    } finally {
+      subGlobal.unsubscribe();
+      subTx.unsubscribe();
+    }
+  });
+
+  it('preserves wildcard invalidation (undefined) across concurrent transactions when merged with specific table writes', async () => {
+    const globalListener = vi.fn();
+    const txListener = vi.fn();
+    const tagsListener = vi.fn();
+    const subGlobal = dbEvents.subscribe(globalListener);
+    const subTx = dbEvents.subscribe(txListener, ['transactions']);
+    const subTags = dbEvents.subscribe(tagsListener, ['tags']);
+
+    try {
+      await Promise.all([
+        db.withTransactionAsync(async () => {
+          await db.exec('PRAGMA user_version = 2');
+          await Promise.resolve();
+        }),
+        db.withTransactionAsync(async () => {
+          await Promise.resolve();
+          await db.exec(
+            'INSERT INTO tags (id, name, color, updated_at, deleted_at) VALUES (?, ?, ?, ?, NULL)',
+            ['tag-after-wildcard', 'Wildcard', '#457753', '2026-12-27T12:00:00.000Z'],
+          );
+        }),
+      ]);
+
+      expect(globalListener).toHaveBeenCalledTimes(1);
+      expect(globalListener).toHaveBeenCalledWith(undefined);
+      expect(txListener).toHaveBeenCalledTimes(1);
+      expect(txListener).toHaveBeenCalledWith(undefined);
+      expect(tagsListener).toHaveBeenCalledTimes(1);
+      expect(tagsListener).toHaveBeenCalledWith(undefined);
+    } finally {
+      subGlobal.unsubscribe();
+      subTx.unsubscribe();
+      subTags.unsubscribe();
+    }
+  });
 });

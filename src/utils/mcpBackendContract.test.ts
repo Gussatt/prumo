@@ -1756,5 +1756,84 @@ describe('prumo-mcp Edge Function runtime behavior & security tests', () => {
       'Passagem [div. 1/2 de R$ 600,00] (3/3)',
     ]);
     expect(instRows.every((r) => r?.type === 'credit' && r?.installment_total === 3)).toBe(true);
+
+    // 7. Weekly, yearly, and daily recurring cues
+    for (const [text, expectedFreq] of [
+      ['feira 90 semanal', 'weekly'],
+      ['seguro 1200 anual', 'yearly'],
+      ['cafe 15 diario', 'daily'],
+    ] as const) {
+      const res = await callTool(handler, f.fullToken, 'quick_add_text', { text, dry_run: true });
+      expect(res.json.result.isError).toBe(false);
+      expect(res.json.result.structuredContent.mode).toBe('recurring');
+      expect(res.json.result.structuredContent.parsed.recurring).toEqual({
+        frequency: expectedFreq,
+        indefinite: true,
+        count: null,
+      });
+    }
+
+    // 8. Invalid split counts (dividir 1 / dividir 0 / dividir 51) must NOT corrupt amount
+    for (const text of [
+      'jantar 200 dividir 1',
+      'jantar 200 dividir 0',
+      'jantar 200 dividir 51',
+    ]) {
+      const res = await callTool(handler, f.fullToken, 'quick_add_text', { text, dry_run: true });
+      expect(res.json.result.isError).toBe(false);
+      expect(res.json.result.structuredContent.mode).toBe('single');
+      expect(res.json.result.structuredContent.parsed).toMatchObject({
+        amount: 200,
+        description: 'Jantar',
+        split: null,
+      });
+    }
+
+    // 9. Compound sentence combining recurring + split
+    const compound = await callTool(handler, f.fullToken, 'quick_add_text', {
+      text: 'aluguel 1500 mensal e jantar 200 dividir em 4',
+    });
+    expect(compound.json.result.isError).toBe(false);
+    expect(compound.json.result.structuredContent.mode).toBe('compound');
+    expect(compound.json.result.structuredContent.created_count).toBe(2);
+    const compoundIds: string[] = compound.json.result.structuredContent.transaction_ids;
+    const compoundRows = compoundIds.map((id) => db.tables.transactions.find((r) => r.id === id));
+    expect(compoundRows[0]).toMatchObject({
+      amount: 1500,
+      description: 'Aluguel',
+      is_recurring: true,
+      recurring_frequency: 'monthly',
+      recurring_indefinite: true,
+    });
+    expect(compoundRows[1]).toMatchObject({
+      amount: 50,
+      description: 'Jantar [div. 1/4 de R$ 200,00]',
+      is_recurring: false,
+    });
+
+    // 10. dry_run: true with idempotency_key must NOT pollute idempotency table
+    const dryIdemKey = 'quick-add-dry-idem-check-1';
+    const txBeforeIdem = db.tables.transactions.length;
+    const auditBeforeIdem = db.tables.mcp_audit_log.length;
+    const dryWithIdem = await callTool(handler, f.fullToken, 'quick_add_text', {
+      text: 'padaria 25',
+      dry_run: true,
+      idempotency_key: dryIdemKey,
+    });
+    expect(dryWithIdem.json.result.isError).toBe(false);
+    expect(dryWithIdem.json.result.structuredContent.dry_run).toBe(true);
+    expect(db.tables.transactions).toHaveLength(txBeforeIdem);
+    expect(db.tables.mcp_audit_log).toHaveLength(auditBeforeIdem);
+    expect(db.tables.mcp_audit_log.some((r) => r.idempotency_key === dryIdemKey)).toBe(false);
+
+    const commitSameIdem = await callTool(handler, f.fullToken, 'quick_add_text', {
+      text: 'padaria 25',
+      idempotency_key: dryIdemKey,
+    });
+    expect(commitSameIdem.json.result.isError).toBe(false);
+    expect(commitSameIdem.json.result.structuredContent.dry_run).toBe(false);
+    expect(commitSameIdem.json.result.structuredContent.replayed).toBe(false);
+    expect(commitSameIdem.json.result.structuredContent.created_count).toBe(1);
+    expect(db.tables.transactions).toHaveLength(txBeforeIdem + 1);
   });
 });
