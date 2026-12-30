@@ -477,7 +477,7 @@ export default function TelegramIntegrationScreen() {
               onPress={() => setShowGuide(true)}
               style={({ pressed }) => [
                 styles.secondaryBtn,
-                { borderColor: colors.border, opacity: pressed ? 0.8 : 1 },
+                { backgroundColor: colors.bg, opacity: pressed ? 0.8 : 1 },
               ]}
             >
               <Text style={[styles.secondaryBtnText, { color: colors.textPrimary }]}>
@@ -569,7 +569,7 @@ export default function TelegramIntegrationScreen() {
                 style={({ pressed }) => [
                   styles.dangerBtn,
                   styles.actionRowSideBtn,
-                  { borderColor: colors.border, opacity: pressed ? 0.8 : 1 },
+                  { backgroundColor: colors.bg, opacity: pressed ? 0.8 : 1 },
                 ]}
               >
                 <Unlink size={16} color={dangerColor} />
@@ -589,7 +589,7 @@ export default function TelegramIntegrationScreen() {
             </Text>
 
             {pairing ? (
-              <View style={[styles.codeBox, { backgroundColor: colors.bg, borderColor: colors.border }]}>
+              <View style={[styles.codeBox, { backgroundColor: colors.bg }]}>
                 <Text style={[styles.codeHint, { color: colors.textSecondary }]}>
                   {t('telegram.send_command_hint')}
                 </Text>
@@ -620,7 +620,7 @@ export default function TelegramIntegrationScreen() {
                       style={({ pressed }) => [
                         styles.secondaryBtn,
                         styles.actionRowSideBtn,
-                        { borderColor: colors.border, opacity: pressed ? 0.8 : 1 },
+                        { backgroundColor: colors.surface, opacity: pressed ? 0.8 : 1 },
                       ]}
                     >
                       <ExternalLink size={15} color={colors.textPrimary} />
@@ -635,7 +635,7 @@ export default function TelegramIntegrationScreen() {
                   onPress={() => void loadStatus()}
                   style={({ pressed }) => [
                     styles.secondaryBtn,
-                    { marginTop: 8, borderColor: colors.border, opacity: pressed ? 0.8 : 1 },
+                    { marginTop: 8, backgroundColor: colors.surface, opacity: pressed ? 0.8 : 1 },
                   ]}
                 >
                   <RefreshCw size={15} color={colors.textPrimary} />
@@ -769,13 +769,12 @@ export default function TelegramIntegrationScreen() {
               {
                 color: colors.textPrimary,
                 backgroundColor: colors.bg,
-                borderColor: parsedPaste ? colors.brand : colors.border,
               },
             ]}
           />
 
           {parsedPaste && (
-            <View style={[styles.pastePreview, { backgroundColor: colors.bg, borderColor: colors.border }]}>
+            <View style={[styles.pastePreview, { backgroundColor: colors.bg }]}>
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text numberOfLines={1} style={[styles.importDesc, { color: colors.textPrimary }]}>
                   {parsedPaste.description}
@@ -862,7 +861,7 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  backBtn: { padding: 4, width: 32 },
+  backBtn: { padding: 4, minWidth: 44, minHeight: 44, justifyContent: 'center' },
   headerTitleWrap: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -871,7 +870,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   headerTitle: { fontSize: 17, fontWeight: '700' },
-  iconBtn: { padding: 4, width: 32, alignItems: 'flex-end' },
+  iconBtn: {
+    padding: 4,
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+  },
   scrollContent: {
     padding: 16,
     gap: 14,
@@ -880,7 +885,7 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
   },
   card: {
-    borderRadius: 18,
+    borderRadius: 16,
     padding: 16,
   },
   centerCard: {
@@ -957,7 +962,7 @@ const styles = StyleSheet.create({
     minHeight: 44,
     paddingVertical: 11,
     paddingHorizontal: 16,
-    borderRadius: 12,
+    borderRadius: 8,
     marginTop: 12,
   },
   primaryBtnText: { fontSize: 14, fontWeight: '700' },
@@ -969,8 +974,7 @@ const styles = StyleSheet.create({
     minHeight: 44,
     paddingVertical: 11,
     paddingHorizontal: 14,
-    borderRadius: 12,
-    borderWidth: 1,
+    borderRadius: 8,
     marginTop: 12,
   },
   secondaryBtnText: { fontSize: 13, fontWeight: '600' },
@@ -982,23 +986,21 @@ const styles = StyleSheet.create({
     minHeight: 44,
     paddingVertical: 11,
     paddingHorizontal: 14,
-    borderRadius: 12,
-    borderWidth: 1,
+    borderRadius: 8,
     marginTop: 12,
   },
   dangerBtnText: { fontSize: 13, fontWeight: '700' },
   codeBox: {
     marginTop: 14,
     padding: 14,
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 8,
   },
   codeHint: { fontSize: 12, fontWeight: '600', textAlign: 'center' },
   codeText: {
     fontSize: 19,
     fontWeight: '700',
     textAlign: 'center',
-    letterSpacing: 1,
+    letterSpacing: 0.2,
     fontVariant: ['tabular-nums'],
     marginTop: 6,
   },
@@ -1037,8 +1039,7 @@ const styles = StyleSheet.create({
   pasteInput: {
     marginTop: 12,
     minHeight: 74,
-    borderRadius: 12,
-    borderWidth: 1,
+    borderRadius: 8,
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 13,
@@ -1047,8 +1048,7 @@ const styles = StyleSheet.create({
   pastePreview: {
     marginTop: 10,
     padding: 12,
-    borderRadius: 12,
-    borderWidth: 1,
+    borderRadius: 8,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
@@ -1058,7 +1058,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 14,
     paddingVertical: 10,
-    borderRadius: 10,
+    borderRadius: 8,
   },
   pasteSaveText: { fontSize: 13, fontWeight: '700' },
 });

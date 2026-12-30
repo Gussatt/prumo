@@ -86,17 +86,9 @@ export default function DailyCalculationScreen() {
             <View
               style={[
                 styles.emptyCard,
-                { backgroundColor: colors.surface, borderColor: colors.border },
+                { backgroundColor: colors.surface },
               ]}
             >
-              <Pressable
-                onPress={() => router.push('/add-budget-category')}
-                style={[styles.emptyAddBtn, { borderColor: colors.brand, backgroundColor: colors.bg }]}
-                accessibilityRole="button"
-                accessibilityLabel={t('daily_calc.add_cta')}
-              >
-                <Plus size={36} color={colors.brandText} />
-              </Pressable>
               <Text style={[styles.emptyText, { color: colors.textSecondary }]}>
                 {t('daily_calc.empty')}
               </Text>
@@ -159,7 +151,7 @@ export default function DailyCalculationScreen() {
             <Text style={[styles.footerLabel, { color: colors.textPrimary }]}>
               {t('daily_calc.monthly_total')}
             </Text>
-            <Text style={[styles.footerLabel, { color: colors.textPrimary }]}>
+            <Text style={[styles.footerLabel, styles.tabularNums, { color: colors.textPrimary }]}>
               {formatMoney(total, language)}
             </Text>
           </View>
@@ -170,7 +162,7 @@ export default function DailyCalculationScreen() {
             </Text>
             <Pressable
               onPress={() => setIsDivisorOpen(true)}
-              style={[styles.daysSelector, { borderColor: colors.border }]}
+              style={[styles.daysSelector, { backgroundColor: colors.surface }]}
               accessibilityRole="button"
               accessibilityLabel={`${t('daily_calc.divided_by')} ${days} ${t('daily_calc.days')}`}
             >
@@ -211,7 +203,7 @@ export default function DailyCalculationScreen() {
                   styles.sheetOption,
                   {
                     borderBottomColor: colors.border,
-                    borderBottomWidth: idx < DIVISOR_OPTIONS.length - 1 ? 1 : 0,
+                    borderBottomWidth: idx < DIVISOR_OPTIONS.length - 1 ? StyleSheet.hairlineWidth : 0,
                   },
                 ]}
               >
@@ -230,13 +222,14 @@ export default function DailyCalculationScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  tabularNums: { fontVariant: ['tabular-nums'] },
   header: {
     height: 56,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     width: '100%',
   },
   headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 12 },
@@ -246,18 +239,10 @@ const styles = StyleSheet.create({
   emptyState: { alignItems: 'center', justifyContent: 'center', paddingTop: 48 },
   emptyCard: {
     width: '100%',
-    borderRadius: 20,
+    borderRadius: 16,
     padding: 32,
     alignItems: 'center',
     gap: 18,
-  },
-  emptyAddBtn: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   emptyText: { fontSize: 15, textAlign: 'center', maxWidth: 320, lineHeight: 22 },
   emptyCtaBtn: {
@@ -266,7 +251,7 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 18,
     paddingVertical: 11,
-    borderRadius: 24,
+    borderRadius: 8,
   },
   emptyCtaText: { fontSize: 14, fontWeight: '700' },
   categoryItem: {
@@ -312,11 +297,11 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 14,
     paddingVertical: 6,
-    borderRadius: 999,
+    borderRadius: 8,
   },
   daysText: { fontSize: 15, fontWeight: '700', fontVariant: ['tabular-nums'] },
   footerResult: { alignItems: 'flex-end', marginTop: 4 },
-  dailyText: { fontSize: 34, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  dailyText: { fontSize: 34, fontWeight: '700', fontVariant: ['tabular-nums'] },
   sheetBody: { padding: 24, paddingBottom: 32 },
   sheetTitle: { fontSize: 19, fontWeight: '700', marginBottom: 16 },
   sheetOption: {
