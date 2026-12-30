@@ -171,6 +171,12 @@ export const translations = {
     'menu.language': 'Idioma',
     'menu.language.pt': 'Português',
     'menu.language.en': 'Inglês',
+    'menu.credit_cards': 'Cartões de crédito',
+    'menu.credit_cards_sub': 'Gerenciar cartões e vencimentos',
+    'menu.color_palette': 'Paleta de cores',
+    'menu.whats_new': 'O que há de novo',
+    'menu.whats_new_body':
+      '• Grade multi-mês com colunas retráteis e gaveta lateral\n• Cartões de crédito e compras parceladas\n• Projeção de 12 meses e semáforo de saldos claro/escuro\n• Sincronização em nuvem e modo PWA instalável',
     'menu.data_section': 'Dados',
     'menu.export_json': 'Exportar Backup (JSON)',
     'menu.export_json_sub': 'Compartilhar cópia completa dos dados',
@@ -561,6 +567,28 @@ export const translations = {
     'upcoming.a11y_toggle_collapse': 'Recolher próximas contas',
     'upcoming.a11y_open_bill': 'Abrir conta {title}, vence {when}, {amount}',
     'upcoming.a11y_open_card': 'Abrir cartão {title}, fatura vence {when}, {amount}',
+    'upcoming.overdue_badge_one': '1 atrasada',
+    'upcoming.overdue_badge_many': '{count} atrasadas',
+    'upcoming.overdue_days': 'Atrasada {days}d',
+    'upcoming.mark_paid': 'Já paguei',
+    'upcoming.marked_paid_toast': '"{title}" marcada como paga',
+
+    // Balance Movements Drawer
+    'drawer.close': 'Fechar',
+    'drawer.prev_day': 'Dia anterior',
+    'drawer.next_day': 'Próximo dia',
+    'drawer.add_movement': 'Adicionar movimentação',
+    'drawer.filter_all': 'Todas',
+    'drawer.filter_income': 'Entradas',
+    'drawer.filter_expense': 'Saídas',
+    'drawer.filter_daily': 'Diários',
+    'drawer.filter_savings': 'Economias',
+    'drawer.filter_credit': 'Cartão',
+    'drawer.daily_target': 'Meta diária',
+    'drawer.daily_target_desc':
+      'Valor projetado automaticamente enquanto não houver gasto diário lançado neste dia.',
+    'drawer.empty': 'nenhuma movimentação registrada.',
+    'drawer.no_description': 'sem descrição',
 
     // Credit Cards Statement Cycle Breakdown & Utilization
     'cards.title': 'Cartões de crédito',
@@ -949,6 +977,9 @@ export const translations = {
     'tag_budgets.left_short': 'Restam {amount}',
     'tag_budgets.a11y_summary': 'Orçamento mensal: {spent} de {cap} ({percent}%).',
     'tag_budgets.a11y_over': 'Orçamento mensal: {spent} de {cap} ({percent}%, acima em {over}).',
+    'tag_budgets.suggested_meta': 'Média de {avg}/mês ({months}m)',
+    'tag_budgets.use_suggested': 'Usar sugestão ({cap})',
+    'tag_budgets.slots_available': '{count} de 100 tags disponíveis',
     // Monthly Markdown Digest
     'digest.menu_label': 'Exportar Resumo Mensal (Markdown)',
     'digest.menu_sub': 'Copiar ou compartilhar resumo do mês em Markdown',
@@ -1407,6 +1438,12 @@ export const translations = {
     'menu.language': 'Language',
     'menu.language.pt': 'Portuguese',
     'menu.language.en': 'English',
+    'menu.credit_cards': 'Credit cards',
+    'menu.credit_cards_sub': 'Manage cards and due dates',
+    'menu.color_palette': 'Color palette',
+    'menu.whats_new': "What's new",
+    'menu.whats_new_body':
+      '• Multi-month ledger with collapsible columns & side drawer\n• Credit cards & installment purchases\n• 12-month forecast & light/dark balance semaphore\n• Cloud sync & installable PWA',
     'menu.data_section': 'Data',
     'menu.export_json': 'Export Backup (JSON)',
     'menu.export_json_sub': 'Share a full copy of your data',
@@ -1795,6 +1832,28 @@ export const translations = {
     'upcoming.a11y_toggle_collapse': 'Collapse upcoming bills',
     'upcoming.a11y_open_bill': 'Open bill {title}, due {when}, {amount}',
     'upcoming.a11y_open_card': 'Open card {title}, statement due {when}, {amount}',
+    'upcoming.overdue_badge_one': '1 overdue',
+    'upcoming.overdue_badge_many': '{count} overdue',
+    'upcoming.overdue_days': '{days}d overdue',
+    'upcoming.mark_paid': 'Mark paid',
+    'upcoming.marked_paid_toast': '"{title}" marked as paid',
+
+    // Balance Movements Drawer
+    'drawer.close': 'Close',
+    'drawer.prev_day': 'Previous day',
+    'drawer.next_day': 'Next day',
+    'drawer.add_movement': 'Add movement',
+    'drawer.filter_all': 'All',
+    'drawer.filter_income': 'Income',
+    'drawer.filter_expense': 'Expenses',
+    'drawer.filter_daily': 'Daily',
+    'drawer.filter_savings': 'Savings',
+    'drawer.filter_credit': 'Card',
+    'drawer.daily_target': 'Daily target',
+    'drawer.daily_target_desc':
+      'Automatically projected until a real daily expense is recorded on this day.',
+    'drawer.empty': 'no movements recorded.',
+    'drawer.no_description': 'no description',
 
     // Credit Cards Statement Cycle Breakdown & Utilization
     'cards.title': 'Credit cards',
@@ -2183,6 +2242,9 @@ export const translations = {
     'tag_budgets.left_short': '{amount} left',
     'tag_budgets.a11y_summary': 'Monthly budget: {spent} of {cap} ({percent}%).',
     'tag_budgets.a11y_over': 'Monthly budget: {spent} of {cap} ({percent}%, over by {over}).',
+    'tag_budgets.suggested_meta': 'Avg {avg}/mo ({months}m)',
+    'tag_budgets.use_suggested': 'Use suggested ({cap})',
+    'tag_budgets.slots_available': '{count} of 100 tags available',
     // Monthly Markdown Digest
     'digest.menu_label': 'Export Monthly Digest (Markdown)',
     'digest.menu_sub': 'Copy or share this month’s summary in Markdown',

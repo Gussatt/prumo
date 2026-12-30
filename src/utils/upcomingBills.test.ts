@@ -2,8 +2,13 @@ import { describe, expect, it } from 'vitest';
 import type { CreditCard, Transaction } from '../db/db';
 import {
   aggregateUpcomingBills,
+  CONFIRMED_BILLS_CONFIG_KEY,
+  DEFAULT_OVERDUE_WINDOW_DAYS,
   DEFAULT_UPCOMING_WINDOW_DAYS,
+  makeBillConfirmationKey,
+  parseConfirmedBillsConfig,
   resolveUpcomingCardDueDates,
+  serializeConfirmedBillsConfig,
 } from './upcomingBills';
 import { parseDateKey } from './dateKey';
 
@@ -884,5 +889,354 @@ describe('aggregateUpcomingBills', () => {
     expect(dec13.map((i) => i.sourceId)).toEqual(['at-safe-ceiling']);
     expect(dec13[0].amount).toBe(maxSafeAmount);
     expect(Number.isSafeInteger(Math.round(summary.totalAmount * 100))).toBe(true);
+  });
+
+  it('includes overdue recurring bills within overdueWindowDays while keeping installments and cards forward-only', () => {
+    const cards: CreditCard[] = [
+      makeCard({ id: 'card-past', name: 'Past Due Card', closingDay: 1, dueDay: 6 }),
+      makeCard({ id: 'card-today', name: 'Today Card', closingDay: null, dueDay: 9 }),
+    ];
+
+    const transactions: Transaction[] = [
+      makeTx({
+        id: 'rec-8d-ago',
+        date: '2026-12-01',
+        amount: 40,
+        description: 'Too Old Recurring',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'rec-7d-ago',
+        date: '2026-12-02',
+        amount: 120,
+        description: 'Internet',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'rec-2d-ago',
+        date: '2026-12-07',
+        amount: 85,
+        description: 'Agua',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'rec-today',
+        date: '2026-12-09',
+        amount: 200,
+        description: 'Luz',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'inst-past',
+        date: '2026-12-06',
+        amount: 150,
+        description: 'Sofa (2/6)',
+        installmentGroupId: 'grp-sofa',
+        installmentIndex: 2,
+        installmentTotal: 6,
+      }),
+      // Recurring credit charge rolled into card-past statement due Dec 6 -> must NOT leak as overdue standalone recurring
+      makeTx({
+        id: 'card-past-sub',
+        type: 'credit',
+        cardId: 'card-past',
+        date: '2026-11-20',
+        amount: 59.9,
+        description: 'Streaming',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+    ];
+
+    // Default overdueWindowDays = 0 preserves existing forward-only behavior
+    const defaultSummary = aggregateUpcomingBills({
+      transactions,
+      creditCards: cards,
+      today: '2026-12-09',
+    });
+    expect(defaultSummary.overdueCount).toBe(0);
+    expect(defaultSummary.dueTodayCount).toBe(2);
+    expect(defaultSummary.needsAttentionCount).toBe(2);
+    expect(defaultSummary.items.map((i) => i.id)).toEqual([
+      'recurring__rec-today',
+      'card_due__card-today__2026-12-09',
+    ]);
+
+    // With DEFAULT_OVERDUE_WINDOW_DAYS (7): includes Dec 2 (-7d) and Dec 7 (-2d) in ascending date order
+    const withOverdue = aggregateUpcomingBills({
+      transactions,
+      creditCards: cards,
+      today: '2026-12-09',
+      overdueWindowDays: DEFAULT_OVERDUE_WINDOW_DAYS,
+    });
+    expect(withOverdue.overdueCount).toBe(2);
+    expect(withOverdue.dueTodayCount).toBe(2);
+    expect(withOverdue.needsAttentionCount).toBe(4);
+    expect(withOverdue.items.map((i) => [i.sourceId ?? i.cardId, i.daysUntil, i.urgency])).toEqual([
+      ['rec-7d-ago', -7, 'overdue'],
+      ['rec-2d-ago', -2, 'overdue'],
+      ['rec-today', 0, 'today'],
+      ['card-today', 0, 'today'],
+    ]);
+    expect(withOverdue.totalAmount).toBe(405);
+  });
+
+  it('skips confirmed overdue and due-today recurring bills without suppressing future occurrences', () => {
+    const transactions: Transaction[] = [
+      makeTx({
+        id: 'weekly-bill',
+        date: '2026-12-02', // Dec 2 (-7d), Dec 9 (0d), Dec 16 (+7d)
+        amount: 50,
+        description: 'Feira',
+        isRecurring: true,
+        recurringFrequency: 'weekly',
+        recurringIndefinite: true,
+      }),
+      makeTx({
+        id: 'monthly-rent',
+        date: '2026-12-07', // Dec 7 (-2d)
+        amount: 1500,
+        description: 'Aluguel',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+    ];
+
+    const keyOverdueWeekly = makeBillConfirmationKey({
+      kind: 'recurring',
+      sourceId: 'weekly-bill',
+      dueDateKey: '2026-12-02',
+    });
+    const keyTodayWeekly = makeBillConfirmationKey({
+      kind: 'recurring',
+      sourceId: 'weekly-bill',
+      dueDateKey: '2026-12-09',
+    });
+    const keyFutureWeekly = makeBillConfirmationKey({
+      kind: 'recurring',
+      sourceId: 'weekly-bill',
+      dueDateKey: '2026-12-16',
+    });
+
+    // Confirmed via Record
+    const summaryRecord = aggregateUpcomingBills({
+      transactions,
+      today: '2026-12-09',
+      overdueWindowDays: 7,
+      confirmedBillKeys: {
+        [keyOverdueWeekly]: '2026-12-09',
+        [keyTodayWeekly]: '2026-12-09',
+        // Future occurrence key should NOT suppress upcoming bills (> 0 daysUntil)
+        [keyFutureWeekly]: '2026-12-09',
+      },
+    });
+    expect(summaryRecord.items.map((i) => [i.sourceId, i.dueDateKey, i.urgency])).toEqual([
+      ['monthly-rent', '2026-12-07', 'overdue'],
+      ['weekly-bill', '2026-12-16', 'upcoming'],
+      ['weekly-bill', '2026-12-23', 'upcoming'],
+    ]);
+    expect(summaryRecord.overdueCount).toBe(1);
+    expect(summaryRecord.dueTodayCount).toBe(0);
+    expect(summaryRecord.needsAttentionCount).toBe(1);
+
+    // Confirmed via ReadonlySet
+    const summarySet = aggregateUpcomingBills({
+      transactions,
+      today: '2026-12-09',
+      overdueWindowDays: 7,
+      confirmedBillKeys: new Set([
+        keyOverdueWeekly,
+        keyTodayWeekly,
+        makeBillConfirmationKey({
+          kind: 'recurring',
+          sourceId: 'monthly-rent',
+          dueDateKey: '2026-12-07',
+        }),
+      ]),
+    });
+    expect(summarySet.items.map((i) => [i.sourceId, i.dueDateKey])).toEqual([
+      ['weekly-bill', '2026-12-16'],
+      ['weekly-bill', '2026-12-23'],
+    ]);
+    expect(summarySet.overdueCount).toBe(0);
+    expect(summarySet.needsAttentionCount).toBe(0);
+  });
+});
+
+describe('confirmed_bills_v1 helpers', () => {
+  it('builds deterministic confirmation keys with safe non-proto segments', () => {
+    expect(CONFIRMED_BILLS_CONFIG_KEY).toBe('confirmed_bills_v1');
+    expect(
+      makeBillConfirmationKey({
+        kind: 'recurring',
+        sourceId: 'tx-42',
+        dueDateKey: '2026-12-09',
+      }),
+    ).toBe('recurring:tx-42:2026-12-09');
+    expect(
+      makeBillConfirmationKey({
+        kind: 'card_due',
+        cardId: 'card-7',
+        dueDateKey: '2026-12-15',
+      }),
+    ).toBe('card_due:card-7:2026-12-15');
+    expect(
+      makeBillConfirmationKey({
+        kind: 'recurring',
+        sourceId: '__proto__',
+        dueDateKey: '2026-12-09',
+      }),
+    ).toBe('recurring:unknown:2026-12-09');
+  });
+
+  it('parses confirmed bills config safely and rejects prototype pollution, primitives, & invalid dates', () => {
+    expect(parseConfirmedBillsConfig(null)).toEqual({});
+    expect(parseConfirmedBillsConfig(undefined)).toEqual({});
+    expect(parseConfirmedBillsConfig('')).toEqual({});
+    expect(parseConfirmedBillsConfig('{bad json')).toEqual({});
+    expect(parseConfirmedBillsConfig('["not-an-object"]')).toEqual({});
+    expect(parseConfirmedBillsConfig('123')).toEqual({});
+    expect(parseConfirmedBillsConfig('true')).toEqual({});
+    expect(parseConfirmedBillsConfig('"2026-12-09"')).toEqual({});
+    expect(parseConfirmedBillsConfig('null')).toEqual({});
+
+    const raw = JSON.stringify({
+      'recurring:tx-1:2026-12-09': '2026-12-09',
+      'recurring:tx-leap:2024-02-29': '2024-02-29',
+      'recurring:tx-2:2026-12-05': '2026-02-30', // invalid calendar date
+      'recurring:tx-nonleap:2026-02-29': '2026-02-29', // non-leap year
+      'recurring:tx-3:2026-12-05': 'not-a-date',
+      constructor: '2026-12-09',
+      prototype: '2026-12-09',
+    });
+    const withProto = `{"__proto__":"2026-12-09",${raw.slice(1)}`;
+    const parsed = parseConfirmedBillsConfig(withProto);
+    expect(parsed).toEqual({
+      'recurring:tx-1:2026-12-09': '2026-12-09',
+      'recurring:tx-leap:2024-02-29': '2024-02-29',
+    });
+    expect(Object.prototype.hasOwnProperty.call(parsed, '__proto__')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(parsed, 'constructor')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(parsed, 'prototype')).toBe(false);
+  });
+
+  it('serializes confirmed bills deterministically with sorted keys and strict < prune boundary', () => {
+    const serialized = serializeConfirmedBillsConfig(
+      {
+        'recurring:b:2026-12-09': '2026-12-09',
+        'recurring:exact:2026-09-10': '2026-09-10', // equal to cutoff -> KEPT
+        'recurring:before:2026-09-09': '2026-09-09', // strictly before cutoff -> PRUNED
+        'recurring:a:2026-12-05': '2026-12-05',
+        'recurring:old:2026-08-01': '2026-08-01',
+        'recurring:bad:2026-12-09': '2026-02-30',
+        constructor: '2026-12-09',
+      },
+      '2026-09-10',
+    );
+    expect(serialized).toBe(
+      '{"recurring:a:2026-12-05":"2026-12-05","recurring:b:2026-12-09":"2026-12-09","recurring:exact:2026-09-10":"2026-09-10"}',
+    );
+
+    // Invalid cutoff does not prune valid entries
+    const noPrune = serializeConfirmedBillsConfig(
+      { 'recurring:old:2026-01-01': '2026-01-01' },
+      '2026-02-30',
+    );
+    expect(noPrune).toBe('{"recurring:old:2026-01-01":"2026-01-01"}');
+  });
+
+  it('handles extreme overdueWindowDays, leap-year/month-end rollovers, and deletedAt truthiness', () => {
+    const leapTransactions: Transaction[] = [
+      makeTx({
+        id: 'leap-bill',
+        date: '2024-02-29',
+        amount: 99,
+        description: 'Leap Day Bill',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'empty-deleted',
+        date: '2024-03-01',
+        amount: 50,
+        description: 'Active Empty DeletedAt',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        deletedAt: '',
+      }),
+      makeTx({
+        id: 'whitespace-deleted',
+        date: '2024-03-01',
+        amount: 40,
+        description: 'Active Whitespace DeletedAt',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        deletedAt: '   ',
+      }),
+      makeTx({
+        id: 'actually-deleted',
+        date: '2024-03-01',
+        amount: 75,
+        description: 'Deleted Bill',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        deletedAt: '2024-03-01T10:00:00.000Z',
+      }),
+    ];
+
+    const leapSummary = aggregateUpcomingBills({
+      transactions: leapTransactions,
+      today: '2024-03-02',
+      overdueWindowDays: 7,
+    });
+    expect(leapSummary.items.map((i) => [i.sourceId, i.dueDateKey, i.daysUntil, i.urgency])).toEqual([
+      ['leap-bill', '2024-02-29', -2, 'overdue'],
+      ['empty-deleted', '2024-03-01', -1, 'overdue'],
+      ['whitespace-deleted', '2024-03-01', -1, 'overdue'],
+    ]);
+    expect(leapSummary.overdueCount).toBe(3);
+
+    // Non-leap month-end rollover: Feb 28 -> Mar 2 (-2d)
+    const nonLeapSummary = aggregateUpcomingBills({
+      transactions: [
+        makeTx({
+          id: 'feb-end',
+          date: '2026-02-28',
+          amount: 120,
+          description: 'Feb End Bill',
+          isRecurring: true,
+          recurringFrequency: 'monthly',
+        }),
+      ],
+      today: '2026-03-02',
+      overdueWindowDays: 7,
+    });
+    expect(nonLeapSummary.items.map((i) => [i.sourceId, i.dueDateKey, i.daysUntil])).toEqual([
+      ['feb-end', '2026-02-28', -2],
+    ]);
+
+    // Negative, NaN, Infinity, -Infinity normalize to 0 (forward-only)
+    for (const badOverdue of [-5, NaN, Infinity, -Infinity]) {
+      const s = aggregateUpcomingBills({
+        transactions: leapTransactions,
+        today: '2024-03-02',
+        overdueWindowDays: badOverdue,
+      });
+      expect(s.overdueCount).toBe(0);
+      expect(s.items).toEqual([]);
+    }
+
+    // Huge overdueWindowDays (1e9, MAX_SAFE_INTEGER) is safely capped without Invalid Date
+    const hugeSummary = aggregateUpcomingBills({
+      transactions: leapTransactions,
+      today: '2024-03-02',
+      overdueWindowDays: Number.MAX_SAFE_INTEGER,
+    });
+    expect(hugeSummary.overdueCount).toBe(3);
+    expect(hugeSummary.todayKey).toBe('2024-03-02');
   });
 });
