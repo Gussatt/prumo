@@ -575,12 +575,18 @@ export default function MenuScreen() {
                 <User color={colors.bg} size={26} />
               </View>
             )}
-            <View style={{ flexDirection: 'column', flex: 1 }}>
-              <Text style={{ fontWeight: '700', fontSize: 18, color: colors.textPrimary }}>
+            <View style={{ flexDirection: 'column', flex: 1, minWidth: 0 }}>
+              <Text
+                numberOfLines={1}
+                style={{ fontWeight: '700', fontSize: 18, color: colors.textPrimary }}
+              >
                 {userName}
               </Text>
               {userEmail ? (
-                <Text style={{ fontSize: 13, color: colors.textSecondary, marginTop: 2 }}>
+                <Text
+                  numberOfLines={1}
+                  style={{ fontSize: 13, color: colors.textSecondary, marginTop: 2 }}
+                >
                   {userEmail}
                 </Text>
               ) : (
@@ -986,8 +992,11 @@ export default function MenuScreen() {
                     ]}
                   >
                     <View style={styles.summaryHeaderRow}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={[styles.summaryTitle, { color: colors.textPrimary }]}>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.summaryTitle, { color: colors.textPrimary }]}
+                        >
                           {selectedFileName || t('backup.preview_title')}
                         </Text>
                         <Text
@@ -1055,9 +1064,10 @@ export default function MenuScreen() {
                           style={[
                             styles.modeCard,
                             {
-                              borderWidth: selected ? StyleSheet.hairlineWidth : 0,
-                              borderColor: activeAccent,
                               backgroundColor: selected ? colors.cardBg : colors.surface,
+                              ...(selected
+                                ? { borderWidth: StyleSheet.hairlineWidth, borderColor: activeAccent }
+                                : undefined),
                             },
                           ]}
                         >

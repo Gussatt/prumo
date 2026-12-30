@@ -65,7 +65,7 @@ export default function DailyCalculationScreen() {
           >
             <ArrowLeft size={22} color={colors.textPrimary} />
           </Pressable>
-          <Text style={[styles.title, { color: colors.textPrimary }]}>
+          <Text numberOfLines={1} style={[styles.title, { color: colors.textPrimary }]}>
             {t('daily_calc.title')}
           </Text>
         </View>
@@ -232,9 +232,9 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     width: '100%',
   },
-  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1, minWidth: 0 },
   iconBtn: { padding: 4 },
-  title: { fontSize: 18, fontWeight: '700' },
+  title: { fontSize: 18, fontWeight: '700', flexShrink: 1 },
   content: { flex: 1, paddingHorizontal: 20, maxWidth: 640, width: '100%', alignSelf: 'center' },
   emptyState: { alignItems: 'center', justifyContent: 'center', paddingTop: 48 },
   emptyCard: {
@@ -311,5 +311,5 @@ const styles = StyleSheet.create({
     paddingVertical: 16,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  sheetOptionText: { fontSize: 17, fontWeight: '500' },
+  sheetOptionText: { fontSize: 17, fontWeight: '500', fontVariant: ['tabular-nums'] },
 });

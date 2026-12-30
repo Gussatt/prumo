@@ -489,11 +489,11 @@ export default function TelegramIntegrationScreen() {
           <View style={[styles.card, { backgroundColor: colors.surface }]}>
             <View style={styles.connectedRow}>
               <CheckCircle2 size={20} color={successColor} />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text numberOfLines={1} style={[styles.cardTitle, { color: colors.textPrimary }]}>
                   {t('telegram.connected_title')}
                 </Text>
-                <Text style={[styles.cardSubtitle, { color: colors.textSecondary }]}>
+                <Text numberOfLines={1} style={[styles.cardSubtitle, { color: colors.textSecondary }]}>
                   {link.telegramUsername
                     ? `@${link.telegramUsername}`
                     : link.telegramFirstName || `Chat #${link.telegramChatId}`}

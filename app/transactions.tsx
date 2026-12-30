@@ -480,9 +480,10 @@ export default function TransactionsPage() {
               styles.selectToggleBtn,
               {
                 backgroundColor: isSelectMode ? colors.brandSoft : 'transparent',
-                borderWidth: isSelectMode ? StyleSheet.hairlineWidth : 0,
-                borderColor: colors.brand,
                 opacity: pressed ? 0.75 : 1,
+                ...(isSelectMode
+                  ? { borderWidth: StyleSheet.hairlineWidth, borderColor: colors.brand }
+                  : undefined),
               },
             ]}
             hitSlop={8}
@@ -680,7 +681,10 @@ export default function TransactionsPage() {
               accessibilityLabel={t('batch_tx.action_tag')}
             >
               <TagIcon size={18} color={colors.textPrimary} />
-              <Text style={[styles.floatingActionLabel, { color: colors.textPrimary }]}>
+              <Text
+                numberOfLines={1}
+                style={[styles.floatingActionLabel, { color: colors.textPrimary }]}
+              >
                 {t('batch_tx.action_tag')}
               </Text>
             </Pressable>
@@ -699,7 +703,10 @@ export default function TransactionsPage() {
               accessibilityLabel={t('batch_tx.action_type')}
             >
               <Layers size={18} color={colors.textPrimary} />
-              <Text style={[styles.floatingActionLabel, { color: colors.textPrimary }]}>
+              <Text
+                numberOfLines={1}
+                style={[styles.floatingActionLabel, { color: colors.textPrimary }]}
+              >
                 {t('batch_tx.action_type')}
               </Text>
             </Pressable>
@@ -721,7 +728,10 @@ export default function TransactionsPage() {
               accessibilityLabel={t('batch_tx.action_date')}
             >
               <Calendar size={18} color={colors.textPrimary} />
-              <Text style={[styles.floatingActionLabel, { color: colors.textPrimary }]}>
+              <Text
+                numberOfLines={1}
+                style={[styles.floatingActionLabel, { color: colors.textPrimary }]}
+              >
                 {t('batch_tx.action_date')}
               </Text>
             </Pressable>
@@ -740,7 +750,10 @@ export default function TransactionsPage() {
               accessibilityLabel={t('batch_tx.action_delete')}
             >
               <Trash2 size={18} color={dangerColor} />
-              <Text style={[styles.floatingActionLabel, { color: dangerColor }]}>
+              <Text
+                numberOfLines={1}
+                style={[styles.floatingActionLabel, { color: dangerColor }]}
+              >
                 {t('batch_tx.action_delete')}
               </Text>
             </Pressable>
@@ -972,11 +985,9 @@ export default function TransactionsPage() {
                 {
                   color: colors.textPrimary,
                   backgroundColor: colors.surface,
-                  borderWidth:
-                    shiftDaysInput.trim() !== '' && parsedShiftDelta === null
-                      ? StyleSheet.hairlineWidth
-                      : 0,
-                  borderColor: dangerColor,
+                  ...(shiftDaysInput.trim() !== '' && parsedShiftDelta === null
+                    ? { borderWidth: StyleSheet.hairlineWidth, borderColor: dangerColor }
+                    : undefined),
                 },
               ]}
             />
@@ -1206,6 +1217,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
     flex: 1,
+    minWidth: 0,
     marginRight: 12,
   },
   checkbox: {
@@ -1221,6 +1233,7 @@ const styles = StyleSheet.create({
     flexDirection: 'column',
     gap: 4,
     flex: 1,
+    minWidth: 0,
   },
   txTitle: {
     fontSize: 16,
@@ -1249,6 +1262,7 @@ const styles = StyleSheet.create({
     flexDirection: 'column',
     alignItems: 'flex-end',
     gap: 2,
+    flexShrink: 0,
   },
   txAmount: {
     fontSize: 16,
