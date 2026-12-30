@@ -568,6 +568,8 @@ export function parseMcpQuickText(
 
 const COMPOUND_CLAUSE_SEP_RE = /(?:\r?\n+|;\s*|,\s+(?:(?:e|and)\s+)?|\s+(?:e|and)\s+)/gi;
 const MAX_COMPOUND_QUICK_ITEMS = 25;
+const INVALID_MONEY_CLAUSE_RE =
+  /(?:^|\s)(?:R\$\s*[+-]?\d|0[.,]0+\d*|0(?:[.,]0+)?|-\d+(?:[.,]\d+)?|NaN|Infinity)(?=\s|$)/i;
 
 export function parseMcpQuickTextItems(
   text: string,
@@ -607,6 +609,9 @@ export function parseMcpQuickTextItems(
         ? parseSingleMcpQuickText(current, safeCtx, current)
         : null;
       if (!currentParsed) {
+        if (mergedClauses.length > 0 && current && INVALID_MONEY_CLAUSE_RE.test(current)) {
+          return [];
+        }
         current = current ? `${current}${seps[i - 1]}${nextPart}` : nextPart;
       } else {
         mergedClauses.push(current);
@@ -619,6 +624,9 @@ export function parseMcpQuickTextItems(
       if (lastParsed) {
         mergedClauses.push(current);
       } else if (mergedClauses.length > 0) {
+        if (INVALID_MONEY_CLAUSE_RE.test(current)) {
+          return [];
+        }
         mergedClauses[mergedClauses.length - 1] =
           `${mergedClauses[mergedClauses.length - 1]} ${current}`.trim();
       }

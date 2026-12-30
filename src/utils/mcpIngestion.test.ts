@@ -1389,4 +1389,11 @@ describe('parseMcpQuickTextItems', () => {
       description: 'Pizza 1/2 calabresa e 1/2 mussarela',
     });
   });
+
+  it('rejects sub-cent and invalid trailing monetary clauses without swallowing them', () => {
+    expect(parseMcpQuickTextItems('cafe 0.004', makeCtx())).toEqual([]);
+    expect(parseMcpQuickTextItems('gastei 32 no uber e 0.004 no cafe', makeCtx())).toEqual([]);
+    expect(parseMcpQuickTextItems('gastei R$ 32 no uber e 0.004 no cafe', makeCtx())).toEqual([]);
+    expect(parseMcpQuickTextItems('uber 32, padaria 18 e cafe 0.004', makeCtx())).toEqual([]);
+  });
 });

@@ -631,7 +631,7 @@ function parseQuickTextPurchase(
   }
 
   const explicitCurrencyMatch = working.match(
-    /R\$\s*(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)/i,
+    /R\$\s*(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)(?=\s|$|[.,;!?](?:\s|$))/i,
   );
   let matchedRaw: string | null = null;
   let matchedValue: string | null = null;
@@ -674,6 +674,9 @@ function parseQuickTextPurchase(
   };
 }
 
+const INVALID_MONEY_CLAUSE_RE =
+  /(?:^|\s)(?:R\$\s*[+-]?\d|0[.,]0+\d*|0(?:[.,]0+)?|-\d+(?:[.,]\d+)?|NaN|Infinity)(?=\s|$)/i;
+
 function parseQuickTextItems(
   text: string,
   fallback: { todayYmd: string; defaultType: TransactionType },
@@ -705,6 +708,9 @@ function parseQuickTextItems(
       const nextPart = parts[i].trim();
       const parsedCurrent = current ? parseQuickTextPurchase(current, fallback) : null;
       if (!parsedCurrent) {
+        if (mergedClauses.length > 0 && current && INVALID_MONEY_CLAUSE_RE.test(current)) {
+          return [];
+        }
         current = current ? `${current}${seps[i - 1]}${nextPart}` : nextPart;
       } else {
         mergedClauses.push(current);
@@ -716,6 +722,9 @@ function parseQuickTextItems(
       if (parseQuickTextPurchase(current, fallback)) {
         mergedClauses.push(current);
       } else if (mergedClauses.length > 0) {
+        if (INVALID_MONEY_CLAUSE_RE.test(current)) {
+          return [];
+        }
         mergedClauses[mergedClauses.length - 1] =
           `${mergedClauses[mergedClauses.length - 1]} ${current}`.trim();
       }
@@ -1653,7 +1662,7 @@ function isSettledBillPaymentRemote(
         paid.normDesc === billNorm ||
         paid.normDesc === `pagamento ${billNorm}` ||
         paid.normDesc.includes(billNorm) ||
-        billNorm.includes(paid.normDesc)
+        (paid.normDesc.length >= 3 && billNorm.includes(paid.normDesc))
       ) {
         return true;
       }
@@ -1684,7 +1693,12 @@ async function fetchAllActiveTransactionsRemote(
       throw new Error(`Failed to load transactions: ${error.message}`);
     }
     const batch = (data || []) as TransactionDbRow[];
-    collected.push(...batch);
+    for (const row of batch) {
+      if (typeof row.id === 'string' && (row.id.startsWith('virtual-') || row.id.includes('__occ_'))) {
+        continue;
+      }
+      collected.push(row);
+    }
     if (batch.length < SUMMARY_PAGE_SIZE) break;
   }
   return collected;
@@ -2421,12 +2435,15 @@ async function handleToolCall(
     idempotencyKey = trimmedKey || null;
   }
 
-  const isDryRun =
-    (toolName === 'quick_add_text' ||
-      toolName === 'import_receipt_text' ||
-      toolName === 'import_bank_statement' ||
-      toolName === 'confirm_bill_paid') &&
-    args.dry_run === true;
+  const supportsDryRun =
+    toolName === 'quick_add_text' ||
+    toolName === 'import_receipt_text' ||
+    toolName === 'import_bank_statement' ||
+    toolName === 'confirm_bill_paid';
+  if (supportsDryRun && args.dry_run !== undefined && typeof args.dry_run !== 'boolean') {
+    return toolResult({ error: 'dry_run must be a boolean' }, true);
+  }
+  const isDryRun = supportsDryRun && args.dry_run === true;
 
   if (isWriteTool && idempotencyKey && !isDryRun) {
     const check = await checkIdempotencyReplay(supabase, auth.userId, toolName, idempotencyKey);
@@ -2583,7 +2600,8 @@ async function handleToolCall(
       ) {
         return toolResult({ error: 'daily_target must be a finite non-negative number' }, true);
       }
-      dailyTargetOverride = Math.round(args.daily_target * 100) / 100;
+      const roundedTarget = Math.round(args.daily_target * 100) / 100;
+      dailyTargetOverride = roundedTarget === 0 ? 0 : roundedTarget;
     }
 
     let simulateSpendToday: number | undefined;
@@ -2596,7 +2614,8 @@ async function handleToolCall(
       ) {
         return toolResult({ error: 'simulate_spend_today must be a finite non-negative number' }, true);
       }
-      simulateSpendToday = Math.round(args.simulate_spend_today * 100) / 100;
+      const roundedSim = Math.round(args.simulate_spend_today * 100) / 100;
+      simulateSpendToday = roundedSim === 0 ? 0 : roundedSim;
     }
 
     const [ctx, txRows, budgetsRes, configRes] = await Promise.all([
@@ -2667,6 +2686,22 @@ async function handleToolCall(
           const normDesc = normalizeAlnumRemote(tx.description ?? '');
           if (normDesc) settledNonRecurringExpenses.push({ normDesc, dateYmd: dk });
         }
+      }
+    }
+
+    const settledCardIds = new Set<string>();
+    for (const card of ctx.creditCards) {
+      if (
+        isSettledBillPaymentRemote(
+          card.name,
+          'card_due',
+          card.name,
+          settledNonRecurringExpenses,
+          monthStartKey,
+          refTodayYmd,
+        )
+      ) {
+        settledCardIds.add(card.id);
       }
     }
 
@@ -2785,6 +2820,30 @@ async function handleToolCall(
           scheduledFutureDailyCents += cents;
         }
       } else if (tx.type === 'expense' || tx.type === 'credit') {
+        if (tx.occDateYmd <= refTodayYmd) {
+          if (tx.type === 'credit' && tx.card_id && settledCardIds.has(tx.card_id)) {
+            continue;
+          }
+          if (tx.type === 'expense' && (tx.is_recurring || Boolean(tx.installment_group_id))) {
+            const rawTitle = tx.description.trim();
+            const billTitle = tx.installment_group_id
+              ? stripInstallmentAndSplitSuffixRemote(rawTitle) || rawTitle
+              : rawTitle;
+            if (
+              isSettledBillPaymentRemote(
+                billTitle,
+                tx.installment_group_id ? 'installment' : 'recurring',
+                undefined,
+                settledNonRecurringExpenses,
+                monthStartKey,
+                refTodayYmd,
+              )
+            ) {
+              continue;
+            }
+          }
+        }
+
         if (tx.occDateYmd < refTodayYmd) {
           settledNonDailyOutflowsCents += cents;
         } else if (tx.occDateYmd === refTodayYmd) {
@@ -2945,7 +3004,7 @@ async function handleToolCall(
       totalSpentCents += cents;
 
       const matchedTag = tx.tag_id ? tagMap.get(tx.tag_id) ?? null : null;
-      const tagKey = matchedTag ? matchedTag.id : '__untagged__';
+      const tagKey = matchedTag ? `tag:${matchedTag.id}` : '__untagged__';
       const existingTag = tagBuckets.get(tagKey);
       if (existingTag) {
         existingTag.cents += cents;
@@ -2988,15 +3047,23 @@ async function handleToolCall(
         ? Math.round(((totalSpentCents - prevSpentCents) / prevSpentCents) * 1000) / 10
         : null;
 
+    const isWarningSpend = (spentCents: number, capCents: number): boolean =>
+      spentCents <= Number.MAX_SAFE_INTEGER / 5 && capCents <= Number.MAX_SAFE_INTEGER / 4
+        ? spentCents * 5 >= capCents * 4
+        : spentCents / capCents >= 0.8;
+
     const allTagItems = Array.from(tagBuckets.values())
       .map((bucket) => {
-        const cap = bucket.tagId ? budgetsByTagId[bucket.tagId] : undefined;
+        const cap =
+          bucket.tagId && Object.hasOwn(budgetsByTagId, bucket.tagId)
+            ? budgetsByTagId[bucket.tagId]
+            : undefined;
         const capCents = cap ? Math.round(cap * 100) : 0;
         const usagePercent = capCents > 0 ? Math.round((bucket.cents / capCents) * 1000) / 10 : null;
         let budgetStatus: 'under' | 'warning' | 'over' | null = null;
-        if (capCents > 0) {
+        if (capCents > 0 && Number.isSafeInteger(capCents)) {
           if (bucket.cents > capCents) budgetStatus = 'over';
-          else if (bucket.cents * 5 >= capCents * 4) budgetStatus = 'warning';
+          else if (isWarningSpend(bucket.cents, capCents)) budgetStatus = 'warning';
           else budgetStatus = 'under';
         }
         return {
@@ -3007,7 +3074,7 @@ async function handleToolCall(
           share_percent:
             totalSpentCents > 0 ? Math.round((bucket.cents / totalSpentCents) * 1000) / 10 : 0,
           transaction_count: bucket.count,
-          monthly_budget: capCents > 0 ? centsToAmountRemote(capCents) : null,
+          monthly_budget: capCents > 0 && Number.isSafeInteger(capCents) ? centsToAmountRemote(capCents) : null,
           budget_usage_percent: usagePercent,
           budget_status: budgetStatus,
         };
@@ -3041,10 +3108,10 @@ async function handleToolCall(
     }> = [];
     for (const [tagId, cap] of Object.entries(budgetsByTagId)) {
       const capCents = Math.round(cap * 100);
-      if (capCents <= 0) continue;
+      if (!Number.isSafeInteger(capCents) || capCents <= 0) continue;
       const tag = tagMap.get(tagId);
       if (!tag) continue;
-      const bucket = tagBuckets.get(tagId);
+      const bucket = tagBuckets.get(`tag:${tagId}`);
       const spentCents = bucket?.cents ?? 0;
       if (spentCents > capCents) {
         overBudgetTags.push({
@@ -4730,10 +4797,13 @@ async function handleToolCall(
         );
       }
 
-      const resolved = matched.tagId
+      const activeMatchedTag = matched.tagId
+        ? ctx.tags.find((t) => t.id === matched.tagId)
+        : undefined;
+      const resolved = activeMatchedTag
         ? {
-            tagId: matched.tagId,
-            tagName: ctx.tags.find((t) => t.id === matched.tagId)?.name ?? null,
+            tagId: activeMatchedTag.id,
+            tagName: activeMatchedTag.name,
           }
         : resolveTagAndCard({ description: matched.paymentDescription, type: 'expense' }, ctx);
 
@@ -4747,7 +4817,7 @@ async function handleToolCall(
         expected_amount: matched.expectedAmount,
         source_id: matched.sourceId,
         card_id: matched.cardId,
-        tag_id: matched.tagId,
+        tag_id: activeMatchedTag ? activeMatchedTag.id : null,
       };
       const paymentPayload = {
         amount: paymentAmount,

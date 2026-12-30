@@ -1369,6 +1369,7 @@ function hasStringArg(val: unknown): boolean {
 function normalizeCommonTxArgs(
   src: Record<string, unknown>,
   defaultTypeIfOmitted: Transaction['type'] | null,
+  preferStartDate = false,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (Object.hasOwn(src, 'amount')) out.amount = src.amount;
@@ -1389,7 +1390,9 @@ function normalizeCommonTxArgs(
   const autoTag = pickArg(src, 'auto_tag', 'autoTag');
   if (autoTag !== undefined) out.autoTag = autoTag;
 
-  const dateVal = pickArg(src, 'date', 'start_date', 'startDate');
+  const dateVal = preferStartDate
+    ? pickArg(src, 'start_date', 'startDate', 'date')
+    : pickArg(src, 'date', 'start_date', 'startDate');
   if (dateVal !== undefined) out.date = dateVal;
 
   if (Object.hasOwn(src, 'type') && src.type !== undefined) {
@@ -1512,7 +1515,7 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
 
       case 'add_recurring_transaction': {
         const normalized = {
-          ...normalizeCommonTxArgs(args, 'daily'),
+          ...normalizeCommonTxArgs(args, 'daily', true),
           frequency: args.frequency,
           ...(args.indefinite !== undefined ? { indefinite: args.indefinite } : {}),
           ...(args.count !== undefined ? { count: args.count } : {}),
@@ -1545,7 +1548,7 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
         const count = pickArg(args, 'installments', 'count');
         const mode = pickArg(args, 'amount_mode', 'mode');
         const normalized = {
-          ...normalizeCommonTxArgs(args, 'credit'),
+          ...normalizeCommonTxArgs(args, 'credit', true),
           count,
           ...(mode !== undefined ? { mode } : {}),
         };
@@ -2554,7 +2557,8 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
           ) {
             return toolError('invalid_amount', 'daily_target must be a finite non-negative number');
           }
-          dailyTargetOverride = Math.round(rawDailyTarget * 100) / 100;
+          const roundedTarget = Math.round(rawDailyTarget * 100) / 100;
+          dailyTargetOverride = roundedTarget === 0 ? 0 : roundedTarget;
         }
 
         const rawSimulate = pickArg(args, 'simulate_spend_today', 'simulateSpendToday');
@@ -2568,7 +2572,8 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
           ) {
             return toolError('invalid_amount', 'simulate_spend_today must be a finite non-negative number');
           }
-          simulateSpendToday = Math.round(rawSimulate * 100) / 100;
+          const roundedSim = Math.round(rawSimulate * 100) / 100;
+          simulateSpendToday = roundedSim === 0 ? 0 : roundedSim;
         }
 
         const result = computeMcpSafeToSpend({
@@ -2681,15 +2686,21 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
           );
         }
 
+        const activeMatchedTagId =
+          matched.tagId &&
+          (snapshot.tags ?? []).some((t) => t && t.deletedAt == null && t.id === matched.tagId)
+            ? matched.tagId
+            : null;
+
         const built = buildSingleTransactionInput(
           {
             amount: paymentAmount,
             type: 'expense',
             date: paymentDate,
             description: matched.paymentDescription,
-            tagId: matched.tagId,
+            tagId: activeMatchedTagId,
             cardId: null,
-            autoTag: matched.tagId === null,
+            autoTag: activeMatchedTagId === null,
           },
           txCtx,
         );
@@ -2706,7 +2717,7 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
           expected_amount: matched.expectedAmount,
           source_id: matched.sourceId,
           card_id: matched.cardId,
-          tag_id: matched.tagId,
+          tag_id: activeMatchedTagId,
         };
         const paymentPayload = {
           amount: built.value.amount,

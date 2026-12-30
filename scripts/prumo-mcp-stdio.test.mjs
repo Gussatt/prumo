@@ -833,7 +833,7 @@ describe('prumo-mcp-stdio CLI E2E', () => {
     const url = `http://127.0.0.1:${addr.port}`;
 
     try {
-      const { code, stderr, responses } = await runStdioSession(
+      const { code, stdout, stderr, responses } = await runStdioSession(
         ['--url', url, '--token', token],
         [
           JSON.stringify({
@@ -884,6 +884,8 @@ describe('prumo-mcp-stdio CLI E2E', () => {
 
       expect(code).toBe(0);
       expect(stderr).toBe('');
+      expect(stdout).not.toContain(token);
+      expect(stdout).not.toContain('srv-secret-key-bridge-test');
       expect(responses).toHaveLength(6);
 
       expect(responses[0].result.protocolVersion).toBe('2025-03-26');

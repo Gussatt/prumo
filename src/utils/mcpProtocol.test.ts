@@ -1552,5 +1552,338 @@ describe('mcpProtocol', () => {
       expect(undo.data.undone_count).toBe(1);
       expect(store.exportBackup().transactions[1].deletedAt).not.toBeNull();
     });
+
+    it('handles adversarial edge cases across get_safe_to_spend, get_spending_breakdown, confirm_bill_paid, quick_add_text, and start_date precedence', async () => {
+      const { server, store } = createTestHarness({
+        budgetCategories: [{ id: 'b-1', name: 'Diário', monthlyAmount: 3000 }],
+        config: [
+          { key: 'daily_divisor', value: '30' },
+          {
+            key: 'tag_budgets_v1',
+            value: '{"tag-food":200,"__proto__":{"polluted":true},"constructor":50}',
+          },
+        ],
+        transactions: [
+          {
+            id: 'tx-inc',
+            amount: 5000,
+            type: 'income',
+            date: '2026-12-01T12:00:00.000Z',
+            description: 'Salário',
+            tagId: '',
+            isRecurring: false,
+            updatedAt: '2026-12-01T12:00:00.000Z',
+            deletedAt: null,
+          },
+          {
+            id: 'tx-rec-claro',
+            amount: 120,
+            type: 'expense',
+            date: '2026-12-10T12:00:00.000Z',
+            description: 'Claro Internet',
+            tagId: 'tag-deleted',
+            isRecurring: true,
+            recurringFrequency: 'monthly',
+            recurringIndefinite: true,
+            updatedAt: '2026-12-01T12:00:00.000Z',
+            deletedAt: null,
+          },
+          {
+            id: 'tx-paid-claro',
+            amount: 120,
+            type: 'expense',
+            date: '2026-12-10T12:00:00.000Z',
+            description: 'Claro Internet',
+            tagId: '',
+            isRecurring: false,
+            updatedAt: '2026-12-10T12:00:00.000Z',
+            deletedAt: null,
+          },
+          {
+            id: 'tx-short-noise',
+            amount: 10,
+            type: 'expense',
+            date: '2026-12-12T12:00:00.000Z',
+            description: 'a',
+            tagId: '',
+            isRecurring: false,
+            updatedAt: '2026-12-12T12:00:00.000Z',
+            deletedAt: null,
+          },
+          {
+            id: 'tx-nu-charge',
+            amount: 500,
+            type: 'credit',
+            date: '2026-12-05T12:00:00.000Z',
+            description: 'Supermercado',
+            tagId: 'tag-food',
+            cardId: 'card-nu',
+            isRecurring: false,
+            updatedAt: '2026-12-05T12:00:00.000Z',
+            deletedAt: null,
+          },
+          {
+            id: 'tx-nu-paid',
+            amount: 500,
+            type: 'expense',
+            date: '2026-12-17T12:00:00.000Z',
+            description: 'Fatura Nubank',
+            tagId: '',
+            isRecurring: false,
+            updatedAt: '2026-12-17T12:00:00.000Z',
+            deletedAt: null,
+          },
+          {
+            id: 'tx-unpaid-energy',
+            amount: 200,
+            type: 'expense',
+            date: '2026-12-30T12:00:00.000Z',
+            description: 'Energia Elétrica',
+            tagId: 'tag-deleted',
+            isRecurring: true,
+            recurringFrequency: 'monthly',
+            recurringIndefinite: true,
+            updatedAt: '2026-12-01T12:00:00.000Z',
+            deletedAt: null,
+          },
+          {
+            id: 'tx-deleted-noise',
+            amount: 9999,
+            type: 'daily',
+            date: '2026-12-29T12:00:00.000Z',
+            description: 'Deleted',
+            tagId: '',
+            isRecurring: false,
+            deletedAt: '2026-12-29T13:00:00.000Z',
+          },
+          {
+            id: 'virtual-occ-noise',
+            amount: 9999,
+            type: 'daily',
+            date: '2026-12-29T12:00:00.000Z',
+            description: 'Synthetic',
+            tagId: '',
+            isRecurring: false,
+            deletedAt: null,
+          },
+          {
+            id: 'tx-prev-dec',
+            amount: 250,
+            type: 'daily',
+            date: '2025-12-15T12:00:00.000Z',
+            description: 'Cafe Dezembro',
+            tagId: 'tag-food',
+            isRecurring: false,
+            deletedAt: null,
+          },
+          {
+            id: 'tx-jan-2026',
+            amount: 500,
+            type: 'daily',
+            date: '2026-01-10T12:00:00.000Z',
+            description: 'Mercado Janeiro',
+            tagId: 'tag-food',
+            isRecurring: false,
+            deletedAt: null,
+          },
+        ],
+      });
+
+      // get_safe_to_spend validation & last day of month + -0 + no double-deduction
+      for (const badArgs of [
+        { today: '2026-02-30' },
+        { simulate_spend_today: -1 },
+        { simulate_spend_today: Number.NaN },
+        { simulate_spend_today: Number.POSITIVE_INFINITY },
+        { simulate_spend_today: 10_000_000_000 },
+        { daily_target: -10 },
+        { daily_target: Number.POSITIVE_INFINITY },
+      ]) {
+        const bad = parseToolPayload(
+          await server.handleMessage({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name: 'get_safe_to_spend', arguments: badArgs },
+          }),
+        );
+        expect(bad.isError).toBe(true);
+      }
+
+      // Paid Claro (120) and paid Fatura Nubank (500) must NOT be double-deducted, and short "a" (10) must NOT hide Energia Elétrica (200)
+      const safeToday = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: {
+            name: 'get_safe_to_spend',
+            arguments: { today: '2026-12-31', simulate_spend_today: -0, daily_target: 100 },
+          },
+        }),
+      );
+      expect(safeToday.isError).toBe(false);
+      expect(safeToday.data).toMatchObject({
+        ok: true,
+        today: '2026-12-31',
+        days_remaining_in_month: 1,
+        spent_today: 0,
+        upcoming_bills_remaining: 0,
+        safe_to_spend_tomorrow: 100,
+        simulated_tomorrow_allowance: 100,
+      });
+      // Pool check with large daily_target so cashflow pool is binding:
+      // 5000 (inc) - 120 (paid Claro once) - 10 ("a") - 500 (paid Fatura Nubank once) + (-250 dec25 + -500 jan26) = ...
+      // Assert upcoming_bills_remaining is still 200 (not swallowed by "a") and settled deduction changes by exact bill amount only
+      const safeHighTarget = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: {
+            name: 'get_safe_to_spend',
+            arguments: { today: '2026-12-29', daily_target: 10_000 },
+          },
+        }),
+      );
+      expect(safeHighTarget.isError).toBe(false);
+      // Opening balance before 2026-12: -250 (2025-12) -500 (2026-01) = -750
+      // Month dec: +5000 - 120 (Claro paid once) - 10 ("a") - 500 (Nubank paid once) - 200 (Energia upcoming) - 120*1 (no wait Claro recur? settled!)
+      // Pool = -750 + 5000 - 120 - 10 - 500 - 200 = 3420; / 3 days = 1140!
+      expect(safeHighTarget.data.safe_to_spend_today).toBe(1140);
+      expect(safeHighTarget.data.upcoming_bills_remaining).toBe(200);
+
+      // get_spending_breakdown: invalid month/top_limit, year boundary, zero prev month, proto safety
+      expect(
+        parseToolPayload(
+          await server.handleMessage({
+            jsonrpc: '2.0',
+            id: 4,
+            method: 'tools/call',
+            params: { name: 'get_spending_breakdown', arguments: { month: '2026-13' } },
+          }),
+        ).isError,
+      ).toBe(true);
+      expect(
+        parseToolPayload(
+          await server.handleMessage({
+            jsonrpc: '2.0',
+            id: 5,
+            method: 'tools/call',
+            params: { name: 'get_spending_breakdown', arguments: { month: '2026-12', top_limit: 0 } },
+          }),
+        ).isError,
+      ).toBe(true);
+      const janBreakdown = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 6,
+          method: 'tools/call',
+          params: { name: 'get_spending_breakdown', arguments: { month: '2026-01' } },
+        }),
+      );
+      expect(janBreakdown.isError).toBe(false);
+      expect(janBreakdown.data).toMatchObject({
+        month: '2026-01',
+        total_spent: 500,
+        previous_month_spent: 250,
+        delta_percent: 100,
+      });
+      expect(janBreakdown.data.over_budget_tags).toHaveLength(1);
+      expect(({} as { polluted?: boolean }).polluted).toBeUndefined();
+
+      const zeroPrevBreakdown = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 7,
+          method: 'tools/call',
+          params: { name: 'get_spending_breakdown', arguments: { month: '2025-12' } },
+        }),
+      );
+      expect(zeroPrevBreakdown.data.delta_percent).toBeNull();
+
+      // confirm_bill_paid: accent-insensitive, deleted tag fallback, invalid inputs, dry_run no audit/idempotency
+      for (const badArgs of [
+        { bill_query: '   ' },
+        { bill_query: '!!!' },
+        { bill_query: 'Energia', amount: 0.004 },
+        { bill_query: 'Energia', amount: -5 },
+        { bill_query: 'Energia', amount: Number.NaN },
+        { bill_query: 'Energia', amount: Number.POSITIVE_INFINITY },
+        { bill_query: 'Energia', amount: 10_000_000_000 },
+      ]) {
+        expect(
+          parseToolPayload(
+            await server.handleMessage({
+              jsonrpc: '2.0',
+              id: 8,
+              method: 'tools/call',
+              params: { name: 'confirm_bill_paid', arguments: badArgs },
+            }),
+          ).isError,
+        ).toBe(true);
+      }
+
+      const auditBefore = store.getAuditLog().length;
+      const energyDry = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 9,
+          method: 'tools/call',
+          params: {
+            name: 'confirm_bill_paid',
+            arguments: {
+              bill_query: 'energia eletrica',
+              date: '2026-12-29',
+              dry_run: true,
+              idempotency_key: 'energy-dry-key',
+            },
+          },
+        }),
+      );
+      expect(energyDry.isError).toBe(false);
+      expect(energyDry.data.dry_run).toBe(true);
+      expect(energyDry.data.matched_bill).toMatchObject({ title: 'Energia Elétrica', tag_id: null });
+      expect(store.getAuditLog()).toHaveLength(auditBefore);
+      expect(await store.checkIdempotency('energy-dry-key')).toBeNull();
+
+      // quick_add_text rejects invalid compound trailing monetary clause and cafe 0.004 without polluting idempotency
+      for (const badText of ['cafe 0.004', 'gastei R$ 32 no uber e 0.004 no cafe']) {
+        const res = parseToolPayload(
+          await server.handleMessage({
+            jsonrpc: '2.0',
+            id: 10,
+            method: 'tools/call',
+            params: {
+              name: 'quick_add_text',
+              arguments: { text: badText, idempotency_key: 'bad-quick-key' },
+            },
+          }),
+        );
+        expect(res.isError).toBe(true);
+      }
+      expect(await store.checkIdempotency('bad-quick-key')).toBeNull();
+
+      // start_date wins over date on add_recurring_transaction (matching remote)
+      const recStart = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 11,
+          method: 'tools/call',
+          params: {
+            name: 'add_recurring_transaction',
+            arguments: {
+              amount: 99,
+              description: 'Academia',
+              frequency: 'monthly',
+              start_date: '2026-12-05',
+              date: '2026-12-20',
+            },
+          },
+        }),
+      );
+      expect(recStart.isError).toBe(false);
+      expect((recStart.data.nextDates as string[])[0]).toBe('2026-12-05');
+    });
   });
 });

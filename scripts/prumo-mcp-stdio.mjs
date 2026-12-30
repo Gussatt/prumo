@@ -123,6 +123,8 @@ function readFlagValue(argv, index, flagName) {
   return value;
 }
 
+let activeCliToken = process.env.PRUMO_MCP_TOKEN ?? '';
+
 function parseCliArgs(argv) {
   const parsed = {
     help: false,
@@ -173,11 +175,13 @@ function parseCliArgs(argv) {
     }
     if (arg === '--token') {
       parsed.token = readFlagValue(argv, i, '--token');
+      activeCliToken = parsed.token;
       i += 1;
       continue;
     }
     if (arg.startsWith('--token=')) {
       parsed.token = arg.slice('--token='.length);
+      activeCliToken = parsed.token;
       continue;
     }
     if (arg === '--today') {
@@ -484,7 +488,7 @@ async function main() {
 }
 
 main().catch((err) => {
-  const msg = redactSecrets(err instanceof Error ? err.message : String(err), process.env.PRUMO_MCP_TOKEN ?? '');
+  const msg = redactSecrets(err instanceof Error ? err.message : String(err), activeCliToken);
   process.stderr.write(`prumo-mcp-stdio error: ${msg}\n`);
   process.exit(1);
 });

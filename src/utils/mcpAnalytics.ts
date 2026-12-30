@@ -167,7 +167,7 @@ function isSettledBillPaymentMatch(
         paid.normDesc === billNorm ||
         paid.normDesc === `pagamento ${billNorm}` ||
         paid.normDesc.includes(billNorm) ||
-        billNorm.includes(paid.normDesc)
+        (paid.normDesc.length >= 3 && billNorm.includes(paid.normDesc))
       ) {
         return true;
       }
@@ -243,6 +243,22 @@ export function computeMcpSafeToSpend(input: McpSafeToSpendInput): McpSafeToSpen
     }
   }
 
+  const settledCardIds = new Set<string>();
+  for (const card of activeCards) {
+    if (
+      isSettledBillPaymentMatch(
+        card.name,
+        'card_due',
+        card.name,
+        settledNonRecurringExpenses,
+        monthStartKey,
+        todayYmd,
+      )
+    ) {
+      settledCardIds.add(card.id);
+    }
+  }
+
   const upcomingSummary = aggregateUpcomingBills({
     transactions: activeTransactions,
     creditCards: activeCards,
@@ -303,6 +319,30 @@ export function computeMcpSafeToSpend(input: McpSafeToSpendInput): McpSafeToSpen
         scheduledFutureDailyCents += cents;
       }
     } else if (tx.type === 'expense' || tx.type === 'credit') {
+      if (dk <= todayYmd) {
+        if (tx.type === 'credit' && tx.cardId && settledCardIds.has(tx.cardId)) {
+          continue;
+        }
+        if (tx.type === 'expense' && (tx.isRecurring || Boolean(tx.installmentGroupId))) {
+          const rawTitle = (tx.description ?? '').trim();
+          const billTitle = tx.installmentGroupId
+            ? stripInstallmentSuffix(rawTitle) || rawTitle
+            : rawTitle;
+          if (
+            isSettledBillPaymentMatch(
+              billTitle,
+              tx.installmentGroupId ? 'installment' : 'recurring',
+              undefined,
+              settledNonRecurringExpenses,
+              monthStartKey,
+              todayYmd,
+            )
+          ) {
+            continue;
+          }
+        }
+      }
+
       if (dk < todayYmd) {
         settledNonDailyOutflowsCents += cents;
       } else if (dk === todayYmd) {
@@ -458,7 +498,7 @@ export function computeMcpSpendingBreakdown(
     totalSpentCents += cents;
 
     const matchedTag = tx.tagId ? tagMap.get(tx.tagId) ?? null : null;
-    const tagKey = matchedTag ? matchedTag.id : '__untagged__';
+    const tagKey = matchedTag ? `tag:${matchedTag.id}` : '__untagged__';
     const existingTagBucket = tagBuckets.get(tagKey);
     if (existingTagBucket) {
       existingTagBucket.cents += cents;
@@ -502,16 +542,24 @@ export function computeMcpSpendingBreakdown(
       ? Math.round(((totalSpentCents - prevSpentCents) / prevSpentCents) * 1000) / 10
       : null;
 
+  const isWarningSpend = (spentCents: number, capCents: number): boolean =>
+    spentCents <= Number.MAX_SAFE_INTEGER / 5 && capCents <= Number.MAX_SAFE_INTEGER / 4
+      ? spentCents * 5 >= capCents * 4
+      : spentCents / capCents >= 0.8;
+
   const allTagItems: McpSpendingTagItem[] = Array.from(tagBuckets.values())
     .map((bucket) => {
-      const cap = bucket.tagId ? budgetsByTagId[bucket.tagId] : undefined;
+      const cap =
+        bucket.tagId && Object.hasOwn(budgetsByTagId, bucket.tagId)
+          ? budgetsByTagId[bucket.tagId]
+          : undefined;
       const capCents = cap ? Math.round(cap * 100) : 0;
       const usagePercent =
         capCents > 0 ? Math.round((bucket.cents / capCents) * 1000) / 10 : null;
       let budgetStatus: McpSpendingTagItem['budget_status'] = null;
-      if (capCents > 0) {
+      if (capCents > 0 && Number.isSafeInteger(capCents)) {
         if (bucket.cents > capCents) budgetStatus = 'over';
-        else if (bucket.cents * 5 >= capCents * 4) budgetStatus = 'warning';
+        else if (isWarningSpend(bucket.cents, capCents)) budgetStatus = 'warning';
         else budgetStatus = 'under';
       }
       return {
@@ -524,7 +572,7 @@ export function computeMcpSpendingBreakdown(
             ? Math.round((bucket.cents / totalSpentCents) * 1000) / 10
             : 0,
         transaction_count: bucket.count,
-        monthly_budget: capCents > 0 ? centsToAmount(capCents) : null,
+        monthly_budget: capCents > 0 && Number.isSafeInteger(capCents) ? centsToAmount(capCents) : null,
         budget_usage_percent: usagePercent,
         budget_status: budgetStatus,
       };
@@ -551,10 +599,10 @@ export function computeMcpSpendingBreakdown(
   const overBudgetTags: McpOverBudgetTagItem[] = [];
   for (const [tagId, cap] of Object.entries(budgetsByTagId)) {
     const capCents = Math.round(cap * 100);
-    if (capCents <= 0) continue;
+    if (!Number.isSafeInteger(capCents) || capCents <= 0) continue;
     const tag = tagMap.get(tagId);
     if (!tag) continue;
-    const bucket = tagBuckets.get(tagId);
+    const bucket = tagBuckets.get(`tag:${tagId}`);
     const spentCents = bucket?.cents ?? 0;
     if (spentCents > capCents) {
       overBudgetTags.push({

@@ -1324,4 +1324,276 @@ describe('prumo-mcp Edge Function runtime behavior & security tests', () => {
     ).json();
     expect(shortTools.result.tools).toHaveLength(4);
   });
+
+  it('rejects non-boolean dry_run, prevents double-deduction, and handles adversarial Q&A/bill/quick_add edge cases on remote', async () => {
+    const { handler, db } = loadEdgeHandler();
+    const f = seedFixture(db);
+    const deletedTagId = 'dddd9999-1111-4111-8111-111111111111';
+
+    db.tables.budget_categories.push({
+      id: 'bcat-adv-1111-4111-8111-111111111111',
+      user_id: f.userA,
+      name: 'Diário',
+      monthly_amount: 3000,
+      deleted_at: null,
+    });
+    db.tables.user_config.push(
+      { user_id: f.userA, key: 'daily_divisor', value: '30', deleted_at: null },
+      { user_id: f.userA, key: 'tag_budgets_v1', value: JSON.stringify({ [f.tagFood]: 200 }), deleted_at: null },
+    );
+    db.tables.transactions.push(
+      {
+        id: 'inc-adv-1111-4111-8111-111111111111',
+        user_id: f.userA,
+        amount: 5000,
+        type: 'income',
+        date: '2026-12-01T12:00:00.000Z',
+        description: 'Salário',
+        tag_id: null,
+        card_id: null,
+        is_recurring: false,
+        recurring_frequency: null,
+        recurring_indefinite: true,
+        recurring_count: null,
+        installment_group_id: null,
+        installment_index: null,
+        installment_total: null,
+        updated_at: '2026-12-01T12:00:00.000Z',
+        deleted_at: null,
+      },
+      {
+        id: 'rec-adv-1111-4111-8111-111111111111',
+        user_id: f.userA,
+        amount: 120,
+        type: 'expense',
+        date: '2026-12-10T12:00:00.000Z',
+        description: 'Claro Internet',
+        tag_id: deletedTagId,
+        card_id: null,
+        is_recurring: true,
+        recurring_frequency: 'monthly',
+        recurring_indefinite: true,
+        recurring_count: null,
+        installment_group_id: null,
+        installment_index: null,
+        installment_total: null,
+        updated_at: '2026-12-01T12:00:00.000Z',
+        deleted_at: null,
+      },
+      {
+        id: 'pay-adv-1111-4111-8111-111111111111',
+        user_id: f.userA,
+        amount: 120,
+        type: 'expense',
+        date: '2026-12-10T12:00:00.000Z',
+        description: 'Claro Internet',
+        tag_id: null,
+        card_id: null,
+        is_recurring: false,
+        recurring_frequency: null,
+        recurring_indefinite: true,
+        recurring_count: null,
+        installment_group_id: null,
+        installment_index: null,
+        installment_total: null,
+        updated_at: '2026-12-10T12:00:00.000Z',
+        deleted_at: null,
+      },
+      {
+        id: 'short-adv-1111-4111-8111-111111111111',
+        user_id: f.userA,
+        amount: 10,
+        type: 'expense',
+        date: '2026-12-12T12:00:00.000Z',
+        description: 'a',
+        tag_id: null,
+        card_id: null,
+        is_recurring: false,
+        recurring_frequency: null,
+        recurring_indefinite: true,
+        recurring_count: null,
+        installment_group_id: null,
+        installment_index: null,
+        installment_total: null,
+        updated_at: '2026-12-12T12:00:00.000Z',
+        deleted_at: null,
+      },
+      {
+        id: 'nu-chg-1111-4111-8111-111111111111',
+        user_id: f.userA,
+        amount: 500,
+        type: 'credit',
+        date: '2026-12-01T12:00:00.000Z',
+        description: 'Supermercado',
+        tag_id: f.tagFood,
+        card_id: f.cardNu,
+        is_recurring: false,
+        recurring_frequency: null,
+        recurring_indefinite: true,
+        recurring_count: null,
+        installment_group_id: null,
+        installment_index: null,
+        installment_total: null,
+        updated_at: '2026-12-01T12:00:00.000Z',
+        deleted_at: null,
+      },
+      {
+        id: 'nu-pay-1111-4111-8111-111111111111',
+        user_id: f.userA,
+        amount: 500,
+        type: 'expense',
+        date: '2026-12-12T12:00:00.000Z',
+        description: 'Fatura Nubank',
+        tag_id: null,
+        card_id: null,
+        is_recurring: false,
+        recurring_frequency: null,
+        recurring_indefinite: true,
+        recurring_count: null,
+        installment_group_id: null,
+        installment_index: null,
+        installment_total: null,
+        updated_at: '2026-12-12T12:00:00.000Z',
+        deleted_at: null,
+      },
+      {
+        id: 'ene-adv-1111-4111-8111-111111111111',
+        user_id: f.userA,
+        amount: 200,
+        type: 'expense',
+        date: '2026-12-30T12:00:00.000Z',
+        description: 'Energia Elétrica',
+        tag_id: deletedTagId,
+        card_id: null,
+        is_recurring: true,
+        recurring_frequency: 'monthly',
+        recurring_indefinite: true,
+        recurring_count: null,
+        installment_group_id: null,
+        installment_index: null,
+        installment_total: null,
+        updated_at: '2026-12-01T12:00:00.000Z',
+        deleted_at: null,
+      },
+      {
+        id: 'dec25-1111-4111-8111-111111111111',
+        user_id: f.userA,
+        amount: 250,
+        type: 'daily',
+        date: '2025-12-15T12:00:00.000Z',
+        description: 'Cafe Dezembro',
+        tag_id: f.tagFood,
+        card_id: null,
+        is_recurring: false,
+        recurring_frequency: null,
+        recurring_indefinite: true,
+        recurring_count: null,
+        installment_group_id: null,
+        installment_index: null,
+        installment_total: null,
+        updated_at: '2025-12-15T12:00:00.000Z',
+        deleted_at: null,
+      },
+      {
+        id: 'jan26-1111-4111-8111-111111111111',
+        user_id: f.userA,
+        amount: 500,
+        type: 'daily',
+        date: '2026-01-10T12:00:00.000Z',
+        description: 'Mercado Janeiro',
+        tag_id: f.tagFood,
+        card_id: null,
+        is_recurring: false,
+        recurring_frequency: null,
+        recurring_indefinite: true,
+        recurring_count: null,
+        installment_group_id: null,
+        installment_index: null,
+        installment_total: null,
+        updated_at: '2026-01-10T12:00:00.000Z',
+        deleted_at: null,
+      },
+    );
+
+    const txCountBefore = db.tables.transactions.length;
+    for (const tool of ['quick_add_text', 'confirm_bill_paid', 'import_receipt_text', 'import_bank_statement']) {
+      const args: Record<string, unknown> =
+        tool === 'confirm_bill_paid'
+          ? { bill_query: 'Energia', dry_run: 'true' }
+          : tool === 'import_bank_statement'
+            ? { content: 'date,description,amount\n2026-12-20,Cafe,-12.00', dry_run: 1 }
+            : { text: 'cafe 12', dry_run: 'true' };
+      const res = await callTool(handler, f.fullToken, tool, args);
+      expect(res.json.result.isError).toBe(true);
+      expect(res.json.result.structuredContent.error).toContain('boolean');
+    }
+    expect(db.tables.transactions).toHaveLength(txCountBefore);
+
+    // Invalid quick_add_text cases including R$ + 0.004 trailing clause and R$ 10,004
+    for (const badText of [
+      'cafe 0.004',
+      'cafe R$ 10,004',
+      'gastei R$ 32 no uber e 0.004 no cafe',
+      'uber 32, padaria 18 e cafe 0.004',
+    ]) {
+      const res = await callTool(handler, f.fullToken, 'quick_add_text', { text: badText });
+      expect(res.json.result.isError).toBe(true);
+    }
+
+    // Single item with conjunction & 3-item compound sentence parity
+    const singleConj = await callTool(handler, f.fullToken, 'quick_add_text', {
+      text: 'Pão e Queijo 25',
+      dry_run: true,
+    });
+    expect(singleConj.json.result.structuredContent.parsed_items).toHaveLength(1);
+    const threeItems = await callTool(handler, f.fullToken, 'quick_add_text', {
+      text: 'uber 32, padaria 18 e cafe 12',
+      dry_run: true,
+    });
+    expect(threeItems.json.result.structuredContent.parsed_items).toHaveLength(3);
+
+    // get_safe_to_spend exact match with local: 3420 / 3 = 1140, upcoming = 200
+    const safeRemote = await callTool(handler, f.readToken, 'get_safe_to_spend', {
+      today: '2026-12-29',
+      daily_target: 10_000,
+    });
+    expect(safeRemote.json.result.isError).toBe(false);
+    expect(safeRemote.json.result.structuredContent).toMatchObject({
+      safe_to_spend_today: 1140,
+      upcoming_bills_remaining: 200,
+    });
+
+    // get_spending_breakdown year boundary and zero prev month
+    const janRemote = await callTool(handler, f.readToken, 'get_spending_breakdown', { month: '2026-01' });
+    expect(janRemote.json.result.structuredContent).toMatchObject({
+      total_spent: 500,
+      previous_month_spent: 250,
+      delta_percent: 100,
+    });
+    const badMonth = await callTool(handler, f.readToken, 'get_spending_breakdown', { month: '2026-13' });
+    expect(badMonth.json.result.isError).toBe(true);
+
+    // confirm_bill_paid: deleted tag is NOT leaked into dry_run or committed row
+    const auditBefore = db.tables.mcp_audit_log.length;
+    const eneDry = await callTool(handler, f.fullToken, 'confirm_bill_paid', {
+      bill_query: 'energia eletrica',
+      date: '2026-12-29',
+      dry_run: true,
+      idempotency_key: 'ene-dry-remote',
+    });
+    expect(eneDry.json.result.isError).toBe(false);
+    expect(eneDry.json.result.structuredContent.matched_bill.tag_id).toBeNull();
+    expect(eneDry.json.result.structuredContent.payment.tag_id).toBeNull();
+    expect(db.tables.mcp_audit_log).toHaveLength(auditBefore);
+
+    const eneCommit = await callTool(handler, f.fullToken, 'confirm_bill_paid', {
+      bill_query: 'energia eletrica',
+      date: '2026-12-29',
+      dry_run: false,
+      idempotency_key: 'ene-dry-remote',
+    });
+    expect(eneCommit.json.result.isError).toBe(false);
+    expect(eneCommit.json.result.structuredContent.payment.tag_id).toBeNull();
+    expect(eneCommit.json.result.structuredContent.replayed).toBe(false);
+  });
 });
