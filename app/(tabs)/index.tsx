@@ -247,6 +247,17 @@ export default function LedgerScreen() {
     () => parseConfirmedBillsConfig(rawConfirmedBills),
     [rawConfirmedBills],
   );
+  const confirmedBillsRef = useRef<Record<string, string>>(confirmedBills);
+  const latestDbConfirmedBillsRef = useRef<Record<string, string>>(confirmedBills);
+  const pendingBillConfirmOpsRef = useRef(0);
+  const billConfirmQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  useEffect(() => {
+    latestDbConfirmedBillsRef.current = confirmedBills;
+    if (pendingBillConfirmOpsRef.current === 0) {
+      confirmedBillsRef.current = confirmedBills;
+    }
+  }, [confirmedBills]);
 
   const todayKey = useMemo(() => toDateKey(new Date()), []);
 
@@ -264,42 +275,70 @@ export default function LedgerScreen() {
 
   const handleMarkBillPaid = useCallback(
     (item: UpcomingBillItem) => {
-      const prevRaw = rawConfirmedBills;
-      const prevMap = parseConfirmedBillsConfig(prevRaw);
       const key = makeBillConfirmationKey(item);
-      const nextMap = { ...prevMap, [key]: todayKey };
+      if (Object.prototype.hasOwnProperty.call(confirmedBillsRef.current, key)) {
+        return;
+      }
+
+      const nextMap: Record<string, string> = {
+        ...confirmedBillsRef.current,
+        [key]: todayKey,
+      };
+      confirmedBillsRef.current = nextMap;
       const ninetyDaysAgoKey = toDateKey(subDays(new Date(), 90));
       const serialized = serializeConfirmedBillsConfig(nextMap, ninetyDaysAgoKey);
 
-      void (async () => {
-        try {
+      pendingBillConfirmOpsRef.current += 1;
+      billConfirmQueueRef.current = billConfirmQueueRef.current
+        .then(async () => {
           await setConfigValue(CONFIRMED_BILLS_CONFIG_KEY, serialized, user?.id);
           if (user) {
-            void syncNow();
+            void Promise.resolve(syncNow()).catch(() => {});
           }
           const billTitle = item.title || t('upcoming.untitled_bill');
           showToast({
             message: interpolate(t('upcoming.marked_paid_toast'), { title: billTitle }),
             actionLabel: t('toast.undo'),
             onAction: () => {
-              void (async () => {
-                try {
-                  await setConfigValue(CONFIRMED_BILLS_CONFIG_KEY, prevRaw, user?.id);
+              if (!Object.prototype.hasOwnProperty.call(confirmedBillsRef.current, key)) {
+                return;
+              }
+              const restMap: Record<string, string> = { ...confirmedBillsRef.current };
+              delete restMap[key];
+              confirmedBillsRef.current = restMap;
+              const undoPruneKey = toDateKey(subDays(new Date(), 90));
+              const undoSerialized = serializeConfirmedBillsConfig(restMap, undoPruneKey);
+
+              pendingBillConfirmOpsRef.current += 1;
+              billConfirmQueueRef.current = billConfirmQueueRef.current
+                .then(async () => {
+                  await setConfigValue(CONFIRMED_BILLS_CONFIG_KEY, undoSerialized, user?.id);
                   if (user) {
-                    void syncNow();
+                    void Promise.resolve(syncNow()).catch(() => {});
                   }
-                } catch {
-                  // Ignore undo persistence errors
-                }
-              })();
+                })
+                .catch(() => {
+                  confirmedBillsRef.current = latestDbConfirmedBillsRef.current;
+                })
+                .finally(() => {
+                  pendingBillConfirmOpsRef.current = Math.max(
+                    0,
+                    pendingBillConfirmOpsRef.current - 1,
+                  );
+                });
             },
           });
-        } catch {
-          // Ignore confirmation persistence errors
-        }
-      })();
+        })
+        .catch(() => {
+          const revertedMap: Record<string, string> = { ...confirmedBillsRef.current };
+          delete revertedMap[key];
+          confirmedBillsRef.current = revertedMap;
+        })
+        .finally(() => {
+          pendingBillConfirmOpsRef.current = Math.max(0, pendingBillConfirmOpsRef.current - 1);
+        });
     },
-    [rawConfirmedBills, todayKey, user, syncNow, t],
+    [todayKey, user, syncNow, t],
   );
 
   const handlePressUpcomingTransaction = useCallback(

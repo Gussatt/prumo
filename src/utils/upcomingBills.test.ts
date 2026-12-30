@@ -1093,16 +1093,22 @@ describe('confirmed_bills_v1 helpers', () => {
     ).toBe('recurring:unknown:2026-12-09');
   });
 
-  it('parses confirmed bills config safely and rejects prototype pollution & invalid dates', () => {
+  it('parses confirmed bills config safely and rejects prototype pollution, primitives, & invalid dates', () => {
     expect(parseConfirmedBillsConfig(null)).toEqual({});
     expect(parseConfirmedBillsConfig(undefined)).toEqual({});
     expect(parseConfirmedBillsConfig('')).toEqual({});
     expect(parseConfirmedBillsConfig('{bad json')).toEqual({});
     expect(parseConfirmedBillsConfig('["not-an-object"]')).toEqual({});
+    expect(parseConfirmedBillsConfig('123')).toEqual({});
+    expect(parseConfirmedBillsConfig('true')).toEqual({});
+    expect(parseConfirmedBillsConfig('"2026-12-09"')).toEqual({});
+    expect(parseConfirmedBillsConfig('null')).toEqual({});
 
     const raw = JSON.stringify({
       'recurring:tx-1:2026-12-09': '2026-12-09',
-      'recurring:tx-2:2026-12-05': '2026-02-31', // invalid calendar date
+      'recurring:tx-leap:2024-02-29': '2024-02-29',
+      'recurring:tx-2:2026-12-05': '2026-02-30', // invalid calendar date
+      'recurring:tx-nonleap:2026-02-29': '2026-02-29', // non-leap year
       'recurring:tx-3:2026-12-05': 'not-a-date',
       constructor: '2026-12-09',
       prototype: '2026-12-09',
@@ -1111,25 +1117,126 @@ describe('confirmed_bills_v1 helpers', () => {
     const parsed = parseConfirmedBillsConfig(withProto);
     expect(parsed).toEqual({
       'recurring:tx-1:2026-12-09': '2026-12-09',
+      'recurring:tx-leap:2024-02-29': '2024-02-29',
     });
     expect(Object.prototype.hasOwnProperty.call(parsed, '__proto__')).toBe(false);
     expect(Object.prototype.hasOwnProperty.call(parsed, 'constructor')).toBe(false);
     expect(Object.prototype.hasOwnProperty.call(parsed, 'prototype')).toBe(false);
   });
 
-  it('serializes confirmed bills deterministically with sorted keys and prunes entries older than cutoff', () => {
+  it('serializes confirmed bills deterministically with sorted keys and strict < prune boundary', () => {
     const serialized = serializeConfirmedBillsConfig(
       {
         'recurring:b:2026-12-09': '2026-12-09',
+        'recurring:exact:2026-09-10': '2026-09-10', // equal to cutoff -> KEPT
+        'recurring:before:2026-09-09': '2026-09-09', // strictly before cutoff -> PRUNED
         'recurring:a:2026-12-05': '2026-12-05',
         'recurring:old:2026-08-01': '2026-08-01',
-        'recurring:bad:2026-12-09': 'invalid',
+        'recurring:bad:2026-12-09': '2026-02-30',
         constructor: '2026-12-09',
       },
       '2026-09-10',
     );
     expect(serialized).toBe(
-      '{"recurring:a:2026-12-05":"2026-12-05","recurring:b:2026-12-09":"2026-12-09"}',
+      '{"recurring:a:2026-12-05":"2026-12-05","recurring:b:2026-12-09":"2026-12-09","recurring:exact:2026-09-10":"2026-09-10"}',
     );
+
+    // Invalid cutoff does not prune valid entries
+    const noPrune = serializeConfirmedBillsConfig(
+      { 'recurring:old:2026-01-01': '2026-01-01' },
+      '2026-02-30',
+    );
+    expect(noPrune).toBe('{"recurring:old:2026-01-01":"2026-01-01"}');
+  });
+
+  it('handles extreme overdueWindowDays, leap-year/month-end rollovers, and deletedAt truthiness', () => {
+    const leapTransactions: Transaction[] = [
+      makeTx({
+        id: 'leap-bill',
+        date: '2024-02-29',
+        amount: 99,
+        description: 'Leap Day Bill',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+      }),
+      makeTx({
+        id: 'empty-deleted',
+        date: '2024-03-01',
+        amount: 50,
+        description: 'Active Empty DeletedAt',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        deletedAt: '',
+      }),
+      makeTx({
+        id: 'whitespace-deleted',
+        date: '2024-03-01',
+        amount: 40,
+        description: 'Active Whitespace DeletedAt',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        deletedAt: '   ',
+      }),
+      makeTx({
+        id: 'actually-deleted',
+        date: '2024-03-01',
+        amount: 75,
+        description: 'Deleted Bill',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        deletedAt: '2024-03-01T10:00:00.000Z',
+      }),
+    ];
+
+    const leapSummary = aggregateUpcomingBills({
+      transactions: leapTransactions,
+      today: '2024-03-02',
+      overdueWindowDays: 7,
+    });
+    expect(leapSummary.items.map((i) => [i.sourceId, i.dueDateKey, i.daysUntil, i.urgency])).toEqual([
+      ['leap-bill', '2024-02-29', -2, 'overdue'],
+      ['empty-deleted', '2024-03-01', -1, 'overdue'],
+      ['whitespace-deleted', '2024-03-01', -1, 'overdue'],
+    ]);
+    expect(leapSummary.overdueCount).toBe(3);
+
+    // Non-leap month-end rollover: Feb 28 -> Mar 2 (-2d)
+    const nonLeapSummary = aggregateUpcomingBills({
+      transactions: [
+        makeTx({
+          id: 'feb-end',
+          date: '2026-02-28',
+          amount: 120,
+          description: 'Feb End Bill',
+          isRecurring: true,
+          recurringFrequency: 'monthly',
+        }),
+      ],
+      today: '2026-03-02',
+      overdueWindowDays: 7,
+    });
+    expect(nonLeapSummary.items.map((i) => [i.sourceId, i.dueDateKey, i.daysUntil])).toEqual([
+      ['feb-end', '2026-02-28', -2],
+    ]);
+
+    // Negative, NaN, Infinity, -Infinity normalize to 0 (forward-only)
+    for (const badOverdue of [-5, NaN, Infinity, -Infinity]) {
+      const s = aggregateUpcomingBills({
+        transactions: leapTransactions,
+        today: '2024-03-02',
+        overdueWindowDays: badOverdue,
+      });
+      expect(s.overdueCount).toBe(0);
+      expect(s.items).toEqual([]);
+    }
+
+    // Huge overdueWindowDays (1e9, MAX_SAFE_INTEGER) is safely capped without Invalid Date
+    const hugeSummary = aggregateUpcomingBills({
+      transactions: leapTransactions,
+      today: '2024-03-02',
+      overdueWindowDays: Number.MAX_SAFE_INTEGER,
+    });
+    expect(hugeSummary.overdueCount).toBe(3);
+    expect(hugeSummary.todayKey).toBe('2024-03-02');
   });
 });

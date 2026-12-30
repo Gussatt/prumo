@@ -7,6 +7,7 @@ import { expandRecurringTransactions } from './recurrence';
 
 export const DEFAULT_UPCOMING_WINDOW_DAYS = 14;
 export const DEFAULT_OVERDUE_WINDOW_DAYS = 7;
+export const MAX_OVERDUE_WINDOW_DAYS = 365;
 export const CONFIRMED_BILLS_CONFIG_KEY = 'confirmed_bills_v1';
 
 export type UpcomingBillKind = 'recurring' | 'card_due' | 'installment';
@@ -126,6 +127,7 @@ export function serializeConfirmedBillsConfig(
   map: Record<string, string>,
   pruneBeforeDateKey?: string,
 ): string {
+  if (!map || typeof map !== 'object') return '{}';
   const pruneCutoff = isValidDateKey(pruneBeforeDateKey) ? pruneBeforeDateKey : undefined;
   const sorted: Record<string, string> = {};
   const keys = Object.keys(map).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -145,10 +147,13 @@ function isBillConfirmed(
 ): boolean {
   if (!confirmed) return false;
   if (confirmed instanceof Set) return confirmed.has(key);
-  return (
-    Object.prototype.hasOwnProperty.call(confirmed, key) &&
-    Boolean((confirmed as Readonly<Record<string, string>>)[key])
-  );
+  if (!Object.prototype.hasOwnProperty.call(confirmed, key)) return false;
+  const val = (confirmed as Readonly<Record<string, string>>)[key];
+  return typeof val === 'string' ? val.trim().length > 0 : Boolean(val);
+}
+
+function isDeletedFlag(deletedAt: string | null | undefined): boolean {
+  return typeof deletedAt === 'string' && deletedAt.trim().length > 0;
 }
 
 function toPositiveCents(value: number): number {
@@ -181,7 +186,7 @@ function normalizeOverdueWindowDays(overdueWindowDays?: number): number {
   if (typeof overdueWindowDays !== 'number' || !Number.isFinite(overdueWindowDays)) {
     return 0;
   }
-  return Math.max(0, Math.floor(overdueWindowDays));
+  return Math.min(MAX_OVERDUE_WINDOW_DAYS, Math.max(0, Math.floor(overdueWindowDays)));
 }
 
 function isBillOutflowType(type: Transaction['type']): boolean {
@@ -198,7 +203,7 @@ export function resolveUpcomingCardDueDates(
   rangeStart: Date,
   rangeEnd: Date,
 ): CardDueOccurrence[] {
-  if (!card || card.deletedAt != null) return [];
+  if (!card || isDeletedFlag(card.deletedAt)) return [];
 
   const start = toLocalNoonDate(rangeStart);
   const end = toLocalNoonDate(rangeEnd);
@@ -286,14 +291,14 @@ export function aggregateUpcomingBills(
   const todayKey = toDateKey(rangeStart);
   const windowEndKey = toDateKey(rangeEnd);
 
-  const activeCards = (input.creditCards ?? []).filter((card) => card && card.deletedAt == null);
+  const activeCards = (input.creditCards ?? []).filter((card) => card && !isDeletedFlag(card.deletedAt));
   const cardById = new Map<string, CreditCard>();
   for (const card of activeCards) {
     cardById.set(card.id, card);
   }
 
   const activeTransactions = (input.transactions ?? []).filter(
-    (tx) => tx && tx.deletedAt == null && isBillOutflowType(tx.type),
+    (tx) => tx && !isDeletedFlag(tx.deletedAt) && isBillOutflowType(tx.type),
   );
 
   // Match ledgerEngine.ts and projection.ts: apply credit card billing cycles before recurring expansion
