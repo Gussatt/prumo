@@ -673,12 +673,8 @@ export default function MenuScreen() {
             />
             <SettingItem
               icon={CardIcon}
-              label={language === 'pt' ? 'Cartões de crédito' : 'Credit cards'}
-              value={
-                language === 'pt'
-                  ? 'Gerenciar cartões e vencimentos'
-                  : 'Manage cards and due dates'
-              }
+              label={t('menu.credit_cards')}
+              value={t('menu.credit_cards_sub')}
               onClick={() => router.push('/credit-cards')}
             />
             <SettingItem
@@ -722,7 +718,7 @@ export default function MenuScreen() {
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingTop: 12 }}>
                 <Palette size={18} color={colors.textSecondary} />
                 <Text style={{ fontSize: 15, fontWeight: '600', color: colors.textPrimary }}>
-                  {language === 'pt' ? 'Paleta de cores' : 'Color palette'}
+                  {t('menu.color_palette')}
                 </Text>
               </View>
               <ThemeSchemePicker compact />
@@ -735,15 +731,8 @@ export default function MenuScreen() {
             />
             <SettingItem
               icon={Info}
-              label={language === 'pt' ? 'O que há de novo' : "What's new"}
-              onClick={() =>
-                appAlert(
-                  language === 'pt' ? 'O que há de novo' : "What's new",
-                  language === 'pt'
-                    ? '• Grade multi-mês com colunas retráteis e gaveta lateral\n• Cartões de crédito e compras parceladas\n• Projeção de 12 meses e semáforo de saldos claro/escuro\n• Sincronização em nuvem e modo PWA instalável'
-                    : '• Multi-month ledger with collapsible columns & side drawer\n• Credit cards & installment purchases\n• 12-month forecast & light/dark balance semaphore\n• Cloud sync & installable PWA',
-                )
-              }
+              label={t('menu.whats_new')}
+              onClick={() => appAlert(t('menu.whats_new'), t('menu.whats_new_body'))}
               isLast
             />
           </View>

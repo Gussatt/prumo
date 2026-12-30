@@ -1,4 +1,4 @@
-import { endOfMonth, startOfMonth } from 'date-fns';
+import { endOfMonth, startOfMonth, subMonths } from 'date-fns';
 import type { Transaction } from '../db/db';
 import { toLocalNoonDate } from './dateKey';
 import { expandRecurringTransactions } from './recurrence';
@@ -23,6 +23,21 @@ export interface ComputeTagBudgetsProgressInput {
   budgetsByTagId: Record<string, number>;
   transactions: Transaction[];
   anchorMonth: Date;
+}
+
+export interface TagBudgetSuggestion {
+  tagId: string;
+  suggestedCap: number;
+  monthlyAverage: number;
+  monthsWithSpend: number;
+  windowMonths: number;
+}
+
+export interface ComputeSuggestedTagBudgetCapInput {
+  tagId: string;
+  transactions: readonly Transaction[];
+  anchorMonth?: Date;
+  windowMonths?: number;
 }
 
 const FORBIDDEN_TAG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -181,4 +196,132 @@ export function computeTagBudgetsProgress({
   }
 
   return result;
+}
+
+/**
+ * Deterministically round a raw monthly spending average into a human-friendly budget cap:
+ * - `< 50` -> nearest 5
+ * - `50..500` -> nearest 10
+ * - `500..2000` -> nearest 25
+ * - `> 2000` -> nearest 50
+ * Always returns `>= 5` when `rawAverage > 0`, and `0` for non-finite or non-positive inputs.
+ */
+export function roundSuggestedBudgetCap(rawAverage: number): number {
+  if (!Number.isFinite(rawAverage) || rawAverage <= 0) return 0;
+  let step: number;
+  if (rawAverage < 50) {
+    step = 5;
+  } else if (rawAverage <= 500) {
+    step = 10;
+  } else if (rawAverage <= 2000) {
+    step = 25;
+  } else {
+    step = 50;
+  }
+  const rounded = Math.round(rawAverage / step) * step;
+  if (!Number.isFinite(rounded)) return 0;
+  return Math.max(5, rounded);
+}
+
+/**
+ * Compute a rolling-average monthly budget cap suggestion for a single tag.
+ * Inspects `windowMonths` (default 3, clamped 1..12) completed calendar months preceding `anchorMonth`,
+ * falling back to `anchorMonth` only when all prior months in the window have zero spend.
+ */
+export function computeSuggestedTagBudgetCap({
+  tagId,
+  transactions,
+  anchorMonth,
+  windowMonths = 3,
+}: ComputeSuggestedTagBudgetCapInput): TagBudgetSuggestion | null {
+  if (!isValidTagId(tagId)) {
+    return null;
+  }
+
+  const normalizedWindow =
+    typeof windowMonths === 'number' && Number.isFinite(windowMonths)
+      ? Math.max(1, Math.min(12, Math.floor(windowMonths)))
+      : 3;
+
+  const eligible = (transactions ?? []).filter((tx) => {
+    if (!tx) return false;
+    if (tx.deletedAt) return false;
+    if (typeof tx.id === 'string' && tx.id.startsWith('virtual-')) return false;
+    if (tx.tagId !== tagId) return false;
+    if (!isOutflowType(tx.type)) return false;
+    return toPositiveCents(tx.amount) > 0;
+  });
+
+  if (eligible.length === 0) {
+    return null;
+  }
+
+  const rawAnchor = anchorMonth ? toLocalNoonDate(anchorMonth) : toLocalNoonDate(new Date());
+  const anchor = Number.isNaN(rawAnchor.getTime()) ? toLocalNoonDate(new Date()) : rawAnchor;
+  const currentMonthNoon = toLocalNoonDate(startOfMonth(anchor));
+
+  const computeMonthSpendCents = (monthNoon: Date): number | null => {
+    const mStart = startOfMonth(monthNoon);
+    const mEnd = endOfMonth(monthNoon);
+    const expanded = expandRecurringTransactions(eligible, mStart, mEnd);
+    let totalCents = 0;
+    for (const occ of expanded) {
+      if (occ.tagId !== tagId) continue;
+      const amountCents = toPositiveCents(occ.amount);
+      if (amountCents <= 0) continue;
+      if (totalCents > Number.MAX_SAFE_INTEGER - amountCents) {
+        return null;
+      }
+      totalCents += amountCents;
+    }
+    return totalCents;
+  };
+
+  let totalSpentCents = 0;
+  let monthsWithSpend = 0;
+
+  for (let i = 1; i <= normalizedWindow; i += 1) {
+    const priorMonth = subMonths(currentMonthNoon, i);
+    const spentCents = computeMonthSpendCents(priorMonth);
+    if (spentCents == null) return null;
+    if (spentCents > 0) {
+      if (totalSpentCents > Number.MAX_SAFE_INTEGER - spentCents) {
+        return null;
+      }
+      totalSpentCents += spentCents;
+      monthsWithSpend += 1;
+    }
+  }
+
+  if (monthsWithSpend === 0) {
+    const currentSpentCents = computeMonthSpendCents(currentMonthNoon);
+    if (currentSpentCents == null) return null;
+    if (currentSpentCents > 0) {
+      totalSpentCents = currentSpentCents;
+      monthsWithSpend = 1;
+    }
+  }
+
+  if (monthsWithSpend === 0 || totalSpentCents <= 0) {
+    return null;
+  }
+
+  const avgCents = Math.round(totalSpentCents / monthsWithSpend);
+  if (!Number.isSafeInteger(avgCents) || avgCents <= 0) {
+    return null;
+  }
+
+  const monthlyAverage = centsToAmount(avgCents);
+  const suggestedCap = roundSuggestedBudgetCap(monthlyAverage);
+  if (!Number.isFinite(suggestedCap) || suggestedCap <= 0) {
+    return null;
+  }
+
+  return {
+    tagId,
+    suggestedCap,
+    monthlyAverage,
+    monthsWithSpend,
+    windowMonths: normalizedWindow,
+  };
 }

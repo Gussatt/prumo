@@ -16,11 +16,15 @@ import type { Tag } from '../../db/db';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
 import { useAuth } from '../../context/AuthContext';
+import { useFinanceData } from '../../context/FinanceDataContext';
+import { usePrivacy } from '../../context/PrivacyContext';
 import type { Language } from '../../context/translations';
 import { ResponsiveModal } from '../ui/ResponsiveModal';
 import { parseCreditLimitInput } from '../../utils/creditCardCycle';
+import { interpolate } from '../../utils/interpolate';
 import {
   TAG_BUDGETS_CONFIG_KEY,
+  computeSuggestedTagBudgetCap,
   parseTagBudgetsConfig,
   serializeTagBudgetsConfig,
 } from '../../utils/tagBudgets';
@@ -103,6 +107,8 @@ export const TagEditorModal: React.FC<Props> = ({
   const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
   const { user } = useAuth();
+  const { transactions } = useFinanceData();
+  const { formatMoney } = usePrivacy();
   const rawBudgetsConfig = useConfigValue(TAG_BUDGETS_CONFIG_KEY, '{}');
   const budgetsByTagId = useMemo(
     () => parseTagBudgetsConfig(rawBudgetsConfig),
@@ -130,6 +136,10 @@ export const TagEditorModal: React.FC<Props> = ({
   const [keywordInput, setKeywordInput] = useState('');
 
   const tagId = tag?.id;
+  const budgetSuggestion = useMemo(
+    () => (isOpen && tagId ? computeSuggestedTagBudgetCap({ tagId, transactions }) : null),
+    [isOpen, tagId, transactions]
+  );
   const savedCap =
     tagId && Object.prototype.hasOwnProperty.call(budgetsByTagId, tagId)
       ? budgetsByTagId[tagId]
@@ -404,6 +414,53 @@ export const TagEditorModal: React.FC<Props> = ({
                     },
                   ]}
                 />
+                {budgetSuggestion && (
+                  <View
+                    style={[
+                      styles.suggestionRow,
+                      { backgroundColor: colors.surface },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.suggestionMeta,
+                        { color: colors.textSecondary },
+                      ]}
+                    >
+                      {interpolate(t('tag_budgets.suggested_meta'), {
+                        avg: formatMoney(budgetSuggestion.monthlyAverage, language),
+                        months: String(budgetSuggestion.monthsWithSpend),
+                      })}
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={interpolate(t('tag_budgets.use_suggested'), {
+                        cap: formatMoney(budgetSuggestion.suggestedCap, language),
+                      })}
+                      hitSlop={4}
+                      onPress={() =>
+                        setMonthlyCapDraft(
+                          formatBudgetCapForInput(budgetSuggestion.suggestedCap, language)
+                        )
+                      }
+                      style={[
+                        styles.suggestionBtn,
+                        { backgroundColor: colors.brandSoft },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.suggestionBtnText,
+                          { color: colors.brandText },
+                        ]}
+                      >
+                        {interpolate(t('tag_budgets.use_suggested'), {
+                          cap: formatMoney(budgetSuggestion.suggestedCap, language),
+                        })}
+                      </Text>
+                    </Pressable>
+                  </View>
+                )}
                 <Text style={[styles.capHint, { color: colors.textMuted }]}>
                   {t('tag_budgets.cap_hint')}
                 </Text>
@@ -601,9 +658,9 @@ export const TagEditorModal: React.FC<Props> = ({
                   fontVariant: ['tabular-nums'],
                 }}
               >
-                {language === 'pt'
-                  ? `${Math.max(0, 100 - totalTagsCount)} de 100 tags disponíveis`
-                  : `${Math.max(0, 100 - totalTagsCount)} of 100 tags available`}
+                {interpolate(t('tag_budgets.slots_available'), {
+                  count: String(Math.max(0, 100 - totalTagsCount)),
+                })}
               </Text>
             </View>
     </ResponsiveModal>
@@ -630,6 +687,36 @@ const styles = StyleSheet.create({
   section: { marginBottom: 24 },
   label: { fontSize: 14, marginBottom: 8 },
   input: { fontSize: 16, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
+  suggestionRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginTop: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  suggestionMeta: {
+    fontSize: 12,
+    fontWeight: '500',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 1,
+  },
+  suggestionBtn: {
+    minHeight: 36,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  suggestionBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
   capHint: { fontSize: 12, marginTop: 6, lineHeight: 17 },
   keywordInputRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   addKeywordBtn: {
