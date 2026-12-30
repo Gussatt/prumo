@@ -52,7 +52,11 @@ export const CORS_HEADERS: Record<string, string> = {
 };
 
 const ALLOWED_PROVIDERS = new Set<AllowedProxyProvider>(['google', 'openai', 'anthropic']);
-const MODEL_RE = /^[a-zA-Z0-9._:-]{1,80}$/;
+const MODEL_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,79}$/;
+
+function isValidModelName(raw: string): boolean {
+  return MODEL_RE.test(raw) && !raw.includes('..');
+}
 
 const DEFAULT_MODELS: Record<AllowedProxyProvider, string> = {
   google: 'gemini-2.5-flash',
@@ -69,10 +73,11 @@ export function redactSecrets(raw: string, extraSecrets: readonly string[] = [])
   }
   return out
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/((?:x-goog-api-key|x-api-key|apikey)\s*[:=]\s*)[^\s,;'"&)\]}]+/gi, '$1[REDACTED]')
     .replace(/\bAIza[0-9A-Za-z_-]{16,}\b/g, '[REDACTED]')
     .replace(/\bsk-(?:ant-|proj-)?[0-9A-Za-z_-]{12,}\b/g, '[REDACTED]')
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g, '[REDACTED]')
-    .replace(/([?&](?:key|api_key|token|access_token)=)[^&\s]+/gi, '$1[REDACTED]');
+    .replace(/([?&](?:key|api_key|token|access_token)=)[^&\s'")\]}]+/gi, '$1[REDACTED]');
 }
 
 function jsonResponse(body: Record<string, unknown>, status = 200): Response {
@@ -334,12 +339,23 @@ export async function handlePrumoAiChatRequest(
         auth: { persistSession: false, autoRefreshToken: false },
       });
 
-  const { data: userData, error: authErr } = await supabase.auth.getUser(accessToken);
-  if (authErr || !userData?.user) {
+  let authValid = false;
+  try {
+    const { data: userData, error: authErr } = await supabase.auth.getUser(accessToken);
+    authValid = !authErr && Boolean(userData?.user);
+  } catch {
+    authValid = false;
+  }
+  if (!authValid) {
     return jsonResponse({ error: 'Unauthorized' }, 401);
   }
 
-  const bodyResult = await readBodyWithCap(req, MAX_BODY_BYTES);
+  let bodyResult: { tooLarge: true } | { tooLarge: false; text: string };
+  try {
+    bodyResult = await readBodyWithCap(req, MAX_BODY_BYTES);
+  } catch {
+    return jsonResponse({ error: 'Failed to read request body' }, 400);
+  }
   if (bodyResult.tooLarge) {
     return jsonResponse({ error: 'Payload too large (max 64 KB)' }, 413);
   }
@@ -411,7 +427,7 @@ export async function handlePrumoAiChatRequest(
   let model = envModelByProvider[selectedProvider] || DEFAULT_MODELS[selectedProvider];
   if (typeof body.model === 'string' && body.model.trim()) {
     const candidateModel = body.model.trim();
-    if (!MODEL_RE.test(candidateModel)) {
+    if (!isValidModelName(candidateModel)) {
       return jsonResponse({ error: 'Invalid model identifier' }, 400);
     }
     model = candidateModel;

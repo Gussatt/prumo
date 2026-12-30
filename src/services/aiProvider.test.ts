@@ -349,4 +349,101 @@ describe('sendAiChatMessage provider routing & fallback', () => {
     expect(res.reply.intent).toBe('add_purchase');
     expect(res.reply.drafts[0].amount).toBe(25);
   });
+
+  it('rejects file:, javascript:, data: URLs and traversal model names', async () => {
+    expect(validateCustomEndpointUrl('file:///etc/passwd').valid).toBe(false);
+    expect(validateCustomEndpointUrl('javascript:alert(1)').valid).toBe(false);
+    expect(validateCustomEndpointUrl('data:text/json,{}').valid).toBe(false);
+    expect(validateCustomEndpointUrl('http://localhost.evil.com/v1').valid).toBe(false);
+    expect(validateCustomEndpointUrl('http://127.0.0.1@evil.com/v1').valid).toBe(false);
+
+    const saved = await saveAiProviderConfig({ provider: 'google', model: '..' });
+    expect(saved.model).toBe('gemini-2.5-flash');
+
+    const badProxy = await sendAiChatMessage({
+      message: 'quanto posso gastar hoje?',
+      context: TEST_CONTEXT,
+      config: { mode: 'cloud_proxy', provider: 'google' },
+      accessToken: 'eyJhbGciOiJIUzI1NiJ9.payload.sig',
+      supabaseUrl: 'http://evil.example.com',
+      fetchImpl: vi.fn() as unknown as typeof fetch,
+    });
+    expect(badProxy.usedFallback).toBe(true);
+    expect(badProxy.fallbackReason).toBe('invalid_endpoint');
+  });
+
+  it('clears stored apiKey when switching providers without a new key to prevent leakage', async () => {
+    await saveAiProviderConfig({
+      mode: 'direct',
+      provider: 'google',
+      apiKey: 'AIzaGoogleSecret1234567890',
+    });
+
+    const switched = await saveAiProviderConfig({ provider: 'openai' });
+    expect(switched.provider).toBe('openai');
+    expect(switched.apiKey).toBe('');
+
+    await saveAiProviderConfig({
+      mode: 'direct',
+      provider: 'google',
+      apiKey: 'AIzaGoogleSecret1234567890',
+    });
+
+    const openaiFetch = vi.fn();
+    const overrideRes = await sendAiChatMessage({
+      message: 'gastei 20 no uber',
+      context: TEST_CONTEXT,
+      config: { provider: 'openai' },
+      fetchImpl: openaiFetch as unknown as typeof fetch,
+    });
+    expect(overrideRes.usedFallback).toBe(true);
+    expect(overrideRes.fallbackReason).toBe('missing_api_key');
+    expect(openaiFetch).not.toHaveBeenCalled();
+  });
+
+  it('handles HTTP 401/429/500, TimeoutError, malformed HTTP 200 JSON, and header-style secret redaction', async () => {
+    for (const status of [401, 429, 500]) {
+      const statusFetch = vi.fn(async () => new Response('err', { status }));
+      const res = await sendAiChatMessage({
+        message: 'quanto posso gastar hoje?',
+        context: TEST_CONTEXT,
+        config: { mode: 'direct', provider: 'google', apiKey: 'AIzaKey123456789012345' },
+        fetchImpl: statusFetch as unknown as typeof fetch,
+      });
+      expect(res.usedFallback).toBe(true);
+      expect(res.fallbackReason).toBe('http_error');
+      expect(res.fallbackNotice).toContain(`HTTP ${status}`);
+    }
+
+    const timeoutFetch = vi.fn(async () => {
+      const err = new Error('Timed out');
+      err.name = 'TimeoutError';
+      throw err;
+    });
+    const timeoutRes = await sendAiChatMessage({
+      message: 'quanto posso gastar hoje?',
+      context: TEST_CONTEXT,
+      config: { mode: 'direct', provider: 'google', apiKey: 'AIzaKey123456789012345' },
+      fetchImpl: timeoutFetch as unknown as typeof fetch,
+    });
+    expect(timeoutRes.usedFallback).toBe(true);
+    expect(timeoutRes.fallbackReason).toBe('timeout');
+
+    const badJsonFetch = vi.fn(async () => new Response('<html>502</html>', { status: 200 }));
+    const badJsonRes = await sendAiChatMessage({
+      message: 'quanto posso gastar hoje?',
+      context: TEST_CONTEXT,
+      config: { mode: 'direct', provider: 'google', apiKey: 'AIzaKey123456789012345' },
+      fetchImpl: badJsonFetch as unknown as typeof fetch,
+    });
+    expect(badJsonRes.usedFallback).toBe(true);
+    expect(badJsonRes.fallbackReason).toBe('invalid_response');
+
+    const headerRedacted = redactAiSecret(
+      'x-goog-api-key: rawSecret999 x-api-key=otherSecret888 sk-proj-1234567890abcdef',
+    );
+    expect(headerRedacted).not.toContain('rawSecret999');
+    expect(headerRedacted).not.toContain('otherSecret888');
+    expect(headerRedacted).not.toContain('sk-proj-1234567890abcdef');
+  });
 });

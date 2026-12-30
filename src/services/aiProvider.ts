@@ -92,14 +92,18 @@ const VALID_PROVIDERS = new Set<AiProviderId>([
 
 const VALID_MODES = new Set<AiConnectionMode>(['direct', 'cloud_proxy', 'offline']);
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
-const MODEL_NAME_RE = /^[a-zA-Z0-9._:-]{1,100}$/;
+const MODEL_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,99}$/;
+
+function isValidModelName(raw: string): boolean {
+  return MODEL_NAME_RE.test(raw) && !raw.includes('..');
+}
 
 export function getDefaultModelForProvider(provider: AiProviderId): string {
   return DEFAULT_MODELS[provider] ?? DEFAULT_MODELS.google;
 }
 
 /**
- * Redact API keys, Bearer tokens, JWTs, and query-string key tokens from error text.
+ * Redact API keys, Bearer tokens, JWTs, header-formatted keys, and query-string key tokens from error text.
  */
 export function redactAiSecret(
   rawText: string,
@@ -116,10 +120,11 @@ export function redactAiSecret(
 
   out = out
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/((?:x-goog-api-key|x-api-key|apikey)\s*[:=]\s*)[^\s,;'"&)\]}]+/gi, '$1[REDACTED]')
     .replace(/\bAIza[0-9A-Za-z_-]{16,}\b/g, '[REDACTED]')
     .replace(/\bsk-(?:ant-|proj-)?[0-9A-Za-z_-]{12,}\b/g, '[REDACTED]')
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g, '[REDACTED]')
-    .replace(/([?&](?:key|api_key|token|access_token)=)[^&\s]+/gi, '$1[REDACTED]');
+    .replace(/([?&](?:key|api_key|token|access_token)=)[^&\s'")\]}]+/gi, '$1[REDACTED]');
 
   return out;
 }
@@ -185,7 +190,7 @@ function sanitizeConfig(raw: Partial<AiProviderConfig> | null | undefined): AiPr
   }
 
   const rawModel = typeof raw?.model === 'string' ? raw.model.trim() : '';
-  const model = MODEL_NAME_RE.test(rawModel)
+  const model = isValidModelName(rawModel)
     ? rawModel
     : getDefaultModelForProvider(provider);
 
@@ -226,6 +231,12 @@ export async function saveAiProviderConfig(
   const merged = sanitizeConfig({
     ...current,
     ...patch,
+    apiKey:
+      patch.apiKey !== undefined
+        ? patch.apiKey
+        : providerChanged
+          ? ''
+          : current.apiKey,
     model:
       patch.model !== undefined
         ? patch.model
@@ -326,6 +337,27 @@ async function fetchWithTimeout(
   }
 }
 
+async function parseJsonOrThrow<T>(res: Response, label: string): Promise<T> {
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new InvalidAiResponseError(`Invalid JSON from ${label}`);
+  }
+}
+
+function isValidSupabaseProxyUrl(rawUrl: string): boolean {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.username || parsed.password) return false;
+    const protocol = parsed.protocol.toLowerCase();
+    const isLoopback = LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+    return protocol === 'https:' || (protocol === 'http:' && isLoopback);
+  } catch {
+    return false;
+  }
+}
+
 async function callGoogleGemini(params: {
   model: string;
   apiKey: string;
@@ -369,9 +401,9 @@ async function callGoogleGemini(params: {
     throw new HttpStatusError(res.status);
   }
 
-  const json = (await res.json()) as {
+  const json = await parseJsonOrThrow<{
     candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
+  }>(res, 'Gemini');
   const text = json?.candidates?.[0]?.content?.parts?.[0]?.text;
   if (typeof text !== 'string' || !text.trim()) {
     throw new InvalidAiResponseError('Empty Gemini response');
@@ -422,9 +454,9 @@ async function callOpenAiCompatible(params: {
     throw new HttpStatusError(res.status);
   }
 
-  const json = (await res.json()) as {
+  const json = await parseJsonOrThrow<{
     choices?: Array<{ message?: { content?: string } }>;
-  };
+  }>(res, 'OpenAI');
   const text = json?.choices?.[0]?.message?.content;
   if (typeof text !== 'string' || !text.trim()) {
     throw new InvalidAiResponseError('Empty OpenAI response');
@@ -482,9 +514,9 @@ async function callAnthropic(params: {
     throw new HttpStatusError(res.status);
   }
 
-  const json = (await res.json()) as {
+  const json = await parseJsonOrThrow<{
     content?: Array<{ type?: string; text?: string }>;
-  };
+  }>(res, 'Anthropic');
   const textBlock = json?.content?.find((b) => b.type === 'text' && typeof b.text === 'string');
   const text = textBlock?.text;
   if (typeof text !== 'string' || !text.trim()) {
@@ -549,6 +581,12 @@ export async function sendAiChatMessage(
     ? sanitizeConfig({
         ...storedConfig,
         ...params.config,
+        apiKey:
+          params.config.apiKey !== undefined
+            ? params.config.apiKey
+            : providerOverridden
+              ? ''
+              : storedConfig.apiKey,
         model:
           params.config.model !== undefined
             ? params.config.model
@@ -618,6 +656,18 @@ export async function sendAiChatMessage(
       });
     }
 
+    if (!isValidSupabaseProxyUrl(supabaseUrl)) {
+      return buildFallbackResult({
+        message: params.message,
+        context: params.context,
+        provider,
+        mode,
+        model,
+        reason: 'invalid_endpoint',
+        secrets: [accessToken, supabaseAnonKey],
+      });
+    }
+
     const secrets = [accessToken, supabaseAnonKey, apiKey];
     const proxyProvider =
       provider === 'google' || provider === 'openai' || provider === 'anthropic'
@@ -654,21 +704,28 @@ export async function sendAiChatMessage(
         throw new HttpStatusError(res.status);
       }
 
-      const json = (await res.json()) as {
+      const json = await parseJsonOrThrow<{
         rawText?: string;
         provider?: AiProviderId;
         model?: string;
-      };
+      }>(res, 'proxy');
       if (typeof json?.rawText !== 'string' || !json.rawText.trim()) {
         throw new InvalidAiResponseError('Empty proxy response');
       }
 
+      const responseProvider =
+        json.provider && VALID_PROVIDERS.has(json.provider) ? json.provider : proxyProvider;
+      const responseModel =
+        typeof json.model === 'string' && isValidModelName(json.model.trim())
+          ? json.model.trim()
+          : model;
+
       const reply = parseAiChatStructuredResponse(json.rawText, params.context);
       return {
         reply,
-        provider: json.provider ?? proxyProvider,
+        provider: responseProvider,
         mode: 'cloud_proxy',
-        model: json.model ?? model,
+        model: responseModel,
         usedFallback: false,
       };
     } catch (err) {
@@ -802,7 +859,7 @@ function handleProviderError(
       detail: err.message,
     });
   }
-  if (err instanceof Error && err.name === 'AbortError') {
+  if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
     return buildFallbackResult({
       ...meta,
       reason: 'timeout',

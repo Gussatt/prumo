@@ -100,6 +100,8 @@ describe('prumo-ai-chat TypeScript compiler & Deno manifest contract', () => {
       module: ts.ModuleKind.ESNext,
       moduleResolution: ts.ModuleResolutionKind.Bundler,
       strict: true,
+      noUnusedLocals: true,
+      noUnusedParameters: true,
       noEmit: true,
       skipLibCheck: true,
       lib: ['lib.es2022.d.ts', 'lib.dom.d.ts'],
@@ -342,9 +344,103 @@ describe('prumo-ai-chat runtime contract checks', () => {
     );
 
     expect(res.status).toBe(502);
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
     const body = (await res.json()) as { error: string; detail: string };
     expect(body.detail).not.toContain(baseEnv.GEMINI_API_KEY);
     expect(body.detail).toContain('[REDACTED]');
     errSpy.mockRestore();
+  });
+
+  it('returns CORS headers on 405, 500 misconfig, 400 bad JSON, model traversal, thrown auth, and chunked 413', async () => {
+    const methodRes = await edge.handlePrumoAiChatRequest(
+      new Request('https://edge.local/prumo-ai-chat', { method: 'DELETE' }),
+      makeDeps(),
+    );
+    expect(methodRes.status).toBe(405);
+    expect(methodRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+
+    const misconfigRes = await edge.handlePrumoAiChatRequest(
+      new Request('https://edge.local/prumo-ai-chat', { method: 'POST' }),
+      makeDeps({ env: {} }),
+    );
+    expect(misconfigRes.status).toBe(500);
+    expect(misconfigRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+
+    const badJsonRes = await edge.handlePrumoAiChatRequest(
+      new Request('https://edge.local/prumo-ai-chat', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer valid-token' },
+        body: '{not-json',
+      }),
+      makeDeps(),
+    );
+    expect(badJsonRes.status).toBe(400);
+    expect(badJsonRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+
+    const dotDotModelRes = await edge.handlePrumoAiChatRequest(
+      new Request('https://edge.local/prumo-ai-chat', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer valid-token' },
+        body: JSON.stringify({ message: 'oi', model: '..' }),
+      }),
+      makeDeps(),
+    );
+    expect(dotDotModelRes.status).toBe(400);
+    expect(dotDotModelRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+
+    const thrownAuthRes = await edge.handlePrumoAiChatRequest(
+      new Request('https://edge.local/prumo-ai-chat', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer valid-token' },
+        body: JSON.stringify({ message: 'oi' }),
+      }),
+      {
+        getEnv: (key: string) => baseEnv[key],
+        createSupabaseClient: () => ({
+          auth: {
+            getUser: async () => {
+              throw new Error('Supabase Auth unreachable');
+            },
+          },
+        }),
+      },
+    );
+    expect(thrownAuthRes.status).toBe(401);
+    expect(thrownAuthRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+
+    // Chunked stream without Content-Length header exceeding MAX_BODY_BYTES
+    const encoder = new TextEncoder();
+    const chunkedStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('{"message":"'));
+        controller.enqueue(encoder.encode('x'.repeat(edge.MAX_BODY_BYTES + 10)));
+        controller.enqueue(encoder.encode('"}'));
+        controller.close();
+      },
+    });
+    const chunkedReq = new Request('https://edge.local/prumo-ai-chat', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer valid-token',
+        'Content-Type': 'application/json',
+      },
+      body: chunkedStream,
+      // @ts-expect-error duplex required by Node undici for streaming Request body
+      duplex: 'half',
+    });
+    const chunkedRes = await edge.handlePrumoAiChatRequest(chunkedReq, makeDeps());
+    expect(chunkedRes.status).toBe(413);
+    expect(chunkedRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+
+    const redacted = edge.redactSecrets(
+      'x-goog-api-key: rawGem123 x-api-key=rawAnth456 Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig',
+      ['arbitrary-secret-xyz'],
+    );
+    expect(redacted).not.toContain('rawGem123');
+    expect(redacted).not.toContain('rawAnth456');
+    expect(redacted).not.toContain('eyJhbGciOiJIUzI1NiJ9.payload.sig');
+    expect(edge.redactSecrets('leak arbitrary-secret-xyz', ['arbitrary-secret-xyz'])).toBe(
+      'leak [REDACTED]',
+    );
   });
 });

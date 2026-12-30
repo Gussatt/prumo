@@ -201,6 +201,8 @@ function getLang(ctx: AiAssistantContext): AiLanguage {
   return ctx.language === 'en' ? 'en' : 'pt';
 }
 
+const MAX_SAFE_AMOUNT = 9_999_999_999.99;
+
 function toCents(value: unknown): number {
   if (typeof value === 'boolean' || value === null || value === undefined || value === '') {
     return 0;
@@ -216,9 +218,43 @@ function toPositiveCents(value: unknown): number {
   return cents > 0 ? cents : 0;
 }
 
+function safeAddCents(a: number, b: number): number {
+  const sum = a + b;
+  return Number.isSafeInteger(sum) ? sum : a;
+}
+
 function centsToAmount(cents: number): number {
   if (!Number.isFinite(cents) || cents === 0) return 0;
   return cents / 100;
+}
+
+/**
+ * Guard around telegramReceipt.parseFlexibleAmount that rejects tiny sub-cent
+ * decimals like "0.004"/"0,004" (which upstream can misread as thousands),
+ * negative values, scientific notation, and out-of-range amounts.
+ */
+function parseSafeAmount(raw: unknown): number | null {
+  if (typeof raw === 'string') {
+    const compact = raw.replace(/R\$/gi, '').replace(/\s+/g, '');
+    if (!compact) return null;
+    if (/^-?0[.,]\d{3,}$/.test(compact)) return null;
+    if (compact.startsWith('-') || /^\d+(?:[.,]\d+)?e[+-]?\d+$/i.test(compact)) {
+      return null;
+    }
+    if (/^\d+[.,]\d{4,}$/.test(compact)) {
+      const decimal = Number(compact.replace(',', '.'));
+      if (!Number.isFinite(decimal) || decimal <= 0 || decimal > MAX_SAFE_AMOUNT) return null;
+      const rounded = Math.round(decimal * 100) / 100;
+      return rounded > 0 ? rounded : null;
+    }
+  }
+  const parsed = parseFlexibleAmount(raw);
+  if (parsed === null || !Number.isFinite(parsed) || parsed <= 0 || parsed > MAX_SAFE_AMOUNT) {
+    return null;
+  }
+  const rounded = Math.round(parsed * 100) / 100;
+  const cents = Math.round(rounded * 100);
+  return rounded > 0 && Number.isSafeInteger(cents) ? rounded : null;
 }
 
 function resolveAnchorDate(todayYmd?: string): Date {
@@ -262,28 +298,33 @@ function capitalizeFirst(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1);
 }
 
-function stripAmountTokenCheck(segment: string): string {
-  return segment
-    .replace(/R\$\s*\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?/gi, ' ')
-    .replace(/R\$\s*\d+(?:[.,]\d{1,2})?/gi, ' ')
+function hasMonetaryAmount(segment: string): boolean {
+  const trimmed = segment.trim();
+  if (!trimmed) return false;
+
+  const currencyMatches = Array.from(
+    trimmed.matchAll(/R\$\s*(-?\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|-?\d+(?:[.,]\d+)?)/gi),
+  );
+  for (const match of currencyMatches) {
+    if (parseSafeAmount(match[1]) !== null) {
+      return true;
+    }
+  }
+
+  const withoutCurrencyInstDates = trimmed
+    .replace(/R\$\s*-?\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?(?![\d.,])/gi, ' ')
+    .replace(/R\$\s*-?\d+(?:[.,]\d+)?(?![\d.,])/gi, ' ')
     .replace(/\b\d{1,2}x\b/gi, ' ')
     .replace(/\b\d{2}\/\d{2}(?:\/\d{2,4})?\b/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-}
 
-function hasMonetaryAmount(segment: string): boolean {
-  const trimmed = segment.trim();
-  if (!trimmed) return false;
-  if (/R\$\s*\d/i.test(trimmed)) return true;
-
-  const withoutInstAndDates = stripAmountTokenCheck(trimmed);
-  const matches = withoutInstAndDates.match(
-    /(?:^|\s)(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)(?=\s|$|[.,;!?])/g,
+  const matches = withoutCurrencyInstDates.match(
+    /(?:^|\s)(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d+)?)(?=\s|$|[.,;!?])/g,
   );
   if (!matches || matches.length === 0) return false;
   for (const token of matches) {
-    if (parseFlexibleAmount(token) !== null) {
+    if (parseSafeAmount(token.trim()) !== null) {
       return true;
     }
   }
@@ -294,9 +335,11 @@ function isPureModifierSegment(segment: string): boolean {
   const norm = normalizeText(segment);
   if (!norm) return true;
   if (/^\d{1,2}\s*x$/.test(norm)) return true;
-  return /^(?:no\s+cartao|no\s+credito|cartao|credito|credit|debito|pix|dinheiro|todo\s+mes|mensal|semanal|anual|hoje|ontem|today|yesterday)(?:\s+.*)?$/.test(
-    norm,
-  ) && !hasMonetaryAmount(segment);
+  return (
+    /^(?:no\s+cartao|no\s+credito|cartao|credito|credit|debito|pix|dinheiro|todo\s+mes|mensal|semanal|anual|hoje|ontem|today|yesterday)(?:\s+.*)?$/.test(
+      norm,
+    ) && !hasMonetaryAmount(segment)
+  );
 }
 
 /**
@@ -339,7 +382,11 @@ export function splitCompoundPurchaseText(text: string): string[] {
   let pendingPrefix = '';
 
   for (let i = 0; i < parts.length; i += 1) {
-    const part = parts[i];
+    const rawPart = parts[i];
+    const part =
+      i > 0 && /,\s*/.test(seps[i - 1] ?? '')
+        ? rawPart.replace(/^(?:e|and)\s+/i, '').trim()
+        : rawPart;
     const hasAmt = amountFlags[i];
     const sepBefore = i > 0 ? seps[i - 1] : '';
     const hasFutureAmount = amountFlags.slice(i + 1).some(Boolean);
@@ -390,19 +437,31 @@ export function simulateTomorrowAfterSpend(
   const safeTodayCents = Math.max(0, toCents(safeBaseline.safeToSpendToday));
   const dailyTargetCents = Math.max(0, toCents(safeBaseline.dailyTarget));
   const spentTodayCents = Math.max(0, toCents(safeBaseline.spentToday));
-  const daysRemaining = Math.max(1, Math.floor(safeBaseline.daysRemainingInMonth || 1));
-  const daysAfterToday = Math.max(0, Math.floor(safeBaseline.daysRemainingAfterToday || 0));
+
+  const rawDaysRemaining = Number(safeBaseline.daysRemainingInMonth);
+  const daysRemaining = Number.isFinite(rawDaysRemaining)
+    ? Math.max(1, Math.min(31, Math.floor(rawDaysRemaining)))
+    : 1;
+  const rawDaysAfter = Number(safeBaseline.daysRemainingAfterToday);
+  const daysAfterToday = Number.isFinite(rawDaysAfter)
+    ? Math.max(0, Math.min(30, Math.floor(rawDaysAfter)))
+    : 0;
 
   const remainingTodayCents = Math.max(0, safeTodayCents - extraCents);
 
   let tomorrowAllowanceCents: number;
   if (daysAfterToday === 0) {
-    const totalTodayCents = spentTodayCents + extraCents;
+    const totalTodayCents = safeAddCents(spentTodayCents, extraCents);
     const overspendTodayCents = Math.max(0, totalTodayCents - dailyTargetCents);
     tomorrowAllowanceCents = Math.max(0, dailyTargetCents - overspendTodayCents);
   } else if (dailyTargetCents > 0) {
-    const remainingPoolCents = dailyTargetCents * daysRemaining - spentTodayCents - extraCents;
-    tomorrowAllowanceCents = Math.max(0, Math.round(remainingPoolCents / daysAfterToday));
+    const totalBudgetCents = dailyTargetCents * daysRemaining;
+    if (!Number.isSafeInteger(totalBudgetCents)) {
+      tomorrowAllowanceCents = 0;
+    } else {
+      const remainingPoolCents = totalBudgetCents - spentTodayCents - extraCents;
+      tomorrowAllowanceCents = Math.max(0, Math.round(remainingPoolCents / daysAfterToday));
+    }
   } else {
     const remainingMonthBalanceCents = toCents(safeBaseline.projectedMonthEndBalance) - extraCents;
     tomorrowAllowanceCents = Math.max(0, Math.round(remainingMonthBalanceCents / daysAfterToday));
@@ -431,7 +490,9 @@ export function computeSafeToSpendToday(ctx: AiAssistantContext): SafeToSpendSum
   const daysRemainingInMonth = Math.max(1, daysInMonth - anchorDate.getDate() + 1);
   const daysRemainingAfterToday = Math.max(0, daysRemainingInMonth - 1);
 
-  const activeTxs = getActiveBaseTransactions(ctx.transactions);
+  const activeTxs = getActiveBaseTransactions(ctx.transactions).filter(
+    (tx) => toPositiveCents(tx.amount) > 0,
+  );
   const activeCards = getActiveCreditCards(ctx.creditCards);
 
   // Today's actual spending (based on transaction date, before cycle shifting)
@@ -440,17 +501,18 @@ export function computeSafeToSpendToday(ctx: AiAssistantContext): SafeToSpendSum
   for (const tx of todayExpanded) {
     if (!isSpendingOutflowType(tx.type)) continue;
     if (getDateKey(tx.date) !== todayYmd) continue;
-    spentTodayCents += toPositiveCents(tx.amount);
+    spentTodayCents = safeAddCents(spentTodayCents, toPositiveCents(tx.amount));
   }
 
   // Monthly cashflow projection (with credit card cycle shifting aligned with ledgerEngine)
   const shiftedTxs = applyCreditCardCycles(activeTxs, activeCards);
   const openingBaseCents = toCents(ctx.startingBalance ?? 0);
-  const priorBalanceCents = Math.round(calculateOpeningBalance(shiftedTxs, monthStart) * 100);
+  const priorBalanceCents = toCents(calculateOpeningBalance(shiftedTxs, monthStart));
   const monthExpanded = expandRecurringTransactions(shiftedTxs, monthStart, monthEnd);
 
   let currentMonthIncomeCents = 0;
   let currentMonthOutflowCents = 0;
+  let spentTodayInMonthCents = 0;
 
   for (const tx of monthExpanded) {
     const txKey = getDateKey(tx.date);
@@ -458,14 +520,20 @@ export function computeSafeToSpendToday(ctx: AiAssistantContext): SafeToSpendSum
     const cents = toPositiveCents(tx.amount);
     if (cents <= 0) continue;
     if (tx.type === 'income') {
-      currentMonthIncomeCents += cents;
+      currentMonthIncomeCents = safeAddCents(currentMonthIncomeCents, cents);
     } else if (isCashOutflowType(tx.type)) {
-      currentMonthOutflowCents += cents;
+      currentMonthOutflowCents = safeAddCents(currentMonthOutflowCents, cents);
+      if (txKey === todayYmd && isSpendingOutflowType(tx.type)) {
+        spentTodayInMonthCents = safeAddCents(spentTodayInMonthCents, cents);
+      }
     }
   }
 
-  const projectedMonthEndBalanceCents =
+  const rawProjectedCents =
     openingBaseCents + priorBalanceCents + currentMonthIncomeCents - currentMonthOutflowCents;
+  const projectedMonthEndBalanceCents = Number.isSafeInteger(rawProjectedCents)
+    ? rawProjectedCents
+    : 0;
 
   // Upcoming bills due from today through end of month
   const upcomingSummary = aggregateUpcomingBills({
@@ -479,13 +547,18 @@ export function computeSafeToSpendToday(ctx: AiAssistantContext): SafeToSpendSum
     (item) => toPositiveCents(item.amount) > 0,
   ).length;
 
-  // Daily target: explicit ctx.dailyTarget > budgetCategories > derived from month balance
+  // Daily target: explicit ctx.dailyTarget > active budgetCategories > derived from month balance
   let explicitDailyTargetCents = 0;
   if (typeof ctx.dailyTarget === 'number' && Number.isFinite(ctx.dailyTarget) && ctx.dailyTarget > 0) {
     explicitDailyTargetCents = toPositiveCents(ctx.dailyTarget);
   } else if (ctx.budgetCategories && ctx.budgetCategories.length > 0) {
-    const calc = calculateDailyBudget([...ctx.budgetCategories], daysInMonth);
-    explicitDailyTargetCents = toPositiveCents(calc.daily);
+    const activeBudgets = ctx.budgetCategories.filter(
+      (cat) => cat != null && cat.deletedAt == null && toPositiveCents(cat.monthlyAmount) > 0,
+    );
+    if (activeBudgets.length > 0) {
+      const calc = calculateDailyBudget(activeBudgets, daysInMonth);
+      explicitDailyTargetCents = toPositiveCents(calc.daily);
+    }
   }
 
   let dailyTargetCents: number;
@@ -495,7 +568,12 @@ export function computeSafeToSpendToday(ctx: AiAssistantContext): SafeToSpendSum
     dailyTargetCents = explicitDailyTargetCents;
     safeToSpendTodayCents = Math.max(0, dailyTargetCents - spentTodayCents);
   } else {
-    const discretionaryPoolCents = Math.max(0, projectedMonthEndBalanceCents + spentTodayCents);
+    // Only add back today's spending that was already deducted from currentMonthOutflowCents
+    // so credit card charges shifted into next month do not artificially inflate today's pool.
+    const discretionaryPoolCents = Math.max(
+      0,
+      safeAddCents(projectedMonthEndBalanceCents, spentTodayInMonthCents),
+    );
     dailyTargetCents = Math.round(discretionaryPoolCents / daysRemainingInMonth);
     safeToSpendTodayCents = Math.max(0, dailyTargetCents - spentTodayCents);
   }
@@ -540,15 +618,19 @@ export function computeSafeToSpendToday(ctx: AiAssistantContext): SafeToSpendSum
   };
 }
 
-function normalizeMerchantKey(raw: string): { key: string; display: string } {
+function normalizeMerchantKey(raw: string): { key: string; display: string } | null {
   let clean = (raw || '').trim();
   clean = stripInstallmentSuffix(clean);
   clean = clean.replace(SPLIT_NOTE_STRIP_RE, ' ').replace(/\s+/g, ' ').trim();
   if (!clean) {
-    return { key: '__unknown__', display: '' };
+    return null;
+  }
+  const key = normalizeText(clean);
+  if (!key) {
+    return null;
   }
   return {
-    key: normalizeText(clean),
+    key,
     display: clean,
   };
 }
@@ -597,7 +679,10 @@ export function computeSpendingBreakdown(
     if (!cat || cat.deletedAt != null) continue;
     const cents = toPositiveCents(cat.monthlyAmount);
     if (cents > 0) {
-      budgetByNormName.set(normalizeText(cat.name), cents);
+      const normCatName = normalizeText(cat.name);
+      if (normCatName) {
+        budgetByNormName.set(normCatName, cents);
+      }
       if (!budgetByTagId.has(cat.id)) {
         budgetByTagId.set(cat.id, cents);
       }
@@ -626,10 +711,10 @@ export function computeSpendingBreakdown(
     if (!isSpendingOutflowType(tx.type)) continue;
     const cents = toPositiveCents(tx.amount);
     if (cents <= 0) continue;
-    totalSpentCents += cents;
+    totalSpentCents = safeAddCents(totalSpentCents, cents);
 
     const matchedTag = tx.tagId ? tagById.get(tx.tagId) : undefined;
-    const tagKey = matchedTag ? matchedTag.id : '__untagged__';
+    const tagKey = matchedTag ? `tag:${matchedTag.id}` : 'untagged';
     let tagAcc = tagBuckets.get(tagKey);
     if (!tagAcc) {
       tagAcc = {
@@ -641,17 +726,17 @@ export function computeSpendingBreakdown(
       };
       tagBuckets.set(tagKey, tagAcc);
     }
-    tagAcc.amountCents += cents;
+    tagAcc.amountCents = safeAddCents(tagAcc.amountCents, cents);
     tagAcc.count += 1;
 
     const merchant = normalizeMerchantKey(tx.description);
-    if (merchant.key !== '__unknown__') {
+    if (merchant) {
       let mAcc = merchantBuckets.get(merchant.key);
       if (!mAcc) {
         mAcc = { display: merchant.display, amountCents: 0, count: 0 };
         merchantBuckets.set(merchant.key, mAcc);
       }
-      mAcc.amountCents += cents;
+      mAcc.amountCents = safeAddCents(mAcc.amountCents, cents);
       mAcc.count += 1;
     }
   }
@@ -659,7 +744,7 @@ export function computeSpendingBreakdown(
   let previousMonthSpentCents = 0;
   for (const tx of prevExpanded) {
     if (!isSpendingOutflowType(tx.type)) continue;
-    previousMonthSpentCents += toPositiveCents(tx.amount);
+    previousMonthSpentCents = safeAddCents(previousMonthSpentCents, toPositiveCents(tx.amount));
   }
 
   const deltaPercent =
@@ -674,8 +759,9 @@ export function computeSpendingBreakdown(
       return a.name.localeCompare(b.name);
     })
     .map((acc) => {
+      const normName = normalizeText(acc.name);
       const limitCents = acc.tagId
-        ? (budgetByTagId.get(acc.tagId) ?? budgetByNormName.get(normalizeText(acc.name)) ?? 0)
+        ? (budgetByTagId.get(acc.tagId) ?? (normName ? budgetByNormName.get(normName) : undefined) ?? 0)
         : 0;
       const budgetLimit = limitCents > 0 ? centsToAmount(limitCents) : null;
       const budgetPercent =
@@ -782,17 +868,17 @@ function extractBillQueryAndAmount(text: string): {
 
   let amountOverride: number | null = null;
   const currencyMatch = working.match(
-    /R\$\s*(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)/i,
+    /R\$\s*(-?\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|-?\d+(?:[.,]\d+)?)/i,
   );
   if (currencyMatch) {
-    amountOverride = parseFlexibleAmount(currencyMatch[1]);
+    amountOverride = parseSafeAmount(currencyMatch[1]);
     working = working.replace(currencyMatch[0], ' ');
   } else {
     const numMatch = working.match(
-      /(?:^|\s)(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)(?=\s|$|[.,!?])/,
+      /(?:^|\s)(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d+)?)(?=\s|$|[.,!?])/,
     );
     if (numMatch) {
-      amountOverride = parseFlexibleAmount(numMatch[1]);
+      amountOverride = parseSafeAmount(numMatch[1]);
       working = working.replace(numMatch[0], ' ');
     }
   }
@@ -817,14 +903,22 @@ function extractBillQueryAndAmount(text: string): {
 export function matchBillPaymentIntent(
   text: string,
   ctx: AiAssistantContext,
+  explicitAmountOverride?: number | null,
 ): BillPaymentMatchResult {
   const lang = getLang(ctx);
   const anchorDate = resolveAnchorDate(ctx.todayYmd);
   const todayYmd = toDateKey(anchorDate);
   const activeTxs = getActiveBaseTransactions(ctx.transactions);
   const activeCards = getActiveCreditCards(ctx.creditCards);
+  const activeTags = (ctx.tags ?? []).filter((t) => t != null && t.deletedAt == null);
+  const activeKeywords = (ctx.tagKeywords ?? []).filter((k) => k != null && k.deletedAt == null);
 
-  const { query, amountOverride } = extractBillQueryAndAmount(text);
+  const extracted = extractBillQueryAndAmount(text);
+  const query = extracted.query;
+  const amountOverride =
+    explicitAmountOverride !== undefined && explicitAmountOverride !== null
+      ? parseSafeAmount(explicitAmountOverride)
+      : extracted.amountOverride;
 
   // Look back 15 days (overdue) and forward 30 days (upcoming)
   const lookbackStart = toLocalNoonDate(addDays(anchorDate, -15));
@@ -876,13 +970,17 @@ export function matchBillPaymentIntent(
     }
 
     const score = query ? scoreBillMatch(query, normalizeText(title)) : 0;
-    const tagId =
-      item.tagId ??
-      findMatchingTagId(
-        title,
-        ctx.tagKeywords.map((k) => ({ tagId: k.tagId, keyword: k.keyword })),
-      );
-    const matchedTag = tagId ? ctx.tags.find((t) => t.id === tagId) : undefined;
+    const rawTagId =
+      item.tagId && activeTags.some((t) => t.id === item.tagId)
+        ? item.tagId
+        : findMatchingTagId(
+            title,
+            activeKeywords
+              .filter((k) => activeTags.some((t) => t.id === k.tagId))
+              .map((k) => ({ tagId: k.tagId, keyword: k.keyword })),
+          );
+    const matchedTag = rawTagId ? activeTags.find((t) => t.id === rawTagId) : undefined;
+    const tagId = matchedTag?.id ?? null;
 
     const draftDesc =
       item.kind === 'card_due'
@@ -1134,9 +1232,13 @@ function parseSingleNaturalPurchaseSegment(
   index: number,
 ): AiTransactionDraft | null {
   const lang = getLang(ctx);
-  const activeCards = getActiveCreditCards(ctx.creditCards);
-  const activeTags = (ctx.tags ?? []).filter((t) => t != null && t.deletedAt == null);
-  const activeKeywords = (ctx.tagKeywords ?? []).filter((k) => k != null && k.deletedAt == null);
+  const activeCards = getActiveCreditCards(ctx.creditCards).filter((c) => c.name.trim().length > 0);
+  const activeTags = (ctx.tags ?? []).filter(
+    (t) => t != null && t.deletedAt == null && t.name.trim().length > 0,
+  );
+  const activeKeywords = (ctx.tagKeywords ?? []).filter(
+    (k) => k != null && k.deletedAt == null && k.keyword.trim().length > 0,
+  );
 
   // 1. If it looks like a bank/Pix/receipt notification, try receiptTextParser first
   if (
@@ -1186,6 +1288,10 @@ function parseSingleNaturalPurchaseSegment(
     .replace(/\b(?:em|de|in)\s+(?=\d{1,2}x\b)/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+
+  if (!hasMonetaryAmount(working)) {
+    return null;
+  }
 
   // Detect explicit income / savings hints before cleaning verbs
   let inferredType: AiTransactionType = recurringInfo.isRecurring ? 'expense' : 'daily';
@@ -1507,10 +1613,10 @@ export function runLocalAssistantTurn(
     const safeToSpend = computeSafeToSpendToday(ctx);
     let simulation: TomorrowSpendSimulation | undefined;
     const simMatch = norm.match(
-      /(?:e\s+se\s+(?:eu\s+)?gastar|se\s+(?:eu\s+)?gastar|posso\s+gastar|what\s+if\s+i\s+spend|if\s+i\s+spend)\s+(?:r\$\s*)?(\d+(?:[.,]\d{1,2})?)/i,
+      /(?:e\s+se\s+(?:eu\s+)?gastar|se\s+(?:eu\s+)?gastar|posso\s+gastar|what\s+if\s+i\s+spend|if\s+i\s+spend)\s+(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d+)?)/i,
     );
     if (simMatch) {
-      const simAmount = parseFlexibleAmount(simMatch[1]);
+      const simAmount = parseSafeAmount(simMatch[1]);
       if (simAmount !== null) {
         simulation = safeToSpend.simulateTomorrowAfterSpend(simAmount);
       }
@@ -1572,6 +1678,18 @@ export function runLocalAssistantTurn(
   };
 }
 
+function sanitizePromptLabel(raw: string): string {
+  return (raw || '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+}
+
+function hasNumericOrCurrencyClaim(message: string): boolean {
+  return /R\$|\$|€|£|\d/.test(message);
+}
+
 /**
  * Build a compact, privacy-conscious system prompt for any LLM provider.
  * Includes tag names, card names, precomputed safe-to-spend and breakdown snapshots,
@@ -1581,8 +1699,10 @@ export function buildAiChatSystemPrompt(ctx: AiAssistantContext): string {
   const lang = getLang(ctx);
   const safe = computeSafeToSpendToday(ctx);
   const breakdown = computeSpendingBreakdown(ctx);
-  const activeTags = (ctx.tags ?? []).filter((t) => t != null && t.deletedAt == null);
-  const activeCards = getActiveCreditCards(ctx.creditCards);
+  const activeTags = (ctx.tags ?? []).filter(
+    (t) => t != null && t.deletedAt == null && t.name.trim().length > 0,
+  );
+  const activeCards = getActiveCreditCards(ctx.creditCards).filter((c) => c.name.trim().length > 0);
 
   const upcoming = aggregateUpcomingBills({
     transactions: getActiveBaseTransactions(ctx.transactions),
@@ -1591,20 +1711,22 @@ export function buildAiChatSystemPrompt(ctx: AiAssistantContext): string {
     windowDays: 30,
   });
 
-  const tagNames = activeTags.length > 0 ? activeTags.map((t) => t.name).join(', ') : '(none)';
-  const cardNames = activeCards.length > 0 ? activeCards.map((c) => c.name).join(', ') : '(none)';
+  const tagNames =
+    activeTags.length > 0 ? activeTags.map((t) => sanitizePromptLabel(t.name)).join(', ') : '(none)';
+  const cardNames =
+    activeCards.length > 0 ? activeCards.map((c) => sanitizePromptLabel(c.name)).join(', ') : '(none)';
   const billNames =
     upcoming.items.length > 0
       ? upcoming.items
           .slice(0, 10)
-          .map((b) => `${b.title} (${b.amount.toFixed(2)}, due ${b.dueDateKey})`)
+          .map((b) => `${sanitizePromptLabel(b.title)} (${b.amount.toFixed(2)}, due ${b.dueDateKey})`)
           .join('; ')
       : '(none)';
   const topTagSummary =
     breakdown.topTags.length > 0
       ? breakdown.topTags
           .slice(0, 5)
-          .map((t) => `${t.name}: ${t.amount.toFixed(2)}`)
+          .map((t) => `${sanitizePromptLabel(t.name)}: ${t.amount.toFixed(2)}`)
           .join(', ')
       : '(none)';
 
@@ -1682,9 +1804,13 @@ export function parseAiChatStructuredResponse(
   const lang = getLang(ctx);
   const anchorDate = resolveAnchorDate(ctx.todayYmd);
   const todayYmd = toDateKey(anchorDate);
-  const activeTags = (ctx.tags ?? []).filter((t) => t != null && t.deletedAt == null);
-  const activeKeywords = (ctx.tagKeywords ?? []).filter((k) => k != null && k.deletedAt == null);
-  const activeCards = getActiveCreditCards(ctx.creditCards);
+  const activeTags = (ctx.tags ?? []).filter(
+    (t) => t != null && t.deletedAt == null && t.name.trim().length > 0,
+  );
+  const activeKeywords = (ctx.tagKeywords ?? []).filter(
+    (k) => k != null && k.deletedAt == null && k.keyword.trim().length > 0,
+  );
+  const activeCards = getActiveCreditCards(ctx.creditCards).filter((c) => c.name.trim().length > 0);
 
   const parsed = extractJsonObject(rawText);
   if (!parsed) {
@@ -1707,19 +1833,23 @@ export function parseAiChatStructuredResponse(
 
   const llmMessage =
     typeof parsed.message === 'string' && parsed.message.trim()
-      ? parsed.message.trim()
+      ? parsed.message.trim().slice(0, 1000)
       : '';
 
   if (intent === 'safe_to_spend') {
     const safeToSpend = computeSafeToSpendToday(ctx);
     const simRaw = parsed.simulateSpendToday;
     const simAmount =
-      simRaw !== null && simRaw !== undefined ? parseFlexibleAmount(simRaw) : null;
+      simRaw !== null && simRaw !== undefined ? parseSafeAmount(simRaw) : null;
     const simulation =
       simAmount !== null ? safeToSpend.simulateTomorrowAfterSpend(simAmount) : undefined;
+    const message =
+      llmMessage && !hasNumericOrCurrencyClaim(llmMessage)
+        ? llmMessage
+        : formatSafeToSpendReply(safeToSpend, lang, simulation);
     return {
       intent,
-      message: llmMessage || formatSafeToSpendReply(safeToSpend, lang, simulation),
+      message,
       drafts: [],
       safeToSpend,
       simulation,
@@ -1731,9 +1861,13 @@ export function parseAiChatStructuredResponse(
     const rawMonth = typeof parsed.monthKey === 'string' ? parsed.monthKey.trim() : undefined;
     const validMonth = rawMonth && MONTH_KEY_RE.test(rawMonth) ? rawMonth : undefined;
     const spendingBreakdown = computeSpendingBreakdown(ctx, validMonth);
+    const message =
+      llmMessage && !hasNumericOrCurrencyClaim(llmMessage)
+        ? llmMessage
+        : formatSpendingBreakdownReply(spendingBreakdown, lang);
     return {
       intent,
-      message: llmMessage || formatSpendingBreakdownReply(spendingBreakdown, lang),
+      message,
       drafts: [],
       spendingBreakdown,
       requiresConfirmation: false,
@@ -1747,32 +1881,45 @@ export function parseAiChatStructuredResponse(
         : llmMessage;
     const billAmount =
       parsed.billAmount !== null && parsed.billAmount !== undefined
-        ? parseFlexibleAmount(parsed.billAmount)
+        ? parseSafeAmount(parsed.billAmount)
         : null;
-    const queryWithAmount =
-      billAmount !== null ? `${billQuery} ${billAmount}` : billQuery;
-    const billMatch = matchBillPaymentIntent(queryWithAmount, ctx);
+    const billMatch = matchBillPaymentIntent(billQuery, ctx, billAmount);
+    const hasMatch = Boolean(billMatch.matched && billMatch.bestMatch);
+    const message =
+      hasMatch && llmMessage && !hasNumericOrCurrencyClaim(llmMessage)
+        ? llmMessage
+        : formatBillMatchReply(billMatch, lang);
     return {
       intent,
-      message:
-        billMatch.matched && billMatch.bestMatch
-          ? llmMessage || formatBillMatchReply(billMatch, lang)
-          : formatBillMatchReply(billMatch, lang),
-      drafts: billMatch.matched && billMatch.bestMatch ? [billMatch.bestMatch.draft] : [],
+      message,
+      drafts: hasMatch && billMatch.bestMatch ? [billMatch.bestMatch.draft] : [],
       billMatch,
-      requiresConfirmation: Boolean(billMatch.matched && billMatch.bestMatch),
+      requiresConfirmation: hasMatch,
     };
   }
 
   if (intent === 'add_purchase') {
-    const normalizedPayload = parseAiReceiptResponse(
-      JSON.stringify({ items: Array.isArray(parsed.drafts) ? parsed.drafts : parsed.items ?? [] }),
-      { todayYmd, defaultType: 'daily' },
-    );
+    const rawEntries = Array.isArray(parsed.drafts)
+      ? parsed.drafts
+      : Array.isArray(parsed.items)
+        ? parsed.items
+        : [];
+    const drafts: AiTransactionDraft[] = [];
 
-    const rawDrafts = Array.isArray(parsed.drafts) ? parsed.drafts : [];
-    const drafts: AiTransactionDraft[] = normalizedPayload.items.map((item, idx) => {
-      const rawObj = (rawDrafts[idx] ?? {}) as Record<string, unknown>;
+    for (const entry of rawEntries) {
+      if (drafts.length >= 25) break;
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const rawObj = entry as Record<string, unknown>;
+      const safeAmount = parseSafeAmount(rawObj.amount);
+      if (safeAmount === null) continue;
+
+      const singleNormalized = parseAiReceiptResponse(
+        JSON.stringify({ items: [{ ...rawObj, amount: safeAmount }] }),
+        { todayYmd, defaultType: 'daily' },
+      );
+      const item = singleNormalized.items[0];
+      if (!item) continue;
+
       const resolved = resolveTagAndCard(item, {
         tags: activeTags.map((t) => ({ id: t.id, name: t.name })),
         tagKeywords: activeKeywords.map((k) => ({ tagId: k.tagId, keyword: k.keyword })),
@@ -1798,10 +1945,10 @@ export function parseAiChatStructuredResponse(
           ? (rawType as AiTransactionType)
           : 'daily';
 
-      return {
-        id: `ai-draft-${idx + 1}`,
+      drafts.push({
+        id: `ai-draft-${drafts.length + 1}`,
         description: item.description,
-        amount: item.amount,
+        amount: safeAmount,
         type: resolvedType,
         date: item.date,
         tagId: resolved.tagId,
@@ -1812,14 +1959,19 @@ export function parseAiChatStructuredResponse(
         isRecurring,
         recurringFrequency,
         confidence: item.confidence,
-      };
-    });
+      });
+    }
+
+    const message =
+      drafts.length > 0
+        ? llmMessage && !hasNumericOrCurrencyClaim(llmMessage)
+          ? llmMessage
+          : formatPurchaseDraftsReply(drafts, lang)
+        : llmMessage || buildHelpMessage(lang);
 
     return {
       intent: drafts.length > 0 ? 'add_purchase' : 'help',
-      message:
-        llmMessage ||
-        (drafts.length > 0 ? formatPurchaseDraftsReply(drafts, lang) : buildHelpMessage(lang)),
+      message,
       drafts,
       requiresConfirmation: drafts.length > 0,
     };
