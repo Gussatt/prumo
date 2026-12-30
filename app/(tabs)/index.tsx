@@ -578,8 +578,9 @@ export default function LedgerScreen() {
           </Pressable>
           <Pressable
             onPress={() => router.push('/ai-chat')}
+            hitSlop={6}
             style={({ pressed }) => [
-              styles.headerAiBtn,
+              styles.headerIconBtn,
               { opacity: pressed ? 0.65 : 1 },
             ]}
             accessibilityRole="button"
@@ -788,13 +789,6 @@ const styles = StyleSheet.create({
   headerIconBtn: {
     width: 32,
     height: 32,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerAiBtn: {
-    width: 44,
-    height: 44,
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',

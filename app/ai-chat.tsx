@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   FlatList,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -93,7 +94,13 @@ interface ChatMessage {
 }
 
 const MASK_CURRENCY_IN_TEXT_RE =
-  /-?R\$\s*\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|-?R\$\s*\d+(?:[.,]\d+)?/g;
+  /-?(?:R\$|US\$|\$|€|£)\s*-?(?:\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d+)?)/g;
+
+const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+function isValidHexColor(value: string | null | undefined): value is string {
+  return typeof value === 'string' && HEX_COLOR_RE.test(value.trim());
+}
 
 function maskMoneyInProse(text: string, hideBalances: boolean): string {
   if (!hideBalances) return text;
@@ -244,6 +251,7 @@ export default function AiChatScreen() {
   const [isSavingSettings, setIsSavingSettings] = useState(false);
 
   const mountedRef = useRef(true);
+  const chatEpochRef = useRef(0);
   const sendInFlightRef = useRef(false);
   const actionBusyRef = useRef<Set<string>>(new Set());
   const listRef = useRef<FlatList<ChatMessage>>(null);
@@ -339,6 +347,7 @@ export default function AiChatScreen() {
   }, [router]);
 
   const openSettingsModal = useCallback(() => {
+    Keyboard.dismiss();
     setDraftMode(providerConfig.mode);
     setDraftProvider(providerConfig.provider);
     setDraftModel(providerConfig.model);
@@ -355,26 +364,37 @@ export default function AiChatScreen() {
       if (nextMode === 'offline') {
         setDraftProvider('offline');
         setDraftModel(getDefaultModelForProvider('offline'));
-      } else if (draftProvider === 'offline') {
+        setDraftApiKey('');
+      } else if (
+        draftProvider === 'offline' ||
+        (nextMode === 'cloud_proxy' && draftProvider === 'custom')
+      ) {
         setDraftProvider('google');
         setDraftModel(getDefaultModelForProvider('google'));
+        setDraftApiKey(providerConfig.provider === 'google' ? providerConfig.apiKey : '');
       }
     },
-    [draftProvider],
+    [draftProvider, providerConfig.provider, providerConfig.apiKey],
   );
 
   const handleSelectDraftProvider = useCallback(
     (nextProvider: AiProviderId) => {
+      const changed = nextProvider !== draftProvider;
       setDraftProvider(nextProvider);
       setSettingsError(null);
       setDraftModel(getDefaultModelForProvider(nextProvider));
+      if (changed) {
+        setDraftApiKey('');
+      }
       if (nextProvider === 'offline') {
         setDraftMode('offline');
+      } else if (nextProvider === 'custom' && draftMode !== 'direct') {
+        setDraftMode('direct');
       } else if (draftMode === 'offline') {
         setDraftMode('direct');
       }
     },
-    [draftMode],
+    [draftMode, draftProvider],
   );
 
   const handleSaveSettings = useCallback(async () => {
@@ -392,12 +412,16 @@ export default function AiChatScreen() {
     setSettingsError(null);
     try {
       const effectiveProvider: AiProviderId = isOffline ? 'offline' : draftProvider;
+      const effectiveApiKey = isOffline ? '' : draftApiKey.trim();
       const saved = await saveAiProviderConfig({
         mode: isOffline ? 'offline' : draftMode,
         provider: effectiveProvider,
         model: draftModel.trim() || getDefaultModelForProvider(effectiveProvider),
-        apiKey: draftApiKey.trim(),
-        customEndpoint: effectiveProvider === 'custom' ? draftCustomEndpoint.trim() : '',
+        apiKey: effectiveApiKey,
+        customEndpoint:
+          !isOffline && draftMode === 'direct' && effectiveProvider === 'custom'
+            ? draftCustomEndpoint.trim()
+            : '',
       });
       if (!mountedRef.current) return;
       setProviderConfig(saved);
@@ -423,6 +447,14 @@ export default function AiChatScreen() {
 
   const handleClearApiKey = useCallback(async () => {
     if (isSavingSettings) return;
+    const clearingSavedProvider =
+      draftProvider === providerConfig.provider && Boolean(providerConfig.apiKey);
+    if (!clearingSavedProvider) {
+      setDraftApiKey('');
+      setSettingsError(null);
+      return;
+    }
+
     setIsSavingSettings(true);
     setSettingsError(null);
     try {
@@ -439,11 +471,15 @@ export default function AiChatScreen() {
         setIsSavingSettings(false);
       }
     }
-  }, [isSavingSettings, t]);
+  }, [isSavingSettings, draftProvider, providerConfig.provider, providerConfig.apiKey, t]);
 
   const handleClearChat = useCallback(() => {
+    chatEpochRef.current += 1;
+    sendInFlightRef.current = false;
+    setIsSending(false);
     setMessages([]);
     setSaveStateByMsgId({});
+    setBusyMsgIds({});
     setSimSelectionByMsgId({});
     setSelectedBillIdByMsgId({});
     prevMsgCountRef.current = 0;
@@ -455,6 +491,7 @@ export default function AiChatScreen() {
       const trimmed = raw.trim();
       if (!trimmed || sendInFlightRef.current) return;
 
+      const requestEpoch = chatEpochRef.current;
       sendInFlightRef.current = true;
       setIsSending(true);
       if (overrideText === undefined) {
@@ -480,7 +517,7 @@ export default function AiChatScreen() {
           history: historySnapshot,
           context: assistantContext,
         });
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || chatEpochRef.current !== requestEpoch) return;
 
         const assistantMsg: ChatMessage = {
           id: `assistant-${Crypto.randomUUID()}`,
@@ -492,17 +529,19 @@ export default function AiChatScreen() {
         };
         setMessages((prev) => [...prev, assistantMsg]);
       } catch {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || chatEpochRef.current !== requestEpoch) return;
         const errMsg: ChatMessage = {
           id: `assistant-${Crypto.randomUUID()}`,
           role: 'assistant',
-          text: t('aiChat.save_error'),
+          text: t('aiChat.send_error'),
         };
         setMessages((prev) => [...prev, errMsg]);
       } finally {
-        sendInFlightRef.current = false;
-        if (mountedRef.current) {
-          setIsSending(false);
+        if (chatEpochRef.current === requestEpoch) {
+          sendInFlightRef.current = false;
+          if (mountedRef.current) {
+            setIsSending(false);
+          }
         }
       }
     },
@@ -511,32 +550,42 @@ export default function AiChatScreen() {
 
   const handleSaveDrafts = useCallback(
     async (msgId: string, drafts: readonly AiTransactionDraft[]) => {
-      if (drafts.length === 0 || actionBusyRef.current.has(msgId)) return;
+      if (
+        drafts.length === 0 ||
+        actionBusyRef.current.has(msgId) ||
+        saveStateByMsgId[msgId]?.status === 'saved'
+      ) {
+        return;
+      }
+      const requestEpoch = chatEpochRef.current;
       actionBusyRef.current.add(msgId);
       setBusyMsgIds((prev) => ({ ...prev, [msgId]: true }));
 
       try {
         const createdIds = await persistDraftsToDb(drafts, user?.id ?? null);
-        if (!mountedRef.current) return;
+        if (createdIds.length === 0) {
+          throw new Error('No transactions persisted');
+        }
+        if (user) {
+          void syncNow();
+        }
+        if (!mountedRef.current || chatEpochRef.current !== requestEpoch) return;
         setSaveStateByMsgId((prev) => ({
           ...prev,
           [msgId]: { status: 'saved', savedIds: createdIds },
         }));
-        if (user) {
-          void syncNow();
-        }
         showToast({ message: t('aiChat.saved_toast') });
       } catch {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || chatEpochRef.current !== requestEpoch) return;
         showToast({ message: t('aiChat.save_error') });
       } finally {
         actionBusyRef.current.delete(msgId);
-        if (mountedRef.current) {
+        if (mountedRef.current && chatEpochRef.current === requestEpoch) {
           setBusyMsgIds((prev) => ({ ...prev, [msgId]: false }));
         }
       }
     },
-    [user, syncNow, t],
+    [saveStateByMsgId, user, syncNow, t],
   );
 
   const handleUndoSaved = useCallback(
@@ -545,26 +594,27 @@ export default function AiChatScreen() {
       if (!current || current.status !== 'saved' || current.savedIds.length === 0) return;
       if (actionBusyRef.current.has(msgId)) return;
 
+      const requestEpoch = chatEpochRef.current;
       actionBusyRef.current.add(msgId);
       setBusyMsgIds((prev) => ({ ...prev, [msgId]: true }));
 
       try {
-        await softDeleteActiveTransactions(current.savedIds);
-        if (!mountedRef.current) return;
+        const deletedIds = await softDeleteActiveTransactions(current.savedIds);
+        if (deletedIds.length > 0 && user) {
+          void syncNow();
+        }
+        if (!mountedRef.current || chatEpochRef.current !== requestEpoch) return;
         setSaveStateByMsgId((prev) => ({
           ...prev,
           [msgId]: { status: 'undone', savedIds: [] },
         }));
-        if (user) {
-          void syncNow();
-        }
         showToast({ message: t('aiChat.undone_toast') });
       } catch {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || chatEpochRef.current !== requestEpoch) return;
         showToast({ message: t('aiChat.undo_error') });
       } finally {
         actionBusyRef.current.delete(msgId);
-        if (mountedRef.current) {
+        if (mountedRef.current && chatEpochRef.current === requestEpoch) {
           setBusyMsgIds((prev) => ({ ...prev, [msgId]: false }));
         }
       }
@@ -587,8 +637,8 @@ export default function AiChatScreen() {
   const tagById = useMemo(() => {
     const map = new Map<string, string>();
     for (const tg of tags) {
-      if (tg && tg.deletedAt == null) {
-        map.set(tg.id, tg.color);
+      if (tg && tg.deletedAt == null && isValidHexColor(tg.color)) {
+        map.set(tg.id, tg.color.trim());
       }
     }
     return map;
@@ -643,7 +693,7 @@ export default function AiChatScreen() {
 
             return (
               <View
-                key={draft.id}
+                key={`${draft.id}-${idx}`}
                 style={[
                   styles.draftRow,
                   idx > 0 && {
@@ -680,7 +730,7 @@ export default function AiChatScreen() {
                     </View>
                   ) : null}
 
-                  {draft.cardName ? (
+                  {draft.type === 'credit' && draft.cardName ? (
                     <View style={[styles.metaChip, { backgroundColor: colors.surface }]}>
                       <Text style={[styles.metaChipText, { color: colors.textSecondary }]}>
                         {draft.cardName}
@@ -792,7 +842,12 @@ export default function AiChatScreen() {
   };
 
   const renderSafeToSpendCard = (msg: ChatMessage, summary: SafeToSpendSummary) => {
-    const initialSpend = msg.reply?.simulation?.spendToday ?? 0;
+    const rawInitialSpend = msg.reply?.simulation?.spendToday ?? 0;
+    const initialSpend =
+      Number.isFinite(rawInitialSpend) && rawInitialSpend >= 0 ? rawInitialSpend : 0;
+    const safeMaxSpend = Number.isFinite(summary.safeToSpendToday)
+      ? Math.max(0, summary.safeToSpendToday)
+      : 0;
     const activeSelection: SimPresetSelection = simSelectionByMsgId[msg.id] ?? {
       key:
         initialSpend === 0
@@ -804,7 +859,11 @@ export default function AiChatScreen() {
               : 'custom',
       amount: initialSpend,
     };
-    const sim = summary.simulateTomorrowAfterSpend(activeSelection.amount);
+    const safeSelectedAmount =
+      Number.isFinite(activeSelection.amount) && activeSelection.amount >= 0
+        ? activeSelection.amount
+        : 0;
+    const sim = summary.simulateTomorrowAfterSpend(safeSelectedAmount);
 
     const statusAccent =
       summary.status === 'over'
@@ -825,7 +884,7 @@ export default function AiChatScreen() {
       { key: '0', label: 'R$ 0', amount: 0 },
       { key: '50', label: 'R$ 50', amount: 50 },
       { key: '100', label: 'R$ 100', amount: 100 },
-      { key: 'max', label: t('aiChat.simulate_max'), amount: summary.safeToSpendToday },
+      { key: 'max', label: t('aiChat.simulate_max'), amount: safeMaxSpend },
     ];
 
     return (
@@ -859,7 +918,12 @@ export default function AiChatScreen() {
             <Text style={[styles.metricLabel, { color: colors.textMuted }]}>
               {t('aiChat.safe_tomorrow_label')}
             </Text>
-            <Text style={[styles.metricValue, { color: colors.textPrimary }]}>
+            <Text
+              style={[styles.metricValue, { color: colors.textPrimary }]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.8}
+            >
               {formatMoney(summary.safeToSpendTomorrow, language)}
             </Text>
           </View>
@@ -871,7 +935,12 @@ export default function AiChatScreen() {
               {t('aiChat.safe_bills_label')}
               {summary.upcomingBillsCount > 0 ? ` (${summary.upcomingBillsCount})` : ''}
             </Text>
-            <Text style={[styles.metricValue, { color: colors.textPrimary }]}>
+            <Text
+              style={[styles.metricValue, { color: colors.textPrimary }]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.8}
+            >
               {formatMoney(summary.upcomingBillsRemainingTotal, language)}
             </Text>
           </View>
@@ -884,7 +953,9 @@ export default function AiChatScreen() {
           ]}
         >
           <Text style={[styles.simTitle, { color: colors.textSecondary }]}>
-            {t('aiChat.simulate_title')}
+            {activeSelection.key === 'custom'
+              ? `${t('aiChat.simulate_title')} · ${formatMoney(safeSelectedAmount, language)}`
+              : t('aiChat.simulate_title')}
           </Text>
 
           <View style={styles.chipWrapRow}>
@@ -932,7 +1003,12 @@ export default function AiChatScreen() {
               <Text style={[styles.metricLabel, { color: colors.textMuted }]}>
                 {t('aiChat.simulate_remaining_today')}
               </Text>
-              <Text style={[styles.metricValue, { color: colors.textPrimary }]}>
+              <Text
+                style={[styles.metricValue, { color: colors.textPrimary }]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.8}
+              >
                 {formatMoney(sim.remainingToday, language)}
               </Text>
             </View>
@@ -941,7 +1017,12 @@ export default function AiChatScreen() {
               <Text style={[styles.metricLabel, { color: colors.textMuted }]}>
                 {t('aiChat.simulate_tomorrow')}
               </Text>
-              <Text style={[styles.metricValue, { color: colors.textPrimary }]}>
+              <Text
+                style={[styles.metricValue, { color: colors.textPrimary }]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.8}
+              >
                 {formatMoney(sim.tomorrowAllowance, language)}
               </Text>
             </View>
@@ -1009,7 +1090,9 @@ export default function AiChatScreen() {
                 {breakdown.topTags.map((tag) => {
                   const barColor = tag.overBudget
                     ? dangerColor
-                    : tag.color || colors.brand;
+                    : isValidHexColor(tag.color)
+                      ? tag.color.trim()
+                      : colors.brand;
                   const fillPercent =
                     tag.budgetPercent !== null
                       ? Math.min(100, Math.max(2, tag.budgetPercent))
@@ -1031,13 +1114,6 @@ export default function AiChatScreen() {
                           >
                             {tag.name}
                           </Text>
-                          {tag.overBudget ? (
-                            <View style={[styles.metaChip, { backgroundColor: overBg }]}>
-                              <Text style={[styles.metaChipText, { color: overFg }]}>
-                                {t('aiChat.breakdown_over_budget')}
-                              </Text>
-                            </View>
-                          ) : null}
                         </View>
                         <Text style={[styles.tagAmountText, { color: colors.textPrimary }]}>
                           {`${formatMoney(tag.amount, language)} · ${tag.sharePercent}%`}
@@ -1053,19 +1129,30 @@ export default function AiChatScreen() {
                         />
                       </View>
 
-                      {tag.budgetLimit !== null && tag.budgetPercent !== null ? (
-                        <Text
-                          style={[
-                            styles.budgetSubText,
-                            { color: tag.overBudget ? overFg : colors.textMuted },
-                          ]}
-                        >
-                          {interpolate(t('aiChat.breakdown_budget_progress'), {
-                            spent: formatMoney(tag.amount, language),
-                            limit: formatMoney(tag.budgetLimit, language),
-                            percent: tag.budgetPercent,
-                          })}
-                        </Text>
+                      {(tag.budgetLimit !== null && tag.budgetPercent !== null) || tag.overBudget ? (
+                        <View style={styles.chipWrapRow}>
+                          {tag.budgetLimit !== null && tag.budgetPercent !== null ? (
+                            <Text
+                              style={[
+                                styles.budgetSubText,
+                                { color: tag.overBudget ? overFg : colors.textMuted },
+                              ]}
+                            >
+                              {interpolate(t('aiChat.breakdown_budget_progress'), {
+                                spent: formatMoney(tag.amount, language),
+                                limit: formatMoney(tag.budgetLimit, language),
+                                percent: tag.budgetPercent,
+                              })}
+                            </Text>
+                          ) : null}
+                          {tag.overBudget ? (
+                            <View style={[styles.metaChip, { backgroundColor: overBg }]}>
+                              <Text style={[styles.metaChipText, { color: overFg }]}>
+                                {t('aiChat.breakdown_over_budget')}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
                       ) : null}
                     </View>
                   );
@@ -1394,6 +1481,8 @@ export default function AiChatScreen() {
       selectedBillIdByMsgId,
       tagById,
       openSettingsModal,
+      handleSaveDrafts,
+      handleUndoSaved,
       t,
     ],
   );
@@ -1436,7 +1525,7 @@ export default function AiChatScreen() {
               onPress={openSettingsModal}
               accessibilityRole="button"
               accessibilityLabel={t('aiChat.settings_a11y')}
-              hitSlop={6}
+              hitSlop={{ top: 12, bottom: 16, left: 6, right: 6 }}
             >
               <Text
                 style={[styles.headerSubtitle, { color: colors.textMuted }]}
@@ -1499,6 +1588,7 @@ export default function AiChatScreen() {
             style={styles.flex1}
             contentContainerStyle={styles.emptyScrollContent}
             keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
           >
             <View style={[styles.emptyCard, { backgroundColor: colors.cardBg }]}>
               <View style={styles.emptyTitleRow}>
@@ -1549,6 +1639,7 @@ export default function AiChatScreen() {
             style={styles.flex1}
             contentContainerStyle={styles.listContent}
             keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
             onContentSizeChange={handleContentSizeChange}
             ListFooterComponent={
               isSending ? (
@@ -1622,6 +1713,7 @@ export default function AiChatScreen() {
         <ScrollView
           contentContainerStyle={styles.modalScroll}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
         >
           <View style={styles.modalHeader}>
             <View style={styles.modalHeaderText}>
@@ -1754,8 +1846,8 @@ export default function AiChatScreen() {
                 ]}
               />
 
-              {/* Custom Base URL (only for custom provider) */}
-              {draftProvider === 'custom' && (
+              {/* Custom Base URL (only for custom provider in direct mode) */}
+              {draftMode === 'direct' && draftProvider === 'custom' && (
                 <>
                   <Text
                     style={[styles.fieldLabel, { color: colors.textSecondary, marginTop: 16 }]}
@@ -1811,7 +1903,7 @@ export default function AiChatScreen() {
                       },
                     ]}
                   />
-                  {Boolean(providerConfig.apiKey) && (
+                  {draftProvider === providerConfig.provider && Boolean(providerConfig.apiKey) && (
                     <Text style={[styles.helperHint, { color: colors.textMuted }]}>
                       {t('aiChat.api_key_saved_hint')}
                     </Text>
@@ -1826,7 +1918,12 @@ export default function AiChatScreen() {
           )}
 
           <View style={styles.modalFooterRow}>
-            {Boolean(providerConfig.apiKey || draftApiKey.trim()) && draftMode === 'direct' && !isOfflineMode ? (
+            {Boolean(
+              (draftProvider === providerConfig.provider && providerConfig.apiKey) ||
+                draftApiKey.trim(),
+            ) &&
+            draftMode === 'direct' &&
+            !isOfflineMode ? (
               <Pressable
                 onPress={() => void handleClearApiKey()}
                 disabled={isSavingSettings}
@@ -1842,7 +1939,10 @@ export default function AiChatScreen() {
                   },
                 ]}
               >
-                <Text style={[styles.secondaryActionBtnText, { color: colors.textPrimary }]}>
+                <Text
+                  style={[styles.secondaryActionBtnText, { color: colors.textPrimary }]}
+                  numberOfLines={1}
+                >
                   {t('aiChat.clear_key')}
                 </Text>
               </Pressable>
@@ -1865,7 +1965,10 @@ export default function AiChatScreen() {
               {isSavingSettings ? (
                 <ActivityIndicator size="small" color={colors.brandOn} />
               ) : (
-                <Text style={[styles.primaryActionBtnText, { color: colors.brandOn }]}>
+                <Text
+                  style={[styles.primaryActionBtnText, { color: colors.brandOn }]}
+                  numberOfLines={1}
+                >
                   {t('common.save')}
                 </Text>
               )}
@@ -2440,8 +2543,10 @@ const styles = StyleSheet.create({
   },
   modalBtnFlex: {
     flex: 1,
+    paddingHorizontal: 12,
   },
   modalBtnFlexPrimary: {
     flex: 1.4,
+    paddingHorizontal: 12,
   },
 });
