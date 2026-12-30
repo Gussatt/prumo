@@ -3,6 +3,7 @@ import type { CreditCard, Tag, Transaction } from '../db/db';
 import {
   parseMcpBankStatement,
   parseMcpQuickText,
+  parseMcpQuickTextItems,
   parseMcpReceiptText,
   queryMcpTransactions,
   type McpIngestionContext,
@@ -1344,5 +1345,48 @@ describe('Cross-cutting safety: prototype keys, non-finite amounts, and TZ stabi
     if (stmt.ok) {
       expect(stmt.items[0].dateYmd).toBe('2026-12-01');
     }
+  });
+});
+
+describe('parseMcpQuickTextItems', () => {
+  it('splits compound clauses when each clause carries a clear monetary value', () => {
+    const twoItems = parseMcpQuickTextItems('gastei 32 no uber e 18 na padaria', makeCtx());
+    expect(twoItems).toHaveLength(2);
+    expect(twoItems[0]).toMatchObject({
+      amount: 32,
+      description: 'Uber',
+      tagId: 'tag-trans',
+      type: 'daily',
+    });
+    expect(twoItems[1]).toMatchObject({
+      amount: 18,
+      description: 'Padaria',
+      tagId: 'tag-food',
+      type: 'daily',
+    });
+
+    const threeItems = parseMcpQuickTextItems('uber 32, padaria 18 e cafe 12', makeCtx());
+    expect(threeItems).toHaveLength(3);
+    expect(threeItems.map((i) => ({ amount: i.amount, description: i.description }))).toEqual([
+      { amount: 32, description: 'Uber' },
+      { amount: 18, description: 'Padaria' },
+      { amount: 12, description: 'Cafe' },
+    ]);
+  });
+
+  it('does not split single purchases containing conjunctions without separate amounts', () => {
+    const breadAndCheese = parseMcpQuickTextItems('Pão e Queijo 25', makeCtx());
+    expect(breadAndCheese).toHaveLength(1);
+    expect(breadAndCheese[0]).toMatchObject({
+      amount: 25,
+      description: 'Pão e Queijo',
+    });
+
+    const pizzaHalves = parseMcpQuickTextItems('pizza 1/2 calabresa e 1/2 mussarela 60', makeCtx());
+    expect(pizzaHalves).toHaveLength(1);
+    expect(pizzaHalves[0]).toMatchObject({
+      amount: 60,
+      description: 'Pizza 1/2 calabresa e 1/2 mussarela',
+    });
   });
 });

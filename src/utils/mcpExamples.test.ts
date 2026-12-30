@@ -47,8 +47,11 @@ const EXPECTED_TOOLS = [
   'import_bank_statement',
   'list_tags_and_cards',
   'list_transactions',
+  'get_safe_to_spend',
+  'get_spending_breakdown',
   'update_transaction',
   'undo_transactions',
+  'confirm_bill_paid',
 ] as const;
 
 const EXPECTED_RESOURCES = [
@@ -117,13 +120,13 @@ function assertValidTomlServerConfig(toml: string): void {
 }
 
 describe('MCP Examples Catalog', () => {
-  it('lists all 12 tool names, 3 resource URIs, and 2 prompt names with no duplicates', () => {
-    expect(MCP_TOOL_NAMES).toHaveLength(12);
-    expect(new Set(MCP_TOOL_NAMES).size).toBe(12);
+  it('lists all 15 tool names, 3 resource URIs, and 2 prompt names with no duplicates', () => {
+    expect(MCP_TOOL_NAMES).toHaveLength(15);
+    expect(new Set(MCP_TOOL_NAMES).size).toBe(15);
     expect([...MCP_TOOL_NAMES]).toEqual([...EXPECTED_TOOLS]);
 
     const coveredTools = new Set(MCP_TOOL_EXAMPLES.map((example) => example.tool));
-    expect(coveredTools.size).toBe(12);
+    expect(coveredTools.size).toBe(15);
     for (const toolName of EXPECTED_TOOLS) {
       expect(coveredTools.has(toolName)).toBe(true);
     }
@@ -161,7 +164,12 @@ describe('MCP Examples Catalog', () => {
   });
 
   it('assigns accurate read vs write scopes across all tool examples', () => {
-    const readOnlyTools = new Set(['list_tags_and_cards', 'list_transactions']);
+    const readOnlyTools = new Set([
+      'list_tags_and_cards',
+      'list_transactions',
+      'get_safe_to_spend',
+      'get_spending_breakdown',
+    ]);
     for (const example of MCP_TOOL_EXAMPLES) {
       const expectedScope = readOnlyTools.has(example.tool)
         ? 'transactions:read'
@@ -460,7 +468,7 @@ describe('MCP Examples Catalog', () => {
     expect(tomlBlocks).toHaveLength(1);
     assertValidTomlServerConfig(tomlBlocks[0][1]);
 
-    // Validate markdown table column counts and inline JSON payloads for all 12 tool rows
+    // Validate markdown table column counts and inline JSON payloads for all 15 tool rows
     const lines = docContent.split(/\r?\n/);
     let inTable = false;
     let expectedCols = 0;
@@ -486,6 +494,6 @@ describe('MCP Examples Catalog', () => {
       }
     }
 
-    expect(toolTableJsonCount).toBe(12);
+    expect(toolTableJsonCount).toBe(15);
   });
 });

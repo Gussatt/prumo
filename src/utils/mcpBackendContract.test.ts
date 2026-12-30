@@ -96,6 +96,7 @@ class FakeSupabase {
     tag_keywords: [],
     credit_cards: [],
     budget_categories: [],
+    user_config: [],
   };
   opts: FakeDbOptions = {};
   private seq = 1;
@@ -168,6 +169,9 @@ class FakeSupabase {
         for (const rawRow of rowsToInsert) {
           const row = { ...rawRow };
           if (!row.id) row.id = this.nextUuid();
+          if (table === 'mcp_audit_log' && !row.created_at) {
+            row.created_at = new Date(Date.now() + this.seq).toISOString();
+          }
           if (table === 'mcp_audit_log' && row.idempotency_key !== null && row.idempotency_key !== undefined) {
             const dup = store.some(
               (r) => r.user_id === row.user_id && r.idempotency_key === row.idempotency_key,
@@ -659,7 +663,7 @@ describe('prumo-mcp Edge Function TypeScript compilation & static contract', () 
     expect(authBody).toContain('last_used_at');
   });
 
-  it('declares all 12 tools, 3 resources, 2 prompts, and protocol version 2025-03-26', () => {
+  it('declares all 15 tools, 3 resources, 2 prompts, and protocol version 2025-03-26', () => {
     expect(EDGE_SOURCE).toContain("const PROTOCOL_VERSION = '2025-03-26'");
     expect(EDGE_SOURCE).toContain("'Access-Control-Allow-Headers': 'Authorization, Content-Type, Mcp-Session-Id'");
     for (const tool of [
@@ -673,8 +677,11 @@ describe('prumo-mcp Edge Function TypeScript compilation & static contract', () 
       'import_bank_statement',
       'list_tags_and_cards',
       'list_transactions',
+      'get_safe_to_spend',
+      'get_spending_breakdown',
       'update_transaction',
       'undo_transactions',
+      'confirm_bill_paid',
     ]) {
       expect(EDGE_SOURCE).toContain(`name: '${tool}'`);
     }
@@ -784,12 +791,14 @@ describe('prumo-mcp Edge Function runtime behavior & security tests', () => {
 
     const readToolsList = await (await rpcPost(handler, `Bearer ${f.readToken}`, { jsonrpc: '2.0', id: 1, method: 'tools/list' })).json();
     expect(readToolsList.result.tools.map((t: { name: string }) => t.name).sort()).toEqual([
+      'get_safe_to_spend',
+      'get_spending_breakdown',
       'list_tags_and_cards',
       'list_transactions',
     ]);
 
     const writeToolsList = await (await rpcPost(handler, `Bearer ${f.writeToken}`, { jsonrpc: '2.0', id: 1, method: 'tools/list' })).json();
-    expect(writeToolsList.result.tools).toHaveLength(10);
+    expect(writeToolsList.result.tools).toHaveLength(11);
 
     const emptyToolsList = await (await rpcPost(handler, `Bearer ${f.emptyScopeToken}`, { jsonrpc: '2.0', id: 1, method: 'tools/list' })).json();
     expect(emptyToolsList.error.code).toBe(-32001);
@@ -1103,5 +1112,216 @@ describe('prumo-mcp Edge Function runtime behavior & security tests', () => {
     ].join('\n');
     const stmtCap = await callTool(handler, f.fullToken, 'import_bank_statement', { content: csv220, dry_run: true });
     expect(stmtCap.json.result.structuredContent.total_parsed).toBe(200);
+  });
+
+  it('executes compound quick_add_text, get_safe_to_spend, get_spending_breakdown, confirm_bill_paid, and short scopes', async () => {
+    const { handler, db } = loadEdgeHandler();
+    const f = seedFixture(db);
+
+    const tagTrans = 'aaaa3333-1111-4111-8111-111111111111';
+    db.tables.tags.push({
+      id: tagTrans,
+      user_id: f.userA,
+      name: 'Transporte',
+      color: '#3B82F6',
+      calc_saldos: true,
+      calc_performance: true,
+      calc_economizado: false,
+      calc_custo_vida: true,
+      calc_diario_medio: true,
+      deleted_at: null,
+    });
+    db.tables.tag_keywords.push({
+      id: 'kw-uber-1111-4111-8111-111111111111',
+      user_id: f.userA,
+      tag_id: tagTrans,
+      keyword: 'uber',
+      deleted_at: null,
+    });
+    db.tables.budget_categories.push({
+      id: 'bcat-1111-1111-4111-8111-111111111111',
+      user_id: f.userA,
+      name: 'Diário',
+      monthly_amount: 3000,
+      deleted_at: null,
+    });
+    db.tables.user_config.push(
+      { user_id: f.userA, key: 'daily_divisor', value: '30', deleted_at: null },
+      { user_id: f.userA, key: 'tag_budgets_v1', value: JSON.stringify({ [f.tagFood]: 100 }), deleted_at: null },
+    );
+    db.tables.transactions.push(
+      {
+        id: 'inc-0001-1111-4111-8111-111111111111',
+        user_id: f.userA,
+        amount: 5000,
+        type: 'income',
+        date: '2026-12-01T12:00:00.000Z',
+        description: 'Salário',
+        tag_id: null,
+        card_id: null,
+        is_recurring: false,
+        recurring_frequency: null,
+        recurring_indefinite: true,
+        recurring_count: null,
+        installment_group_id: null,
+        installment_index: null,
+        installment_total: null,
+        updated_at: '2026-12-01T12:00:00.000Z',
+        deleted_at: null,
+      },
+      {
+        id: 'bill-0001-1111-4111-8111-111111111111',
+        user_id: f.userA,
+        amount: 120,
+        type: 'expense',
+        date: '2026-12-30T12:00:00.000Z',
+        description: 'Claro Internet',
+        tag_id: tagTrans,
+        card_id: null,
+        is_recurring: true,
+        recurring_frequency: 'monthly',
+        recurring_indefinite: true,
+        recurring_count: null,
+        installment_group_id: null,
+        installment_index: null,
+        installment_total: null,
+        updated_at: '2026-12-01T12:00:00.000Z',
+        deleted_at: null,
+      },
+      {
+        id: 'food-0001-1111-4111-8111-111111111111',
+        user_id: f.userA,
+        amount: 140,
+        type: 'daily',
+        date: '2026-12-29T12:00:00.000Z',
+        description: 'Padaria Central',
+        tag_id: f.tagFood,
+        card_id: null,
+        is_recurring: false,
+        recurring_frequency: null,
+        recurring_indefinite: true,
+        recurring_count: null,
+        installment_group_id: null,
+        installment_index: null,
+        installment_total: null,
+        updated_at: '2026-12-29T12:00:00.000Z',
+        deleted_at: null,
+      },
+    );
+
+    // 1. Compound quick_add_text dry_run then commit
+    const quickDry = await callTool(handler, f.fullToken, 'quick_add_text', {
+      text: 'gastei 32 no uber e 18 na padaria',
+      dry_run: true,
+      idempotency_key: 'remote-compound-1',
+    });
+    expect(quickDry.json.result.isError).toBe(false);
+    expect(quickDry.json.result.structuredContent).toMatchObject({
+      ok: true,
+      dry_run: true,
+      mode: 'compound',
+    });
+    expect(quickDry.json.result.structuredContent.parsed_items).toHaveLength(2);
+    expect(db.tables.transactions).toHaveLength(3);
+
+    const quickCommit = await callTool(handler, f.fullToken, 'quick_add_text', {
+      text: 'gastei 32 no uber e 18 na padaria',
+      dry_run: false,
+      idempotency_key: 'remote-compound-1',
+    });
+    expect(quickCommit.json.result.isError).toBe(false);
+    expect(quickCommit.json.result.structuredContent).toMatchObject({
+      ok: true,
+      dry_run: false,
+      mode: 'compound',
+      created_count: 2,
+    });
+    expect(db.tables.transactions).toHaveLength(5);
+
+    // 2. get_safe_to_spend with simulation
+    const safeRes = await callTool(handler, f.readToken, 'get_safe_to_spend', {
+      today: '2026-12-29',
+      simulate_spend_today: 20,
+    });
+    expect(safeRes.json.result.isError).toBe(false);
+    expect(safeRes.json.result.structuredContent).toMatchObject({
+      ok: true,
+      today: '2026-12-29',
+      month: '2026-12',
+      daily_target: 100,
+      upcoming_bills_remaining: 120,
+    });
+    expect(typeof safeRes.json.result.structuredContent.simulated_tomorrow_allowance).toBe('number');
+
+    // 3. get_spending_breakdown with over_budget_tags
+    const breakdownRes = await callTool(handler, f.readToken, 'get_spending_breakdown', {
+      month: '2026-12',
+      top_limit: 5,
+    });
+    expect(breakdownRes.json.result.isError).toBe(false);
+    expect(breakdownRes.json.result.structuredContent).toMatchObject({
+      ok: true,
+      month: '2026-12',
+    });
+    expect(breakdownRes.json.result.structuredContent.over_budget_tags).toHaveLength(1);
+
+    // 4. confirm_bill_paid dry_run -> commit -> replay -> undo last_batch
+    const billDry = await callTool(handler, f.fullToken, 'confirm_bill_paid', {
+      bill_query: 'Claro',
+      date: '2026-12-29',
+      dry_run: true,
+      idempotency_key: 'remote-claro-1',
+    });
+    expect(billDry.json.result.isError).toBe(false);
+    expect(billDry.json.result.structuredContent.matched_bill).toMatchObject({
+      kind: 'recurring',
+      title: 'Claro Internet',
+      expected_amount: 120,
+    });
+
+    const billCommit = await callTool(handler, f.fullToken, 'confirm_bill_paid', {
+      bill_query: 'Claro',
+      date: '2026-12-29',
+      dry_run: false,
+      idempotency_key: 'remote-claro-1',
+    });
+    expect(billCommit.json.result.isError).toBe(false);
+    expect(billCommit.json.result.structuredContent.replayed).toBe(false);
+    expect(db.tables.transactions).toHaveLength(6);
+
+    const billReplay = await callTool(handler, f.fullToken, 'confirm_bill_paid', {
+      bill_query: 'Claro',
+      date: '2026-12-29',
+      dry_run: false,
+      idempotency_key: 'remote-claro-1',
+    });
+    expect(billReplay.json.result.structuredContent.replayed).toBe(true);
+    expect(db.tables.transactions).toHaveLength(6);
+
+    const undoLast = await callTool(handler, f.fullToken, 'undo_transactions', {
+      last_batch: true,
+    });
+    expect(undoLast.json.result.isError).toBe(false);
+    expect(undoLast.json.result.structuredContent.undone_count).toBe(1);
+
+    // 5. Short scopes ('read', 'write') work on remote token rows too
+    const shortScopeToken = 'prm_shrt22223333444455556666777788889999aaaabbbb';
+    db.tables.mcp_tokens.push({
+      id: 'tok-short-1111-4111-8111-111111111111',
+      user_id: f.userA,
+      label: 'Short Scope Client',
+      token_prefix: shortScopeToken.slice(0, 12),
+      token_hash: sha256(shortScopeToken),
+      scopes: ['read'],
+      default_type: 'daily',
+      timezone: 'America/Sao_Paulo',
+      expires_at: new Date(Date.now() + 86400_000).toISOString(),
+      revoked_at: null,
+      last_used_at: null,
+    });
+    const shortTools = await (
+      await rpcPost(handler, `Bearer ${shortScopeToken}`, { jsonrpc: '2.0', id: 77, method: 'tools/list' })
+    ).json();
+    expect(shortTools.result.tools).toHaveLength(4);
   });
 });

@@ -144,9 +144,9 @@ args = [
 
 ## Reference: Tools, Resources & Prompts
 
-### Tools (12)
+### Tools (15)
 
-All write tools accept an optional `idempotency_key` (max 128 chars). Reusing the same `idempotency_key` replays the original audit result (`replayed: true`) instead of inserting duplicate rows (skipped when `dry_run: true`).
+All write tools accept an optional `idempotency_key` (max 128 chars). Reusing the same `idempotency_key` replays the original audit result (`replayed: true`) instead of inserting duplicate rows (skipped when `dry_run: true`). Both short scopes (`read`, `write`) and canonical scopes (`transactions:read`, `transactions:write`) are accepted.
 
 | Tool | Scope | Required Inputs | Example Payload | Idempotency |
 |---|---|---|---|---|
@@ -154,16 +154,20 @@ All write tools accept an optional `idempotency_key` (max 128 chars). Reusing th
 | `add_recurring_transaction` | `transactions:write` | `amount`, `description`, `frequency` | `{"amount":1850,"description":"Aluguel Apartamento","frequency":"monthly","type":"expense","start_date":"2026-12-05","indefinite":true}` | `idempotency_key` replays prior result |
 | `add_installment_purchase` | `transactions:write` | `amount`, `description`, `installments` | `{"amount":3600,"description":"Notebook Dell Inspiron","installments":12,"amount_mode":"total","type":"credit","card_name":"Nubank"}` | `idempotency_key` replays prior result |
 | `add_split_transaction` | `transactions:write` | `total_amount`, `description` | `{"total_amount":240,"description":"Jantar Pizzaria","mode":"equal","people_count":4,"type":"credit"}` | `idempotency_key` replays prior result |
-| `quick_add_text` | `transactions:write` | `text` | `{"text":"tênis nike 300 3x cartão","default_type":"daily"}` | `idempotency_key` replays prior result |
+| `quick_add_text` | `transactions:write` | `text` | `{"text":"gastei 32 no uber e 18 na padaria","default_type":"daily","dry_run":false}` | `idempotency_key` replays prior result |
 | `import_receipt_text` | `transactions:write` | `text` (max 25 items) | `{"text":"Compra aprovada no cartão Nubank de R$ 47,90 em PADARIA ESTRELA em 08/12/2026","dry_run":false}` | `idempotency_key` replays prior result |
 | `batch_add_transactions` | `transactions:write` | `items` (1–50) | `{"items":[{"amount":189.4,"description":"Supermercado","type":"daily","date":"2026-12-07"}]}` | `idempotency_key` replays prior result |
 | `import_bank_statement` | `transactions:write` | `content` (CSV/OFX, max 200 rows) | `{"content":"Data,Valor,Identificador,Descrição\n06/12/2026,-45.90,nu-1,Padaria","skip_duplicates":true,"dry_run":true}` | `idempotency_key` + intra-file/DB deduplication |
 | `list_tags_and_cards` | `transactions:read` | — | `{"include_keywords":true}` | Read-only |
 | `list_transactions` | `transactions:read` | — | `{"start_date":"2026-12-01","end_date":"2026-12-31","type":"credit","search":"padaria","limit":25}` | Read-only |
+| `get_safe_to_spend` | `transactions:read` | — | `{"today":"2026-12-29","simulate_spend_today":45}` | Read-only |
+| `get_spending_breakdown` | `transactions:read` | — | `{"month":"2026-12","top_limit":5}` | Read-only |
 | `update_transaction` | `transactions:write` | `transaction_id` | `{"transaction_id":"7d9c2a10-4b3e-4f8a-9c1d-2e5f6a7b8c9d","amount":52.4,"tag_name":"Alimentação"}` | `idempotency_key` replays prior result |
-| `undo_transactions` | `transactions:write` | `audit_log_id` or `transaction_ids` (max 100) | `{"audit_log_id":"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"}` | `idempotency_key` + safe repeat (`already_undone`) |
+| `undo_transactions` | `transactions:write` | `audit_log_id`, `transaction_ids`, or `last_batch` | `{"audit_log_id":"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"}` | `idempotency_key` + safe repeat (`already_undone`) |
+| `confirm_bill_paid` | `transactions:write` | `bill_query` | `{"bill_query":"Claro","date":"2026-12-29","dry_run":true}` | `idempotency_key` replays prior result |
 
 > **Search note:** Remote Streamable HTTP (`prumo-mcp`) applies `search` as a case-insensitive `description` substring match (`ILIKE`). Structured filter syntax (such as `type:credit month:2026-12 >=50 padaria`) is supported by local Prumo search (`parseSearchFilters`).
+> **Compound quick text:** Both local stdio and remote `quick_add_text` split multi-item sentences when each clause carries a clear monetary value (e.g. `"gastei 32 no uber e 18 na padaria"` -> 2 transactions) without breaking single descriptions like `"Pão e Queijo 25"`.
 
 ### Resources (3) — requires `transactions:read`
 

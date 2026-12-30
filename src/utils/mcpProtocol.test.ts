@@ -69,7 +69,9 @@ const CARDS: CreditCard[] = [
 
 function createTestHarness(options?: {
   transactions?: Transaction[];
-  allowedScopes?: Array<'read' | 'write'>;
+  allowedScopes?: Array<'read' | 'write' | 'transactions:read' | 'transactions:write'>;
+  budgetCategories?: Array<{ id: string; name: string; monthlyAmount: number }>;
+  config?: Array<{ key: string; value: string }>;
 }) {
   let seq = 0;
   const store = createInMemoryMcpStore({
@@ -78,6 +80,8 @@ function createTestHarness(options?: {
     tags: TAGS,
     tagKeywords: TAG_KEYWORDS,
     creditCards: CARDS,
+    budgetCategories: options?.budgetCategories ?? [],
+    config: options?.config ?? [],
     transactions: options?.transactions ?? [],
   });
 
@@ -147,7 +151,7 @@ describe('mcpProtocol', () => {
 
       const toolsList = await server.handleMessage({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
       const tools = (toolsList?.result as { tools: typeof PRUMO_MCP_TOOLS }).tools;
-      expect(tools).toHaveLength(12);
+      expect(tools).toHaveLength(15);
       expect(tools.map((t) => t.name)).toEqual([
         'add_transaction',
         'add_recurring_transaction',
@@ -161,6 +165,9 @@ describe('mcpProtocol', () => {
         'list_transactions',
         'update_transaction',
         'undo_transactions',
+        'get_safe_to_spend',
+        'get_spending_breakdown',
+        'confirm_bill_paid',
       ]);
 
       const resList = await server.handleMessage({ jsonrpc: '2.0', id: 4, method: 'resources/list' });
@@ -793,7 +800,12 @@ describe('mcpProtocol', () => {
         method: 'tools/list',
       });
       const roTools = (roToolsRes?.result as { tools: typeof PRUMO_MCP_TOOLS }).tools;
-      expect(roTools.map((t) => t.name)).toEqual(['list_tags_and_cards', 'list_transactions']);
+      expect(roTools.map((t) => t.name)).toEqual([
+        'list_tags_and_cards',
+        'list_transactions',
+        'get_safe_to_spend',
+        'get_spending_breakdown',
+      ]);
 
       const { server: writeOnly } = createTestHarness({ allowedScopes: ['write'] });
       const woToolsRes = await writeOnly.handleMessage({
@@ -802,8 +814,9 @@ describe('mcpProtocol', () => {
         method: 'tools/list',
       });
       const woTools = (woToolsRes?.result as { tools: typeof PRUMO_MCP_TOOLS }).tools;
-      expect(woTools).toHaveLength(10);
+      expect(woTools).toHaveLength(11);
       expect(woTools.some((t) => t.name === 'list_transactions')).toBe(false);
+      expect(woTools.some((t) => t.name === 'get_safe_to_spend')).toBe(false);
 
       const woListTx = parseToolPayload(
         await writeOnly.handleMessage({
@@ -1191,6 +1204,353 @@ describe('mcpProtocol', () => {
       expect(p2Text).toContain('import_bank_statement');
       expect(p2Text).toContain('Nubank');
       expect(p2Text).toContain('undo_transactions');
+    });
+  });
+
+  describe('Unified cross-device contract & Q&A/bill-confirm tools', () => {
+    it('accepts canonical transactions:read and transactions:write scopes and canonical snake_case args', async () => {
+      const { server: roServer } = createTestHarness({ allowedScopes: ['transactions:read'] });
+      const roList = await roServer.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+      expect((roList?.result as { tools: typeof PRUMO_MCP_TOOLS }).tools).toHaveLength(4);
+
+      const { server, store } = createTestHarness({
+        allowedScopes: ['transactions:read', 'transactions:write'],
+      });
+
+      const added = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: {
+            name: 'add_transaction',
+            arguments: {
+              amount: 42.5,
+              description: 'Padaria Central',
+              type: 'credit',
+              date: '2026-12-29',
+              tag_name: 'Alimentação',
+              card_name: 'Nubank',
+              idempotency_key: 'snake-add-1',
+            },
+          },
+        }),
+      );
+      expect(added.isError).toBe(false);
+      expect(added.data.transaction).toMatchObject({
+        amount: 42.5,
+        tagId: 'tag-food',
+        cardId: 'card-nu',
+      });
+      const createdId = (added.data.transaction as { id: string }).id;
+
+      const updated = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: {
+            name: 'update_transaction',
+            arguments: {
+              transaction_id: createdId,
+              amount: 49.9,
+              tag_name: 'Alimentação',
+            },
+          },
+        }),
+      );
+      expect(updated.isError).toBe(false);
+      expect(updated.data.transaction).toMatchObject({ id: createdId, amount: 49.9 });
+
+      const listed = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 4,
+          method: 'tools/call',
+          params: {
+            name: 'list_transactions',
+            arguments: {
+              start_date: '2026-12-01',
+              end_date: '2026-12-31',
+              tag_id: 'tag-food',
+              card_id: 'card-nu',
+            },
+          },
+        }),
+      );
+      expect(listed.isError).toBe(false);
+      expect((listed.data.hits as unknown[]).length).toBe(1);
+
+      const undone = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 5,
+          method: 'tools/call',
+          params: {
+            name: 'undo_transactions',
+            arguments: { last_batch: true },
+          },
+        }),
+      );
+      expect(undone.isError).toBe(false);
+      expect(undone.data.deletedIds).toEqual([createdId]);
+      expect(store.exportBackup().transactions[0].deletedAt).not.toBeNull();
+    });
+
+    it('supports compound quick_add_text with dry_run preview and multi-item commit', async () => {
+      const { server, store } = createTestHarness();
+
+      const dryRes = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: 'quick_add_text',
+            arguments: {
+              text: 'gastei 32 no uber e 18 na padaria',
+              default_type: 'daily',
+              dry_run: true,
+              idempotency_key: 'compound-key-1',
+            },
+          },
+        }),
+      );
+      expect(dryRes.isError).toBe(false);
+      expect(dryRes.data.dry_run).toBe(true);
+      expect(dryRes.data.mode).toBe('compound');
+      expect(dryRes.data.parsed_items).toHaveLength(2);
+      expect(store.exportBackup().transactions).toHaveLength(0);
+
+      const commitRes = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: {
+            name: 'quick_add_text',
+            arguments: {
+              text: 'gastei 32 no uber e 18 na padaria',
+              default_type: 'daily',
+              dry_run: false,
+              idempotency_key: 'compound-key-1',
+            },
+          },
+        }),
+      );
+      expect(commitRes.isError).toBe(false);
+      expect(commitRes.data.mode).toBe('compound');
+      expect(commitRes.data.created_count).toBe(2);
+      expect(store.exportBackup().transactions).toHaveLength(2);
+      expect(store.exportBackup().transactions.map((t) => ({ desc: t.description, amt: t.amount, tag: t.tagId }))).toEqual([
+        { desc: 'Uber', amt: 32, tag: 'tag-trans' },
+        { desc: 'Padaria', amt: 18, tag: 'tag-food' },
+      ]);
+    });
+
+    it('computes get_safe_to_spend and get_spending_breakdown accurately', async () => {
+      const { server } = createTestHarness({
+        budgetCategories: [{ id: 'b-1', name: 'Diário', monthlyAmount: 3000 }],
+        config: [
+          { key: 'daily_divisor', value: '30' },
+          { key: 'tag_budgets_v1', value: JSON.stringify({ 'tag-food': 200 }) },
+        ],
+        transactions: [
+          {
+            id: 'tx-inc',
+            amount: 5000,
+            type: 'income',
+            date: '2026-12-01T12:00:00.000Z',
+            description: 'Salário',
+            tagId: '',
+            isRecurring: false,
+            updatedAt: '2026-12-01T12:00:00.000Z',
+            deletedAt: null,
+          },
+          {
+            id: 'tx-bill',
+            amount: 120,
+            type: 'expense',
+            date: '2026-12-30T12:00:00.000Z',
+            description: 'Claro Internet',
+            tagId: '',
+            isRecurring: true,
+            recurringFrequency: 'monthly',
+            recurringIndefinite: true,
+            updatedAt: '2026-12-01T12:00:00.000Z',
+            deletedAt: null,
+          },
+          {
+            id: 'tx-today',
+            amount: 40,
+            type: 'daily',
+            date: '2026-12-29T12:00:00.000Z',
+            description: 'Padaria Estrela',
+            tagId: 'tag-food',
+            isRecurring: false,
+            updatedAt: '2026-12-29T12:00:00.000Z',
+            deletedAt: null,
+          },
+          {
+            id: 'tx-prev-month',
+            amount: 300,
+            type: 'daily',
+            date: '2026-11-15T12:00:00.000Z',
+            description: 'Restaurante',
+            tagId: 'tag-food',
+            isRecurring: false,
+            updatedAt: '2026-11-15T12:00:00.000Z',
+            deletedAt: null,
+          },
+        ],
+      });
+
+      const safeRes = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: 'get_safe_to_spend',
+            arguments: { today: '2026-12-29', simulate_spend_today: 20 },
+          },
+        }),
+      );
+      expect(safeRes.isError).toBe(false);
+      expect(safeRes.data).toMatchObject({
+        ok: true,
+        today: '2026-12-29',
+        month: '2026-12',
+        days_remaining_in_month: 3,
+        spent_today: 40,
+        daily_target: 100,
+        upcoming_bills_remaining: 120,
+        safe_to_spend_today: 60,
+        safe_to_spend_tomorrow: 130,
+        simulated_tomorrow_allowance: 120,
+        status: 'on_track',
+      });
+
+      const breakdownRes = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: {
+            name: 'get_spending_breakdown',
+            arguments: { month: '2026-12', top_limit: 5 },
+          },
+        }),
+      );
+      expect(breakdownRes.isError).toBe(false);
+      expect(breakdownRes.data).toMatchObject({
+        ok: true,
+        month: '2026-12',
+        total_spent: 160,
+        previous_month_spent: 300,
+      });
+      expect((breakdownRes.data.top_tags as Array<{ tag_name: string }>).length).toBeGreaterThanOrEqual(1);
+      expect((breakdownRes.data.top_merchants as Array<{ merchant: string }>)[0].merchant).toBe('Claro Internet');
+    });
+
+    it('matches bills with confirm_bill_paid, supports dry_run, idempotency, and audit_log_id undo', async () => {
+      const { server, store } = createTestHarness({
+        transactions: [
+          {
+            id: 'bill-claro',
+            amount: 119.9,
+            type: 'expense',
+            date: '2026-12-30T12:00:00.000Z',
+            description: 'Claro Fibra',
+            tagId: 'tag-trans',
+            isRecurring: true,
+            recurringFrequency: 'monthly',
+            recurringIndefinite: true,
+            updatedAt: '2026-12-01T12:00:00.000Z',
+            deletedAt: null,
+          },
+        ],
+      });
+
+      const preview = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: 'confirm_bill_paid',
+            arguments: {
+              bill_query: 'Claro',
+              dry_run: true,
+              idempotency_key: 'confirm-claro-1',
+            },
+          },
+        }),
+      );
+      expect(preview.isError).toBe(false);
+      expect(preview.data.dry_run).toBe(true);
+      expect(preview.data.matched_bill).toMatchObject({
+        kind: 'recurring',
+        title: 'Claro Fibra',
+        expected_amount: 119.9,
+      });
+      expect(store.exportBackup().transactions).toHaveLength(1);
+
+      const commit = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: {
+            name: 'confirm_bill_paid',
+            arguments: {
+              bill_query: 'Claro',
+              dry_run: false,
+              idempotency_key: 'confirm-claro-1',
+            },
+          },
+        }),
+      );
+      expect(commit.isError).toBe(false);
+      expect(commit.data.dry_run).toBe(false);
+      expect(commit.data.audit_log_id).toBeTruthy();
+      expect(store.exportBackup().transactions).toHaveLength(2);
+
+      // Idempotent replay does not insert another row
+      const replay = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: {
+            name: 'confirm_bill_paid',
+            arguments: {
+              bill_query: 'Claro',
+              dry_run: false,
+              idempotency_key: 'confirm-claro-1',
+            },
+          },
+        }),
+      );
+      expect(replay.isError).toBe(false);
+      expect(replay.data.replayed).toBe(true);
+      expect(store.exportBackup().transactions).toHaveLength(2);
+
+      // Undo via audit_log_id
+      const undo = parseToolPayload(
+        await server.handleMessage({
+          jsonrpc: '2.0',
+          id: 4,
+          method: 'tools/call',
+          params: {
+            name: 'undo_transactions',
+            arguments: { audit_log_id: commit.data.audit_log_id },
+          },
+        }),
+      );
+      expect(undo.isError).toBe(false);
+      expect(undo.data.undone_count).toBe(1);
+      expect(store.exportBackup().transactions[1].deletedAt).not.toBeNull();
     });
   });
 });

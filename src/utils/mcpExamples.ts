@@ -11,8 +11,11 @@ export type McpToolName =
   | 'import_bank_statement'
   | 'list_tags_and_cards'
   | 'list_transactions'
+  | 'get_safe_to_spend'
+  | 'get_spending_breakdown'
   | 'update_transaction'
-  | 'undo_transactions';
+  | 'undo_transactions'
+  | 'confirm_bill_paid';
 
 export type McpResourceUri =
   | 'prumo://tags'
@@ -87,8 +90,11 @@ export const MCP_TOOL_NAMES: readonly McpToolName[] = [
   'import_bank_statement',
   'list_tags_and_cards',
   'list_transactions',
+  'get_safe_to_spend',
+  'get_spending_breakdown',
   'update_transaction',
   'undo_transactions',
+  'confirm_bill_paid',
 ] as const;
 
 export const MCP_RESOURCE_URIS: readonly McpResourceUri[] = [
@@ -272,6 +278,19 @@ export const MCP_TOOL_EXAMPLES: readonly McpToolExample[] = [
       expectedInstallments: null,
       expectedTagId: null,
       expectedCardId: null,
+    },
+  },
+  {
+    tool: 'quick_add_text',
+    title: 'Compound multi-purchase natural text (PT-BR)',
+    description:
+      'Splits a natural-language sentence with multiple monetary clauses into categorized transactions in one call.',
+    scope: 'transactions:write',
+    payload: {
+      text: 'gastei 32 no uber e 18 na padaria',
+      default_type: 'daily',
+      dry_run: false,
+      idempotency_key: 'mcp-ex-quick-compound-001',
     },
   },
   {
@@ -501,6 +520,55 @@ export const MCP_TOOL_EXAMPLES: readonly McpToolExample[] = [
     payload: {
       audit_log_id: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d',
       idempotency_key: 'mcp-ex-undo-001',
+    },
+  },
+  {
+    tool: 'get_safe_to_spend',
+    title: 'Daily safe-to-spend allowance & simulation (PT-BR)',
+    description:
+      'Answers "quanto posso gastar hoje?" with today allowance, tomorrow projection, remaining bills, and optional spend simulation.',
+    scope: 'transactions:read',
+    payload: {
+      today: '2026-12-29',
+      simulate_spend_today: 45,
+    },
+  },
+  {
+    tool: 'get_spending_breakdown',
+    title: 'Monthly spending breakdown by tags & merchants (EN)',
+    description:
+      'Returns top spending tags with budget usage, top merchants, over-budget alerts, and month-over-month delta.',
+    scope: 'transactions:read',
+    payload: {
+      month: '2026-12',
+      top_limit: 5,
+    },
+  },
+  {
+    tool: 'confirm_bill_paid',
+    title: 'Preview recurring utility bill payment (PT-BR)',
+    description:
+      'Matches an upcoming or overdue recurring bill by name and previews the settlement expense without writing while dry_run is true.',
+    scope: 'transactions:write',
+    payload: {
+      bill_query: 'Claro',
+      date: '2026-12-29',
+      dry_run: true,
+      idempotency_key: 'mcp-ex-confirm-bill-preview-001',
+    },
+  },
+  {
+    tool: 'confirm_bill_paid',
+    title: 'Confirm credit card statement payment (EN)',
+    description:
+      'Confirms and records a credit card bill payment with an explicit amount and idempotency protection.',
+    scope: 'transactions:write',
+    payload: {
+      bill_query: 'Nubank',
+      amount: 980.4,
+      date: '2026-12-29',
+      dry_run: false,
+      idempotency_key: 'mcp-ex-confirm-bill-commit-001',
     },
   },
 ];

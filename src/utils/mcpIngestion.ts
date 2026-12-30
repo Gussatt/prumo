@@ -409,17 +409,88 @@ function extractQuickTextCues(
   };
 }
 
-export function parseMcpQuickText(
-  text: string,
-  ctx: McpIngestionContext,
-): McpQuickTextResult | null {
-  if (typeof text !== 'string') return null;
-  const rawTrimmed = text.trim();
-  const normalized = rawTrimmed.normalize('NFC');
-  if (!normalized || normalized.startsWith('/')) return null;
+const LEADING_VERB_RE = /^(?:gastei|paguei|comprei|recebi|transferi|spent|paid|bought)\b\s*/i;
+const LEADING_PREP_ALWAYS_RE = /^(?:no|na|nos|nas|em|com|para|pro|pra|at|on|in|for|with)\b\s+/i;
+const LEADING_PREP_GENITIVE_RE = /^(?:de|do|da|dos|das)\b\s+/i;
+const TRAILING_PREP_RE = /\s+\b(?:no|na|nos|nas|em|de|do|da|dos|das|com|para|pro|pra|at|on|in|for|with)$/i;
 
-  const safeCtx = sanitizeContext(ctx);
-  if (!isValidDateKey(safeCtx.todayYmd)) return null;
+function cleanQuickTextDescription(
+  rawDesc: string,
+  amountWasBeforeRemainingText: boolean,
+): string {
+  let working = rawDesc.trim();
+  if (!working) return '';
+
+  const withoutCurrency = working
+    .replace(/\b(?:reais|real|brl)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (withoutCurrency) {
+    working = withoutCurrency;
+  }
+
+  let hadLeadingVerb = false;
+  const verbMatch = working.match(LEADING_VERB_RE);
+  if (verbMatch) {
+    const rest = working.slice(verbMatch[0].length).trim();
+    if (!rest) return '';
+    working = rest;
+    hadLeadingVerb = true;
+  }
+
+  for (let i = 0; i < 2; i += 1) {
+    const alwaysPrep = working.match(LEADING_PREP_ALWAYS_RE);
+    if (alwaysPrep) {
+      const rest = working.slice(alwaysPrep[0].length).trim();
+      if (!rest) return '';
+      working = rest;
+      continue;
+    }
+    if (hadLeadingVerb || amountWasBeforeRemainingText) {
+      const genitivePrep = working.match(LEADING_PREP_GENITIVE_RE);
+      if (genitivePrep) {
+        const rest = working.slice(genitivePrep[0].length).trim();
+        if (!rest) return '';
+        working = rest;
+        continue;
+      }
+    }
+    break;
+  }
+
+  const trailingMatch = working.match(TRAILING_PREP_RE);
+  if (trailingMatch) {
+    const trimmed = working.slice(0, working.length - trailingMatch[0].length).trim();
+    if (trimmed) {
+      working = trimmed;
+    }
+  }
+
+  working = working.replace(/^[-–—:,\s]+|[-–—:,\s]+$/g, '').trim();
+  if (!working) return '';
+  return working.charAt(0).toUpperCase() + working.slice(1);
+}
+
+function wasAmountBeforeRemainingText(safeText: string, amount: number): boolean {
+  const firstAlpha = safeText.search(/[A-Za-zÀ-ÿ]/);
+  const firstAmountMatch = safeText.match(
+    /(?:^|\s)(?:R\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)(?=\s|$)/i,
+  );
+  if (!firstAmountMatch || firstAmountMatch.index === undefined) return false;
+  const firstAmount = parseFlexibleAmount(firstAmountMatch[1]);
+  if (firstAmount === null || Math.abs(firstAmount - amount) > 0.001) return false;
+  if (firstAlpha < 0) return true;
+  const leadSlice = safeText.slice(0, firstAmountMatch.index).trim();
+  return firstAmountMatch.index <= firstAlpha || LEADING_VERB_RE.test(leadSlice);
+}
+
+function parseSingleMcpQuickText(
+  text: string,
+  safeCtx: SanitizedContext,
+  rawOriginal: string,
+): McpQuickTextResult | null {
+  const normalized = text.trim().normalize('NFC');
+  if (!normalized || normalized.startsWith('/')) return null;
 
   const { cleanedText, dateYmd, recurring, split } = extractQuickTextCues(
     normalized,
@@ -446,7 +517,16 @@ export function parseMcpQuickText(
     return null;
   }
 
-  const resolved = resolveTagAndCard(parsed, {
+  const amountBeforeText = wasAmountBeforeRemainingText(safeText, parsed.amount);
+  const cleanedDescription = cleanQuickTextDescription(parsed.description, amountBeforeText);
+  if (!cleanedDescription) return null;
+
+  const cleanedParsed: ExtractedPurchaseItem = {
+    ...parsed,
+    description: cleanedDescription,
+  };
+
+  const resolved = resolveTagAndCard(cleanedParsed, {
     tags: safeCtx.activeTags,
     tagKeywords: safeCtx.activeKeywords,
     creditCards: safeCtx.activeCards,
@@ -457,19 +537,112 @@ export function parseMcpQuickText(
   const cardName = resolvedType === 'credit' ? resolved.cardName : null;
 
   return {
-    amount: Math.round(parsed.amount * 100) / 100,
-    description: parsed.description,
-    dateYmd: parsed.date,
+    amount: Math.round(cleanedParsed.amount * 100) / 100,
+    description: cleanedParsed.description,
+    dateYmd: cleanedParsed.date,
     type: resolvedType,
     tagId: resolved.tagId,
     tagName: resolved.tagName,
     cardId,
     cardName,
-    installments: parsed.installments ?? null,
+    installments: cleanedParsed.installments ?? null,
     recurring,
     split,
-    rawText: rawTrimmed,
+    rawText: rawOriginal,
   };
+}
+
+export function parseMcpQuickText(
+  text: string,
+  ctx: McpIngestionContext,
+): McpQuickTextResult | null {
+  if (typeof text !== 'string') return null;
+  const rawTrimmed = text.trim();
+  if (!rawTrimmed || rawTrimmed.startsWith('/')) return null;
+
+  const safeCtx = sanitizeContext(ctx);
+  if (!isValidDateKey(safeCtx.todayYmd)) return null;
+
+  return parseSingleMcpQuickText(rawTrimmed, safeCtx, rawTrimmed);
+}
+
+const COMPOUND_CLAUSE_SEP_RE = /(?:\r?\n+|;\s*|,\s+(?:(?:e|and)\s+)?|\s+(?:e|and)\s+)/gi;
+const MAX_COMPOUND_QUICK_ITEMS = 25;
+
+export function parseMcpQuickTextItems(
+  text: string,
+  ctx: McpIngestionContext,
+): McpQuickTextResult[] {
+  if (typeof text !== 'string') return [];
+  const rawTrimmed = text.trim();
+  if (!rawTrimmed || rawTrimmed.startsWith('/')) return [];
+
+  const safeCtx = sanitizeContext(ctx);
+  if (!isValidDateKey(safeCtx.todayYmd)) return [];
+
+  const normalized = rawTrimmed.normalize('NFC');
+  const parts: string[] = [];
+  const seps: string[] = [];
+  let lastIdx = 0;
+
+  COMPOUND_CLAUSE_SEP_RE.lastIndex = 0;
+  for (
+    let match = COMPOUND_CLAUSE_SEP_RE.exec(normalized);
+    match !== null;
+    match = COMPOUND_CLAUSE_SEP_RE.exec(normalized)
+  ) {
+    parts.push(normalized.slice(lastIdx, match.index));
+    seps.push(match[0]);
+    lastIdx = match.index + match[0].length;
+  }
+  parts.push(normalized.slice(lastIdx));
+
+  if (parts.length >= 2) {
+    const mergedClauses: string[] = [];
+    let current = parts[0].trim();
+
+    for (let i = 1; i < parts.length; i += 1) {
+      const nextPart = parts[i].trim();
+      const currentParsed = current
+        ? parseSingleMcpQuickText(current, safeCtx, current)
+        : null;
+      if (!currentParsed) {
+        current = current ? `${current}${seps[i - 1]}${nextPart}` : nextPart;
+      } else {
+        mergedClauses.push(current);
+        current = nextPart;
+      }
+    }
+
+    if (current) {
+      const lastParsed = parseSingleMcpQuickText(current, safeCtx, current);
+      if (lastParsed) {
+        mergedClauses.push(current);
+      } else if (mergedClauses.length > 0) {
+        mergedClauses[mergedClauses.length - 1] =
+          `${mergedClauses[mergedClauses.length - 1]} ${current}`.trim();
+      }
+    }
+
+    if (mergedClauses.length >= 2) {
+      const results: McpQuickTextResult[] = [];
+      let allValid = true;
+      for (const clause of mergedClauses.slice(0, MAX_COMPOUND_QUICK_ITEMS)) {
+        const parsedClause = parseSingleMcpQuickText(clause, safeCtx, clause);
+        if (!parsedClause) {
+          allValid = false;
+          break;
+        }
+        results.push(parsedClause);
+      }
+      if (allValid && results.length >= 2) {
+        return results;
+      }
+    }
+  }
+
+  const single = parseSingleMcpQuickText(normalized, safeCtx, rawTrimmed);
+  return single ? [single] : [];
 }
 
 const SUMMARY_LINE_RE =
@@ -956,7 +1129,7 @@ export function parseMcpBankStatement(
 }
 
 export function queryMcpTransactions(
-  params: McpTransactionQueryParams,
+  params: McpTransactionQueryParams & { offset?: number },
   ctx: McpIngestionContext,
 ): McpTransactionQueryResult {
   if (params.fromDate !== undefined && !isValidDateKey(params.fromDate)) {
@@ -989,6 +1162,7 @@ export function queryMcpTransactions(
 
   const safeCtx = sanitizeContext(ctx);
   const limit = clampInt(params.limit, DEFAULT_QUERY_LIMIT, 1, MAX_QUERY_LIMIT);
+  const offset = clampInt(params.offset, 0, 0, 10_000);
   const trimmedQuery = (params.query ?? '').trim();
 
   const matchesOptionalFilters = (tx: Transaction): boolean => {
@@ -1030,11 +1204,12 @@ export function queryMcpTransactions(
 
     const filteredHits = rawHits.filter((hit) => matchesOptionalFilters(hit.transaction));
     const totalMatched = filteredHits.length;
+    const paged = filteredHits.slice(offset, offset + limit);
     return {
       ok: true,
-      hits: filteredHits.slice(0, limit),
+      hits: paged,
       totalMatched,
-      truncated: totalMatched > limit,
+      truncated: offset + paged.length < totalMatched,
     };
   }
 
@@ -1054,7 +1229,8 @@ export function queryMcpTransactions(
   });
 
   const totalMatched = filteredRows.length;
-  const hits: TransactionSearchHit[] = filteredRows.slice(0, limit).map(({ tx }) => {
+  const pagedRows = filteredRows.slice(offset, offset + limit);
+  const hits: TransactionSearchHit[] = pagedRows.map(({ tx }) => {
     const tag = tx.tagId && isSafeProtoKey(tx.tagId) ? safeCtx.tagMap.get(tx.tagId) : undefined;
     const card = tx.cardId && isSafeProtoKey(tx.cardId) ? safeCtx.cardMap.get(tx.cardId) : undefined;
     return {
@@ -1069,6 +1245,6 @@ export function queryMcpTransactions(
     ok: true,
     hits,
     totalMatched,
-    truncated: totalMatched > limit,
+    truncated: offset + hits.length < totalMatched,
   };
 }

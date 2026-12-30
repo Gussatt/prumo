@@ -103,7 +103,7 @@ function printHelp() {
     'Options:',
     '  --backup <path>   Local-first mode reading and atomically updating a Prumo v1 backup JSON file',
     '  --init            Create an empty v1 backup file immediately if --backup path does not exist',
-    '  --scopes <list>   Comma-separated scopes: read or read,write (default: read,write)',
+    '  --scopes <list>   Comma-separated scopes: read,write or transactions:read,transactions:write (default: read,write)',
     '  --url <url>       Remote MCP HTTP bridge endpoint (or PRUMO_MCP_URL env var)',
     '  --token <token>   Bearer token for remote mode (or PRUMO_MCP_TOKEN env var)',
     '  --today <ymd>     Optional YYYY-MM-DD override for local date context',
@@ -201,14 +201,17 @@ function parseScopes(raw) {
     .map((s) => s.trim())
     .filter(Boolean);
   if (parts.length === 0) {
-    throw new Error('At least one scope (read or write) must be specified');
+    throw new Error('At least one scope (read/transactions:read or write/transactions:write) must be specified');
   }
   const scopes = new Set();
   for (const part of parts) {
-    if (part !== 'read' && part !== 'write') {
-      throw new Error(`Invalid scope "${part}". Allowed values: read, write`);
+    if (part === 'read' || part === 'transactions:read') {
+      scopes.add('read');
+    } else if (part === 'write' || part === 'transactions:write') {
+      scopes.add('write');
+    } else {
+      throw new Error(`Invalid scope "${part}". Allowed values: read, write, transactions:read, transactions:write`);
     }
-    scopes.add(part);
   }
   return Array.from(scopes);
 }
@@ -306,6 +309,7 @@ async function runLocalMode(opts) {
       return res;
     },
     getLastUndoableIds: () => baseStore.getLastUndoableIds(),
+    getIdsByAuditLogId: (auditLogId) => baseStore.getIdsByAuditLogId(auditLogId),
     checkIdempotency: (key) => baseStore.checkIdempotency(key),
     saveIdempotency: (key, result) => baseStore.saveIdempotency(key, result),
   };

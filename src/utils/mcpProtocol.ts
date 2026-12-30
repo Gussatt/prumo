@@ -1,10 +1,15 @@
-import type { CreditCard, Tag, Transaction } from '../db/db';
+import type { BudgetCategory, CreditCard, Tag, Transaction } from '../db/db';
 import type { KeywordEntry } from './autoTag';
 import { applyCreditCardCycles } from './creditCardCycle';
 import { getDateKey, parseDateKey, toDateKey, toLocalNoonDate } from './dateKey';
 import {
+  computeMcpSafeToSpend,
+  computeMcpSpendingBreakdown,
+  matchBillForPayment,
+} from './mcpAnalytics';
+import {
   parseMcpBankStatement,
-  parseMcpQuickText,
+  parseMcpQuickTextItems,
   parseMcpReceiptText,
   queryMcpTransactions,
   type McpIngestionContext,
@@ -53,7 +58,7 @@ export const JSON_RPC_ERRORS = {
   INTERNAL_ERROR: -32603,
 } as const;
 
-export type McpScope = 'read' | 'write';
+export type McpScope = 'read' | 'write' | 'transactions:read' | 'transactions:write';
 
 export type JsonRpcId = string | number | null;
 
@@ -103,6 +108,8 @@ export interface McpContextSnapshot {
   tagKeywords: KeywordEntry[];
   creditCards: CreditCard[];
   existingTransactions: Transaction[];
+  budgetCategories?: BudgetCategory[];
+  config?: Array<{ key: string; value: string }>;
   todayYmd?: string;
   nowIso?: string;
   language?: 'pt' | 'en';
@@ -120,6 +127,7 @@ export interface McpMutationMeta {
 export interface McpInsertResult {
   inserted: Transaction[];
   skippedIds?: string[];
+  auditLogId?: string;
 }
 
 export interface McpUpdateResult {
@@ -148,6 +156,11 @@ export interface PrumoMcpStorageAdapter {
     meta: McpMutationMeta,
   ): Promise<McpSoftDeleteResult>;
   getLastUndoableIds(): Promise<string[]>;
+  getIdsByAuditLogId?(auditLogId: string): Promise<{
+    found: boolean;
+    alreadyUndone: boolean;
+    ids: string[];
+  }>;
   checkIdempotency(key: string): Promise<unknown | null>;
   saveIdempotency(key: string, result: unknown): Promise<void>;
 }
@@ -216,28 +229,28 @@ const COMMON_TRANSACTION_PROPERTIES = {
     pattern: '^\\d{4}-\\d{2}-\\d{2}$',
     description: 'Calendar date in YYYY-MM-DD format. Defaults to today.',
   },
-  tagId: {
+  tag_id: {
     type: ['string', 'null'],
     description: 'Optional exact tag ID.',
   },
-  tagName: {
+  tag_name: {
     type: ['string', 'null'],
     description: 'Optional tag name (accent/case-insensitive match).',
   },
-  cardId: {
+  card_id: {
     type: ['string', 'null'],
     description: 'Optional credit card ID (used when type is credit).',
   },
-  cardName: {
+  card_name: {
     type: ['string', 'null'],
     description: 'Optional credit card name (used when type is credit).',
   },
-  autoTag: {
+  auto_tag: {
     type: 'boolean',
     default: true,
-    description: 'Whether to auto-match a tag from keywords when no tagId/tagName is supplied.',
+    description: 'Whether to auto-match a tag from keywords when no tag_id/tag_name is supplied.',
   },
-  idempotencyKey: {
+  idempotency_key: {
     type: 'string',
     minLength: 1,
     maxLength: 128,
@@ -252,7 +265,7 @@ export const PRUMO_MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
     inputSchema: {
       type: 'object',
       additionalProperties: false,
-      required: ['amount', 'type', 'description'],
+      required: ['amount', 'description'],
       properties: {
         ...COMMON_TRANSACTION_PROPERTIES,
       },
@@ -264,9 +277,14 @@ export const PRUMO_MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
     inputSchema: {
       type: 'object',
       additionalProperties: false,
-      required: ['amount', 'type', 'description', 'frequency'],
+      required: ['amount', 'description', 'frequency'],
       properties: {
         ...COMMON_TRANSACTION_PROPERTIES,
+        start_date: {
+          type: 'string',
+          pattern: '^\\d{4}-\\d{2}-\\d{2}$',
+          description: 'Start calendar date in YYYY-MM-DD format. Defaults to today.',
+        },
         frequency: {
           type: 'string',
           enum: [...VALID_FREQUENCIES],
@@ -291,16 +309,21 @@ export const PRUMO_MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
     inputSchema: {
       type: 'object',
       additionalProperties: false,
-      required: ['amount', 'type', 'description', 'count'],
+      required: ['amount', 'description', 'installments'],
       properties: {
         ...COMMON_TRANSACTION_PROPERTIES,
-        count: {
+        start_date: {
+          type: 'string',
+          pattern: '^\\d{4}-\\d{2}-\\d{2}$',
+          description: 'First installment date in YYYY-MM-DD format. Defaults to today.',
+        },
+        installments: {
           type: 'integer',
           minimum: MIN_MCP_INSTALLMENTS,
           maximum: MAX_MCP_INSTALLMENTS,
           description: 'Number of monthly installments (2 to 48).',
         },
-        mode: {
+        amount_mode: {
           type: 'string',
           enum: ['total', 'per_installment'],
           default: 'total',
@@ -315,32 +338,38 @@ export const PRUMO_MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
     inputSchema: {
       type: 'object',
       additionalProperties: false,
-      required: ['amount', 'type', 'description'],
+      required: ['total_amount', 'description'],
       properties: {
         ...COMMON_TRANSACTION_PROPERTIES,
+        total_amount: {
+          type: 'number',
+          exclusiveMinimum: 0,
+          maximum: MAX_MCP_TRANSACTION_AMOUNT,
+          description: 'Gross bill total in BRL before splitting.',
+        },
         mode: {
           type: 'string',
           enum: ['equal', 'custom_amount', 'custom_percent'],
           default: 'equal',
           description: 'Bill split strategy.',
         },
-        peopleCount: {
+        people_count: {
           type: 'integer',
           minimum: 2,
           maximum: 20,
           description: 'Number of people in an equal split (2 to 20).',
         },
-        userAmount: {
+        custom_amount: {
           type: 'number',
           exclusiveMinimum: 0,
           maximum: MAX_MCP_TRANSACTION_AMOUNT,
           description: 'User share amount when mode is custom_amount.',
         },
-        userPercent: {
+        custom_percent: {
           type: ['number', 'string'],
           description: 'User share percentage when mode is custom_percent (e.g. 40 or "40%").',
         },
-        userAbsorbsRemainder: {
+        user_absorbs_remainder: {
           type: 'boolean',
           description: 'Whether the user absorbs odd cent remainders.',
         },
@@ -357,7 +386,7 @@ export const PRUMO_MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
           maximum: MAX_MCP_INSTALLMENTS,
           description: 'Optional monthly installment count applied to the user share.',
         },
-        installmentMode: {
+        installment_mode: {
           type: 'string',
           enum: ['total', 'per_installment'],
           default: 'total',
@@ -369,7 +398,7 @@ export const PRUMO_MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
   {
     name: 'quick_add_text',
     description:
-      'Parse a natural-language expense or income string (supports recurring, installments, bill splits, cards, dates) and optionally persist it.',
+      'Parse a natural-language expense or income string (supports compound sentences like "gastei 32 no uber e 18 na padaria", recurring, installments, bill splits, cards, dates) and optionally persist it.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -378,19 +407,20 @@ export const PRUMO_MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
         text: {
           type: 'string',
           minLength: 1,
-          description: 'Natural-language transaction text, e.g. "uber 24,90" or "notebook 3000 10x nubank".',
+          description:
+            'Natural-language transaction text, e.g. "uber 24,90", "gastei 32 no uber e 18 na padaria", or "notebook 3000 10x nubank".',
         },
-        defaultType: {
+        default_type: {
           type: 'string',
           enum: [...VALID_TRANSACTION_TYPES],
           description: 'Fallback type when text has no card/type cue.',
         },
-        dryRun: {
+        dry_run: {
           type: 'boolean',
           default: false,
           description: 'When true, preview parsed drafts without writing to storage.',
         },
-        idempotencyKey: {
+        idempotency_key: {
           type: 'string',
           minLength: 1,
           maxLength: 128,
@@ -412,17 +442,17 @@ export const PRUMO_MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
           minLength: 1,
           description: 'Raw receipt text, SMS/push notification, or JSON items object.',
         },
-        defaultType: {
+        default_type: {
           type: 'string',
           enum: [...VALID_TRANSACTION_TYPES],
           description: 'Fallback transaction type when receipt lines do not imply one.',
         },
-        dryRun: {
+        dry_run: {
           type: 'boolean',
           default: false,
           description: 'When true, preview extracted drafts and duplicate warnings without saving.',
         },
-        idempotencyKey: {
+        idempotency_key: {
           type: 'string',
           minLength: 1,
           maxLength: 128,
@@ -446,13 +476,17 @@ export const PRUMO_MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
           description: 'Array of up to 50 transaction items.',
           items: {
             type: 'object',
-            required: ['amount', 'type', 'description'],
+            required: ['description'],
             properties: {
               ...COMMON_TRANSACTION_PROPERTIES,
               kind: {
                 type: 'string',
                 enum: ['single', 'recurring', 'installment', 'split'],
                 default: 'single',
+              },
+              start_date: {
+                type: 'string',
+                pattern: '^\\d{4}-\\d{2}-\\d{2}$',
               },
               frequency: {
                 type: 'string',
@@ -466,23 +500,36 @@ export const PRUMO_MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
                 minimum: 2,
                 maximum: MAX_MCP_RECURRING_COUNT,
               },
+              installments: {
+                type: 'integer',
+                minimum: MIN_MCP_INSTALLMENTS,
+                maximum: MAX_MCP_INSTALLMENTS,
+              },
+              amount_mode: {
+                type: 'string',
+                enum: ['total', 'per_installment'],
+              },
               mode: {
                 type: 'string',
                 enum: ['total', 'per_installment', 'equal', 'custom_amount', 'custom_percent'],
               },
-              peopleCount: {
+              total_amount: {
+                type: 'number',
+                exclusiveMinimum: 0,
+              },
+              people_count: {
                 type: 'integer',
                 minimum: 2,
                 maximum: 20,
               },
-              userAmount: {
+              custom_amount: {
                 type: 'number',
                 exclusiveMinimum: 0,
               },
-              userPercent: {
+              custom_percent: {
                 type: ['number', 'string'],
               },
-              userAbsorbsRemainder: {
+              user_absorbs_remainder: {
                 type: 'boolean',
               },
               counterparties: {
@@ -491,29 +538,24 @@ export const PRUMO_MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
                   { type: 'array', items: { type: 'string' }, maxItems: 20 },
                 ],
               },
-              installments: {
-                type: 'integer',
-                minimum: MIN_MCP_INSTALLMENTS,
-                maximum: MAX_MCP_INSTALLMENTS,
-              },
-              installmentMode: {
+              installment_mode: {
                 type: 'string',
                 enum: ['total', 'per_installment'],
               },
             },
           },
         },
-        dryRun: {
+        dry_run: {
           type: 'boolean',
           default: false,
           description: 'When true, validate and preview without saving.',
         },
-        skipDuplicates: {
+        skip_duplicates: {
           type: 'boolean',
           default: false,
           description: 'When true, omit items flagged as duplicates of existing or earlier batch items.',
         },
-        idempotencyKey: {
+        idempotency_key: {
           type: 'string',
           minLength: 1,
           maxLength: 128,
@@ -535,26 +577,35 @@ export const PRUMO_MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
           minLength: 1,
           description: 'Raw CSV or OFX statement text.',
         },
-        cardId: {
+        card_id: {
           type: ['string', 'null'],
           description: 'Optional credit card ID override for statement entries.',
         },
-        defaultType: {
+        card_name: {
+          type: ['string', 'null'],
+          description: 'Optional credit card name override for statement entries.',
+        },
+        default_type: {
           type: 'string',
           enum: [...VALID_TRANSACTION_TYPES],
           description: 'Default transaction type for outflow rows.',
         },
-        fromDate: {
+        default_outflow_type: {
+          type: 'string',
+          enum: [...VALID_TRANSACTION_TYPES],
+          description: 'Alias for default_type for outflow rows.',
+        },
+        start_date: {
           type: 'string',
           pattern: '^\\d{4}-\\d{2}-\\d{2}$',
           description: 'Optional inclusive start date filter (YYYY-MM-DD).',
         },
-        toDate: {
+        end_date: {
           type: 'string',
           pattern: '^\\d{4}-\\d{2}-\\d{2}$',
           description: 'Optional inclusive end date filter (YYYY-MM-DD).',
         },
-        includeDuplicates: {
+        include_duplicates: {
           type: 'boolean',
           default: false,
           description: 'Include duplicate rows in returned statement preview items.',
@@ -566,17 +617,17 @@ export const PRUMO_MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
           default: 200,
           description: 'Maximum number of statement items to process (1 to 200).',
         },
-        dryRun: {
+        dry_run: {
           type: 'boolean',
           default: false,
           description: 'When true, preview parsed items without persisting.',
         },
-        skipDuplicates: {
+        skip_duplicates: {
           type: 'boolean',
           default: true,
           description: 'When true (default), skip importing duplicate statement items.',
         },
-        idempotencyKey: {
+        idempotency_key: {
           type: 'string',
           minLength: 1,
           maxLength: 128,
@@ -586,15 +637,20 @@ export const PRUMO_MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
   },
   {
     name: 'list_tags_and_cards',
-    description: 'List active tags, auto-tag keywords, and credit cards configured in Prumo.',
+    description: 'List active tags, auto-tag keywords, credit cards, and budget categories configured in Prumo.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        includeDeleted: {
+        include_deleted: {
           type: 'boolean',
           default: false,
           description: 'Include soft-deleted tags and credit cards.',
+        },
+        include_keywords: {
+          type: 'boolean',
+          default: true,
+          description: 'Include auto-tag keywords in response.',
         },
       },
     },
@@ -602,21 +658,21 @@ export const PRUMO_MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
   {
     name: 'list_transactions',
     description:
-      'Search and filter active transactions by natural search syntax, date range, type, tagId, or cardId.',
+      'Search and filter active transactions by search text/filters, date range, type, tag_id, or card_id.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        query: {
+        search: {
           type: 'string',
-          description: 'Search query (supports text and filters such as tag:, card:, type:, >100).',
+          description: 'Search query (supports text and local filter syntax such as tag:, card:, type:, >100).',
         },
-        fromDate: {
+        start_date: {
           type: 'string',
           pattern: '^\\d{4}-\\d{2}-\\d{2}$',
           description: 'Inclusive start date (YYYY-MM-DD).',
         },
-        toDate: {
+        end_date: {
           type: 'string',
           pattern: '^\\d{4}-\\d{2}-\\d{2}$',
           description: 'Inclusive end date (YYYY-MM-DD).',
@@ -625,10 +681,10 @@ export const PRUMO_MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
           type: 'string',
           enum: [...VALID_TRANSACTION_TYPES],
         },
-        tagId: {
+        tag_id: {
           type: 'string',
         },
-        cardId: {
+        card_id: {
           type: 'string',
         },
         limit: {
@@ -637,6 +693,12 @@ export const PRUMO_MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
           maximum: 100,
           default: 50,
           description: 'Maximum results to return (1 to 100).',
+        },
+        offset: {
+          type: 'integer',
+          minimum: 0,
+          default: 0,
+          description: 'Optional result pagination offset.',
         },
       },
     },
@@ -648,9 +710,9 @@ export const PRUMO_MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
     inputSchema: {
       type: 'object',
       additionalProperties: false,
-      required: ['id'],
+      required: ['transaction_id'],
       properties: {
-        id: {
+        transaction_id: {
           type: 'string',
           minLength: 1,
           description: 'ID of the existing transaction to update.',
@@ -673,34 +735,34 @@ export const PRUMO_MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
           minLength: 1,
           maxLength: MAX_MCP_DESCRIPTION_LENGTH,
         },
-        tagId: {
+        tag_id: {
           type: ['string', 'null'],
         },
-        tagName: {
+        tag_name: {
           type: ['string', 'null'],
         },
-        cardId: {
+        card_id: {
           type: ['string', 'null'],
         },
-        cardName: {
+        card_name: {
           type: ['string', 'null'],
         },
-        isRecurring: {
+        is_recurring: {
           type: 'boolean',
         },
-        recurringFrequency: {
+        recurring_frequency: {
           type: ['string', 'null'],
           enum: [...VALID_FREQUENCIES, null],
         },
-        recurringIndefinite: {
+        recurring_indefinite: {
           type: 'boolean',
         },
-        recurringCount: {
+        recurring_count: {
           type: ['integer', 'null'],
           minimum: MIN_MCP_RECURRING_COUNT,
           maximum: MAX_MCP_RECURRING_COUNT,
         },
-        idempotencyKey: {
+        idempotency_key: {
           type: 'string',
           minLength: 1,
           maxLength: 128,
@@ -710,24 +772,119 @@ export const PRUMO_MCP_TOOLS: ReadonlyArray<McpToolDefinition> = [
   },
   {
     name: 'undo_transactions',
-    description: 'Soft-delete transactions by explicit IDs or undo the most recent MCP insert batch.',
+    description: 'Soft-delete transactions by explicit transaction_ids, audit_log_id, or the most recent MCP insert batch.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        ids: {
+        transaction_ids: {
           type: 'array',
           minItems: 1,
           maxItems: 200,
           items: { type: 'string', minLength: 1 },
           description: 'Explicit transaction IDs to soft-delete.',
         },
-        lastBatch: {
+        audit_log_id: {
+          type: 'string',
+          minLength: 1,
+          description: 'Audit log ID from a previous write call to revert.',
+        },
+        last_batch: {
           type: 'boolean',
           default: false,
           description: 'When true, soft-delete the transactions from the most recent non-undone MCP insert.',
         },
-        idempotencyKey: {
+        idempotency_key: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 128,
+        },
+      },
+    },
+  },
+  {
+    name: 'get_safe_to_spend',
+    description:
+      'Compute safe-to-spend daily allowance today and tomorrow after deducting upcoming bills in the current month, with optional what-if simulation for spending today.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        today: {
+          type: 'string',
+          pattern: '^\\d{4}-\\d{2}-\\d{2}$',
+          description: 'Optional reference date (YYYY-MM-DD). Defaults to user today.',
+        },
+        daily_target: {
+          type: 'number',
+          minimum: 0,
+          maximum: MAX_MCP_TRANSACTION_AMOUNT,
+          description: 'Optional daily target override in BRL. Defaults to configured budget daily target.',
+        },
+        simulate_spend_today: {
+          type: 'number',
+          minimum: 0,
+          maximum: MAX_MCP_TRANSACTION_AMOUNT,
+          description: 'Optional simulated extra spend today in BRL to project tomorrow allowance impact.',
+        },
+      },
+    },
+  },
+  {
+    name: 'get_spending_breakdown',
+    description:
+      'Summarize monthly spending by top tags (with budget usage), top merchants, over-budget alerts, and month-over-month delta.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        month: {
+          type: 'string',
+          pattern: '^\\d{4}-\\d{2}$',
+          description: 'Target calendar month in YYYY-MM format. Defaults to current month.',
+        },
+        top_limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 25,
+          default: 5,
+          description: 'Maximum top tags and top merchants to return (1 to 25).',
+        },
+      },
+    },
+  },
+  {
+    name: 'confirm_bill_paid',
+    description:
+      'Match an upcoming or overdue recurring bill, installment, or active credit card by name (accent-insensitive), previewing or recording its payment transaction.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['bill_query'],
+      properties: {
+        bill_query: {
+          type: 'string',
+          minLength: 1,
+          maxLength: MAX_MCP_DESCRIPTION_LENGTH,
+          description: 'Bill or credit card search query, e.g. "Claro" or "Nubank".',
+        },
+        amount: {
+          type: 'number',
+          exclusiveMinimum: 0,
+          maximum: MAX_MCP_TRANSACTION_AMOUNT,
+          description: 'Optional payment amount override in BRL.',
+        },
+        date: {
+          type: 'string',
+          pattern: '^\\d{4}-\\d{2}-\\d{2}$',
+          description: 'Payment date in YYYY-MM-DD format. Defaults to today.',
+        },
+        dry_run: {
+          type: 'boolean',
+          default: false,
+          description: 'When true, preview matched bill and payment without committing.',
+        },
+        idempotency_key: {
           type: 'string',
           minLength: 1,
           maxLength: 128,
@@ -801,15 +958,22 @@ const WRITE_TOOLS = new Set<string>([
   'import_bank_statement',
   'update_transaction',
   'undo_transactions',
+  'confirm_bill_paid',
 ]);
 
-const READ_TOOLS = new Set<string>(['list_tags_and_cards', 'list_transactions']);
+const READ_TOOLS = new Set<string>([
+  'list_tags_and_cards',
+  'list_transactions',
+  'get_safe_to_spend',
+  'get_spending_breakdown',
+]);
 
 const DRY_RUN_TOOLS = new Set<string>([
   'quick_add_text',
   'import_receipt_text',
   'batch_add_transactions',
   'import_bank_statement',
+  'confirm_bill_paid',
 ]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -1174,14 +1338,84 @@ function filterOutDuplicateDrafts(
   return kept;
 }
 
+function normalizeMcpScopeValue(scope: McpScope): 'read' | 'write' | null {
+  if (scope === 'read' || scope === 'transactions:read') return 'read';
+  if (scope === 'write' || scope === 'transactions:write') return 'write';
+  return null;
+}
+
+function pickArg<T = unknown>(
+  args: Record<string, unknown>,
+  snakeKey: string,
+  camelKey?: string,
+  extraAliasKey?: string,
+): T | undefined {
+  if (Object.hasOwn(args, snakeKey) && args[snakeKey] !== undefined) {
+    return args[snakeKey] as T;
+  }
+  if (camelKey && Object.hasOwn(args, camelKey) && args[camelKey] !== undefined) {
+    return args[camelKey] as T;
+  }
+  if (extraAliasKey && Object.hasOwn(args, extraAliasKey) && args[extraAliasKey] !== undefined) {
+    return args[extraAliasKey] as T;
+  }
+  return undefined;
+}
+
+function hasStringArg(val: unknown): boolean {
+  return typeof val === 'string' && val.trim().length > 0;
+}
+
+function normalizeCommonTxArgs(
+  src: Record<string, unknown>,
+  defaultTypeIfOmitted: Transaction['type'] | null,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (Object.hasOwn(src, 'amount')) out.amount = src.amount;
+  if (Object.hasOwn(src, 'description')) out.description = src.description;
+
+  const tagId = pickArg(src, 'tag_id', 'tagId');
+  if (tagId !== undefined) out.tagId = tagId;
+
+  const tagName = pickArg(src, 'tag_name', 'tagName');
+  if (tagName !== undefined) out.tagName = tagName;
+
+  const cardId = pickArg(src, 'card_id', 'cardId');
+  if (cardId !== undefined) out.cardId = cardId;
+
+  const cardName = pickArg(src, 'card_name', 'cardName');
+  if (cardName !== undefined) out.cardName = cardName;
+
+  const autoTag = pickArg(src, 'auto_tag', 'autoTag');
+  if (autoTag !== undefined) out.autoTag = autoTag;
+
+  const dateVal = pickArg(src, 'date', 'start_date', 'startDate');
+  if (dateVal !== undefined) out.date = dateVal;
+
+  if (Object.hasOwn(src, 'type') && src.type !== undefined) {
+    out.type = src.type;
+  } else if (defaultTypeIfOmitted !== null) {
+    out.type = hasStringArg(cardId) || hasStringArg(cardName) ? 'credit' : defaultTypeIfOmitted;
+  }
+
+  return out;
+}
+
 export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpServer {
   if (!options || typeof options.storage !== 'object' || options.storage === null) {
     throw new Error('createPrumoMcpServer requires a storage adapter');
   }
 
-  const allowedScopes = new Set<McpScope>(
-    options.allowedScopes !== undefined ? options.allowedScopes : ['read', 'write'],
-  );
+  const normalizedScopes: Array<'read' | 'write'> = [];
+  if (options.allowedScopes !== undefined) {
+    for (const s of options.allowedScopes) {
+      const norm = normalizeMcpScopeValue(s);
+      if (norm) normalizedScopes.push(norm);
+    }
+  } else {
+    normalizedScopes.push('read', 'write');
+  }
+  const allowedScopes = new Set<'read' | 'write'>(normalizedScopes);
 
   const checkScopeForTool = (toolName: string): McpToolCallResult | null => {
     if (WRITE_TOOLS.has(toolName) && !allowedScopes.has('write')) {
@@ -1212,18 +1446,24 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
       return scopeViolation;
     }
 
-    const idempRes = validateIdempotencyKey(args.idempotencyKey);
+    const rawIdempotencyKey = pickArg(args, 'idempotency_key', 'idempotencyKey');
+    const idempRes = validateIdempotencyKey(rawIdempotencyKey);
     if (!idempRes.ok) {
       return toolError('invalid_params', idempRes.error);
     }
     const idempotencyKey = idempRes.key;
-    const isDryRun = DRY_RUN_TOOLS.has(toolName) && args.dryRun === true;
+
+    const rawDryRun = pickArg(args, 'dry_run', 'dryRun');
+    if (DRY_RUN_TOOLS.has(toolName) && rawDryRun !== undefined && typeof rawDryRun !== 'boolean') {
+      return toolError('invalid_params', 'dry_run must be a boolean');
+    }
+    const isDryRun = DRY_RUN_TOOLS.has(toolName) && rawDryRun === true;
 
     if (idempotencyKey && !isDryRun && WRITE_TOOLS.has(toolName)) {
       const cached = await options.storage.checkIdempotency(idempotencyKey);
       if (cached !== null && cached !== undefined) {
         if (isPlainObject(cached)) {
-          return toolJson({ ...cached, idempotentReplay: true });
+          return toolJson({ ...cached, idempotentReplay: true, replayed: true });
         }
         return toolJson(cached);
       }
@@ -1232,6 +1472,7 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
     const snapshot = await options.storage.getContext();
     const txCtx = buildTxContext(snapshot, options);
     const nowIso = txCtx.nowIso ?? resolveNowIso(snapshot, options);
+    const todayYmd = txCtx.todayYmd;
 
     const persistAndRespond = async (
       payload: Record<string, unknown>,
@@ -1245,8 +1486,9 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
 
     switch (toolName) {
       case 'add_transaction': {
+        const normalized = normalizeCommonTxArgs(args, 'daily');
         const res = buildSingleTransactionInput(
-          args as unknown as McpSingleTransactionInput,
+          normalized as unknown as McpSingleTransactionInput,
           txCtx,
         );
         if (!res.ok) return toolError(res.code, res.error);
@@ -1269,8 +1511,14 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
       }
 
       case 'add_recurring_transaction': {
+        const normalized = {
+          ...normalizeCommonTxArgs(args, 'daily'),
+          frequency: args.frequency,
+          ...(args.indefinite !== undefined ? { indefinite: args.indefinite } : {}),
+          ...(args.count !== undefined ? { count: args.count } : {}),
+        };
         const res = buildRecurringTransactionInput(
-          args as unknown as McpRecurringTransactionInput,
+          normalized as unknown as McpRecurringTransactionInput,
           txCtx,
         );
         if (!res.ok) return toolError(res.code, res.error);
@@ -1294,8 +1542,15 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
       }
 
       case 'add_installment_purchase': {
+        const count = pickArg(args, 'installments', 'count');
+        const mode = pickArg(args, 'amount_mode', 'mode');
+        const normalized = {
+          ...normalizeCommonTxArgs(args, 'credit'),
+          count,
+          ...(mode !== undefined ? { mode } : {}),
+        };
         const res = buildInstallmentTransactionInputs(
-          args as unknown as McpInstallmentTransactionInput,
+          normalized as unknown as McpInstallmentTransactionInput,
           txCtx,
         );
         if (!res.ok) return toolError(res.code, res.error);
@@ -1328,8 +1583,30 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
       }
 
       case 'add_split_transaction': {
+        const amount = pickArg(args, 'total_amount', 'amount');
+        const peopleCount = pickArg(args, 'people_count', 'peopleCount');
+        const userAmount = pickArg(args, 'custom_amount', 'userAmount');
+        const userPercent = pickArg(args, 'custom_percent', 'userPercent');
+        const userAbsorbsRemainder = pickArg(
+          args,
+          'user_absorbs_remainder',
+          'userAbsorbsRemainder',
+        );
+        const installmentMode = pickArg(args, 'installment_mode', 'installmentMode');
+        const normalized = {
+          ...normalizeCommonTxArgs(args, 'daily'),
+          amount,
+          ...(args.mode !== undefined ? { mode: args.mode } : {}),
+          ...(peopleCount !== undefined ? { peopleCount } : {}),
+          ...(userAmount !== undefined ? { userAmount } : {}),
+          ...(userPercent !== undefined ? { userPercent } : {}),
+          ...(userAbsorbsRemainder !== undefined ? { userAbsorbsRemainder } : {}),
+          ...(args.counterparties !== undefined ? { counterparties: args.counterparties } : {}),
+          ...(args.installments !== undefined ? { installments: args.installments } : {}),
+          ...(installmentMode !== undefined ? { installmentMode } : {}),
+        };
         const res = buildSplitTransactionInputs(
-          args as unknown as McpSplitTransactionInput,
+          normalized as unknown as McpSplitTransactionInput,
           txCtx,
         );
         if (!res.ok) return toolError(res.code, res.error);
@@ -1361,108 +1638,115 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
         if (typeof args.text !== 'string' || !args.text.trim()) {
           return toolError('invalid_params', 'text must be a non-empty string');
         }
+        const defaultType = pickArg(args, 'default_type', 'defaultType');
         if (
-          args.defaultType !== undefined &&
-          (typeof args.defaultType !== 'string' ||
-            !VALID_TRANSACTION_TYPES.includes(args.defaultType as Transaction['type']))
+          defaultType !== undefined &&
+          (typeof defaultType !== 'string' ||
+            !VALID_TRANSACTION_TYPES.includes(defaultType as Transaction['type']))
         ) {
           return toolError(
             'invalid_type',
-            'defaultType must be one of: income, expense, daily, savings, credit',
+            'default_type must be one of: income, expense, daily, savings, credit',
           );
-        }
-        if (args.dryRun !== undefined && typeof args.dryRun !== 'boolean') {
-          return toolError('invalid_params', 'dryRun must be a boolean');
         }
 
         const ingCtx = buildIngestionContext(
           snapshot,
           options,
-          args.defaultType as Transaction['type'] | undefined,
+          defaultType as Transaction['type'] | undefined,
         );
-        const parsed = parseMcpQuickText(args.text, ingCtx);
-        if (!parsed) {
+        const parsedItems = parseMcpQuickTextItems(args.text, ingCtx);
+        if (parsedItems.length === 0) {
           return toolError('parse_failed', 'Could not parse a valid transaction from text');
         }
 
-        let mode: 'single' | 'recurring' | 'installment' | 'split' | 'split_installment';
-        let drafts: McpTransactionDraft[];
-        let warnings: string[];
-        let extra: Record<string, unknown> = {};
-
-        if (parsed.recurring) {
-          const built = buildRecurringTransactionInput(
-            {
-              amount: parsed.amount,
-              type: parsed.type,
-              date: parsed.dateYmd,
-              description: parsed.description,
-              tagId: parsed.tagId,
-              cardId: parsed.cardId,
-              autoTag: false,
-              frequency: parsed.recurring.frequency,
-              indefinite: parsed.recurring.indefinite,
-              count: parsed.recurring.count ?? undefined,
-            },
-            txCtx,
-          );
-          if (!built.ok) return toolError(built.code, built.error);
-          mode = 'recurring';
-          drafts = [built.value.draft];
-          warnings = built.warnings;
-          extra = { nextDates: built.value.nextDates };
-        } else if (parsed.split) {
-          const hasSplitInstallments = Boolean(
-            parsed.installments && parsed.installments >= MIN_MCP_INSTALLMENTS,
-          );
-          const built = buildSplitTransactionInputs(
-            {
-              amount: parsed.amount,
-              type: parsed.type,
-              date: parsed.dateYmd,
-              description: parsed.description,
-              tagId: parsed.tagId,
-              cardId: parsed.cardId,
-              autoTag: false,
-              mode: parsed.split.mode,
-              peopleCount: parsed.split.peopleCount,
-              installments: hasSplitInstallments ? (parsed.installments ?? undefined) : undefined,
-            },
-            txCtx,
-          );
-          if (!built.ok) return toolError(built.code, built.error);
-          mode = hasSplitInstallments ? 'split_installment' : 'split';
-          drafts = built.value.drafts;
-          warnings = built.warnings;
-          extra = {
-            split: built.value.split,
-            splitNote: built.value.splitNote,
-            groupId: built.value.groupId,
-          };
-        } else if (parsed.installments && parsed.installments >= MIN_MCP_INSTALLMENTS) {
-          const built = buildInstallmentTransactionInputs(
-            {
-              amount: parsed.amount,
-              type: parsed.type,
-              date: parsed.dateYmd,
-              description: parsed.description,
-              tagId: parsed.tagId,
-              cardId: parsed.cardId,
-              autoTag: false,
-              count: parsed.installments,
-              mode: 'total',
-            },
-            txCtx,
-          );
-          if (!built.ok) return toolError(built.code, built.error);
-          mode = 'installment';
-          drafts = built.value.drafts;
-          warnings = built.warnings;
-          extra = {
-            groupId: built.value.groupId,
-            dueDates: built.value.dueDates,
-          };
-        } else {
+        const buildItemDrafts = (parsed: (typeof parsedItems)[number]) => {
+          if (parsed.recurring) {
+            const built = buildRecurringTransactionInput(
+              {
+                amount: parsed.amount,
+                type: parsed.type,
+                date: parsed.dateYmd,
+                description: parsed.description,
+                tagId: parsed.tagId,
+                cardId: parsed.cardId,
+                autoTag: false,
+                frequency: parsed.recurring.frequency,
+                indefinite: parsed.recurring.indefinite,
+                count: parsed.recurring.count ?? undefined,
+              },
+              txCtx,
+            );
+            if (!built.ok) return { ok: false as const, code: built.code, error: built.error };
+            return {
+              ok: true as const,
+              mode: 'recurring' as const,
+              drafts: [built.value.draft],
+              warnings: built.warnings,
+              extra: { nextDates: built.value.nextDates },
+            };
+          }
+          if (parsed.split) {
+            const hasSplitInstallments = Boolean(
+              parsed.installments && parsed.installments >= MIN_MCP_INSTALLMENTS,
+            );
+            const built = buildSplitTransactionInputs(
+              {
+                amount: parsed.amount,
+                type: parsed.type,
+                date: parsed.dateYmd,
+                description: parsed.description,
+                tagId: parsed.tagId,
+                cardId: parsed.cardId,
+                autoTag: false,
+                mode: parsed.split.mode,
+                peopleCount: parsed.split.peopleCount,
+                installments: hasSplitInstallments ? (parsed.installments ?? undefined) : undefined,
+              },
+              txCtx,
+            );
+            if (!built.ok) return { ok: false as const, code: built.code, error: built.error };
+            return {
+              ok: true as const,
+              mode: hasSplitInstallments
+                ? ('split_installment' as const)
+                : ('split' as const),
+              drafts: built.value.drafts,
+              warnings: built.warnings,
+              extra: {
+                split: built.value.split,
+                splitNote: built.value.splitNote,
+                groupId: built.value.groupId,
+              },
+            };
+          }
+          if (parsed.installments && parsed.installments >= MIN_MCP_INSTALLMENTS) {
+            const built = buildInstallmentTransactionInputs(
+              {
+                amount: parsed.amount,
+                type: parsed.type,
+                date: parsed.dateYmd,
+                description: parsed.description,
+                tagId: parsed.tagId,
+                cardId: parsed.cardId,
+                autoTag: false,
+                count: parsed.installments,
+                mode: 'total',
+              },
+              txCtx,
+            );
+            if (!built.ok) return { ok: false as const, code: built.code, error: built.error };
+            return {
+              ok: true as const,
+              mode: 'installment' as const,
+              drafts: built.value.drafts,
+              warnings: built.warnings,
+              extra: {
+                groupId: built.value.groupId,
+                dueDates: built.value.dueDates,
+              },
+            };
+          }
           const built = buildSingleTransactionInput(
             {
               amount: parsed.amount,
@@ -1475,25 +1759,80 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
             },
             txCtx,
           );
+          if (!built.ok) return { ok: false as const, code: built.code, error: built.error };
+          return {
+            ok: true as const,
+            mode: 'single' as const,
+            drafts: [built.value],
+            warnings: built.warnings,
+            extra: {},
+          };
+        };
+
+        if (parsedItems.length === 1) {
+          const parsed = parsedItems[0];
+          const built = buildItemDrafts(parsed);
           if (!built.ok) return toolError(built.code, built.error);
-          mode = 'single';
-          drafts = [built.value];
-          warnings = built.warnings;
+
+          if (isDryRun) {
+            return persistAndRespond({
+              ok: true,
+              dryRun: true,
+              dry_run: true,
+              mode: built.mode,
+              parsed,
+              parsed_items: parsedItems,
+              drafts: built.drafts,
+              warnings: built.warnings,
+              ...built.extra,
+            });
+          }
+
+          const insertedRes = await options.storage.insertTransactions(built.drafts, {
+            toolName,
+            idempotencyKey,
+            nowIso,
+          });
+
+          return persistAndRespond({
+            ok: true,
+            dryRun: false,
+            dry_run: false,
+            mode: built.mode,
+            created_count: insertedRes.inserted.length,
+            parsed,
+            parsed_items: parsedItems,
+            transactions: insertedRes.inserted,
+            drafts: built.drafts,
+            warnings: built.warnings,
+            ...built.extra,
+          });
+        }
+
+        // Compound multi-clause sentence
+        const allDrafts: McpTransactionDraft[] = [];
+        const allWarnings: string[] = [];
+        for (const item of parsedItems) {
+          const built = buildItemDrafts(item);
+          if (!built.ok) return toolError(built.code, built.error);
+          allDrafts.push(...built.drafts);
+          allWarnings.push(...built.warnings);
         }
 
         if (isDryRun) {
           return persistAndRespond({
             ok: true,
             dryRun: true,
-            mode,
-            parsed,
-            drafts,
-            warnings,
-            ...extra,
+            dry_run: true,
+            mode: 'compound',
+            parsed: parsedItems[0],
+            parsed_items: parsedItems,
+            drafts: allDrafts,
+            warnings: allWarnings,
           });
         }
 
-        const insertedRes = await options.storage.insertTransactions(drafts, {
+        const insertedRes = await options.storage.insertTransactions(allDrafts, {
           toolName,
           idempotencyKey,
           nowIso,
@@ -1502,12 +1841,14 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
         return persistAndRespond({
           ok: true,
           dryRun: false,
-          mode,
-          parsed,
+          dry_run: false,
+          mode: 'compound',
+          created_count: insertedRes.inserted.length,
+          parsed: parsedItems[0],
+          parsed_items: parsedItems,
           transactions: insertedRes.inserted,
-          drafts,
-          warnings,
-          ...extra,
+          drafts: allDrafts,
+          warnings: allWarnings,
         });
       }
 
@@ -1515,24 +1856,22 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
         if (typeof args.text !== 'string' || !args.text.trim()) {
           return toolError('invalid_params', 'text must be a non-empty string');
         }
+        const defaultType = pickArg(args, 'default_type', 'defaultType');
         if (
-          args.defaultType !== undefined &&
-          (typeof args.defaultType !== 'string' ||
-            !VALID_TRANSACTION_TYPES.includes(args.defaultType as Transaction['type']))
+          defaultType !== undefined &&
+          (typeof defaultType !== 'string' ||
+            !VALID_TRANSACTION_TYPES.includes(defaultType as Transaction['type']))
         ) {
           return toolError(
             'invalid_type',
-            'defaultType must be one of: income, expense, daily, savings, credit',
+            'default_type must be one of: income, expense, daily, savings, credit',
           );
-        }
-        if (args.dryRun !== undefined && typeof args.dryRun !== 'boolean') {
-          return toolError('invalid_params', 'dryRun must be a boolean');
         }
 
         const ingCtx = buildIngestionContext(
           snapshot,
           options,
-          args.defaultType as Transaction['type'] | undefined,
+          defaultType as Transaction['type'] | undefined,
         );
         const receipt = parseMcpReceiptText(args.text, ingCtx);
         if (receipt.items.length === 0) {
@@ -1582,6 +1921,7 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
           return persistAndRespond({
             ok: true,
             dryRun: true,
+            dry_run: true,
             source: receipt.source,
             truncated: receipt.truncated,
             skippedLines: receipt.skippedLines,
@@ -1601,6 +1941,7 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
         return persistAndRespond({
           ok: true,
           dryRun: false,
+          dry_run: false,
           source: receipt.source,
           truncated: receipt.truncated,
           skippedLines: receipt.skippedLines,
@@ -1616,15 +1957,61 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
         if (!Array.isArray(args.items)) {
           return toolError('invalid_params', 'items must be an array');
         }
-        if (args.dryRun !== undefined && typeof args.dryRun !== 'boolean') {
-          return toolError('invalid_params', 'dryRun must be a boolean');
-        }
-        if (args.skipDuplicates !== undefined && typeof args.skipDuplicates !== 'boolean') {
-          return toolError('invalid_params', 'skipDuplicates must be a boolean');
+        const rawSkipDuplicates = pickArg(args, 'skip_duplicates', 'skipDuplicates');
+        if (rawSkipDuplicates !== undefined && typeof rawSkipDuplicates !== 'boolean') {
+          return toolError('invalid_params', 'skip_duplicates must be a boolean');
         }
 
-        const items = args.items as McpBatchTransactionItem[];
-        const plan = buildBatchTransactionPlan(items, txCtx);
+        const normalizedItems = args.items.map((rawItem) => {
+          if (!isPlainObject(rawItem)) return rawItem;
+          const kind = typeof rawItem.kind === 'string' ? rawItem.kind : 'single';
+          const defaultType = kind === 'installment' ? 'credit' : 'daily';
+          const common = normalizeCommonTxArgs(rawItem, defaultType);
+          const count =
+            kind === 'installment'
+              ? pickArg(rawItem, 'installments', 'count')
+              : rawItem.count;
+          const mode =
+            kind === 'installment'
+              ? pickArg(rawItem, 'amount_mode', 'mode')
+              : rawItem.mode;
+          const amount =
+            kind === 'split'
+              ? pickArg(rawItem, 'total_amount', 'amount')
+              : rawItem.amount;
+          const peopleCount = pickArg(rawItem, 'people_count', 'peopleCount');
+          const userAmount = pickArg(rawItem, 'custom_amount', 'userAmount');
+          const userPercent = pickArg(rawItem, 'custom_percent', 'userPercent');
+          const userAbsorbsRemainder = pickArg(
+            rawItem,
+            'user_absorbs_remainder',
+            'userAbsorbsRemainder',
+          );
+          const installmentMode = pickArg(rawItem, 'installment_mode', 'installmentMode');
+
+          return {
+            ...common,
+            ...(rawItem.kind !== undefined ? { kind: rawItem.kind } : {}),
+            ...(rawItem.frequency !== undefined ? { frequency: rawItem.frequency } : {}),
+            ...(rawItem.indefinite !== undefined ? { indefinite: rawItem.indefinite } : {}),
+            ...(count !== undefined ? { count } : {}),
+            ...(mode !== undefined ? { mode } : {}),
+            ...(amount !== undefined ? { amount } : {}),
+            ...(peopleCount !== undefined ? { peopleCount } : {}),
+            ...(userAmount !== undefined ? { userAmount } : {}),
+            ...(userPercent !== undefined ? { userPercent } : {}),
+            ...(userAbsorbsRemainder !== undefined ? { userAbsorbsRemainder } : {}),
+            ...(rawItem.counterparties !== undefined
+              ? { counterparties: rawItem.counterparties }
+              : {}),
+            ...(rawItem.installments !== undefined
+              ? { installments: rawItem.installments }
+              : {}),
+            ...(installmentMode !== undefined ? { installmentMode } : {}),
+          };
+        }) as McpBatchTransactionItem[];
+
+        const plan = buildBatchTransactionPlan(normalizedItems, txCtx);
         if (!plan.ok) {
           return toolError(plan.code, plan.error);
         }
@@ -1635,13 +2022,13 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
           });
         }
 
-        const skipDuplicates = args.skipDuplicates === true;
+        const skipDuplicates = rawSkipDuplicates === true;
         const rejectedIndices = new Set(plan.value.rejected.map((r) => r.index));
         const duplicateIndices = new Set(plan.value.duplicateWarnings.map((w) => w.index));
         const finalDrafts =
           skipDuplicates && duplicateIndices.size > 0
             ? filterOutDuplicateDrafts(
-                items,
+                normalizedItems,
                 plan.value.drafts,
                 rejectedIndices,
                 duplicateIndices,
@@ -1652,6 +2039,7 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
           return persistAndRespond({
             ok: true,
             dryRun: true,
+            dry_run: true,
             drafts: finalDrafts,
             rejected: plan.value.rejected,
             duplicateWarnings: plan.value.duplicateWarnings,
@@ -1672,6 +2060,7 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
         return persistAndRespond({
           ok: true,
           dryRun: false,
+          dry_run: false,
           transactions: insertedRes.inserted,
           drafts: finalDrafts,
           rejected: plan.value.rejected,
@@ -1685,14 +2074,30 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
         if (typeof args.content !== 'string' || !args.content.trim()) {
           return toolError('invalid_params', 'content must be a non-empty string');
         }
-        if (args.cardId !== undefined && args.cardId !== null && typeof args.cardId !== 'string') {
-          return toolError('invalid_params', 'cardId must be a string or null');
+        const rawCardId = pickArg(args, 'card_id', 'cardId');
+        const rawCardName = pickArg(args, 'card_name', 'cardName');
+        const rawFromDate = pickArg(args, 'start_date', 'from_date', 'fromDate');
+        const rawToDate = pickArg(args, 'end_date', 'to_date', 'toDate');
+        const rawSkipDuplicates = pickArg(args, 'skip_duplicates', 'skipDuplicates');
+        const rawIncludeDuplicates = pickArg(args, 'include_duplicates', 'includeDuplicates');
+        const rawDefaultType = pickArg(
+          args,
+          'default_type',
+          'default_outflow_type',
+          'defaultType',
+        );
+
+        if (rawCardId !== undefined && rawCardId !== null && typeof rawCardId !== 'string') {
+          return toolError('invalid_params', 'card_id must be a string or null');
         }
-        if (args.fromDate !== undefined && typeof args.fromDate !== 'string') {
-          return toolError('invalid_params', 'fromDate must be a YYYY-MM-DD string');
+        if (rawCardName !== undefined && rawCardName !== null && typeof rawCardName !== 'string') {
+          return toolError('invalid_params', 'card_name must be a string or null');
         }
-        if (args.toDate !== undefined && typeof args.toDate !== 'string') {
-          return toolError('invalid_params', 'toDate must be a YYYY-MM-DD string');
+        if (rawFromDate !== undefined && typeof rawFromDate !== 'string') {
+          return toolError('invalid_params', 'start_date must be a YYYY-MM-DD string');
+        }
+        if (rawToDate !== undefined && typeof rawToDate !== 'string') {
+          return toolError('invalid_params', 'end_date must be a YYYY-MM-DD string');
         }
         if (
           args.limit !== undefined &&
@@ -1703,34 +2108,55 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
         ) {
           return toolError('invalid_params', 'limit must be an integer between 1 and 200');
         }
-        if (args.dryRun !== undefined && typeof args.dryRun !== 'boolean') {
-          return toolError('invalid_params', 'dryRun must be a boolean');
+        if (rawSkipDuplicates !== undefined && typeof rawSkipDuplicates !== 'boolean') {
+          return toolError('invalid_params', 'skip_duplicates must be a boolean');
         }
-        if (args.skipDuplicates !== undefined && typeof args.skipDuplicates !== 'boolean') {
-          return toolError('invalid_params', 'skipDuplicates must be a boolean');
-        }
-        if (args.includeDuplicates !== undefined && typeof args.includeDuplicates !== 'boolean') {
-          return toolError('invalid_params', 'includeDuplicates must be a boolean');
+        if (rawIncludeDuplicates !== undefined && typeof rawIncludeDuplicates !== 'boolean') {
+          return toolError('invalid_params', 'include_duplicates must be a boolean');
         }
         if (
-          args.defaultType !== undefined &&
-          (typeof args.defaultType !== 'string' ||
-            !VALID_TRANSACTION_TYPES.includes(args.defaultType as Transaction['type']))
+          rawDefaultType !== undefined &&
+          (typeof rawDefaultType !== 'string' ||
+            !VALID_TRANSACTION_TYPES.includes(rawDefaultType as Transaction['type']))
         ) {
           return toolError(
             'invalid_type',
-            'defaultType must be one of: income, expense, daily, savings, credit',
+            'default_type must be one of: income, expense, daily, savings, credit',
           );
         }
 
-        const skipDuplicates = args.skipDuplicates !== false;
-        const includeDuplicatesInOutput = args.includeDuplicates === true;
+        let resolvedCardId: string | null | undefined =
+          rawCardId !== undefined ? (rawCardId as string | null) : undefined;
+        if (resolvedCardId === undefined && typeof rawCardName === 'string' && rawCardName.trim()) {
+          const needle = rawCardName
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .trim();
+          const matchedCard = (snapshot.creditCards ?? []).find(
+            (c) =>
+              c &&
+              c.deletedAt == null &&
+              c.name
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .toLowerCase()
+                .trim() === needle,
+          );
+          if (!matchedCard) {
+            return toolError('invalid_params', `card_name "${rawCardName.trim()}" not found`);
+          }
+          resolvedCardId = matchedCard.id;
+        }
+
+        const skipDuplicates = rawSkipDuplicates !== false;
+        const includeDuplicatesInOutput = rawIncludeDuplicates === true;
         const ingCtx = buildIngestionContext(snapshot, options);
         const stmtRes = parseMcpBankStatement(args.content, ingCtx, {
-          ...(args.cardId !== undefined ? { cardId: args.cardId as string | null } : {}),
-          defaultType: args.defaultType as Transaction['type'] | undefined,
-          fromDate: args.fromDate as string | undefined,
-          toDate: args.toDate as string | undefined,
+          ...(resolvedCardId !== undefined ? { cardId: resolvedCardId } : {}),
+          defaultType: rawDefaultType as Transaction['type'] | undefined,
+          fromDate: rawFromDate as string | undefined,
+          toDate: rawToDate as string | undefined,
           includeDuplicates: includeDuplicatesInOutput || !skipDuplicates,
           limit: args.limit as number | undefined,
         });
@@ -1776,6 +2202,7 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
           return persistAndRespond({
             ok: true,
             dryRun: true,
+            dry_run: true,
             format: stmtRes.format,
             statementKind: stmtRes.statementKind,
             bankHint: stmtRes.bankHint,
@@ -1802,6 +2229,7 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
         return persistAndRespond({
           ok: true,
           dryRun: false,
+          dry_run: false,
           format: stmtRes.format,
           statementKind: stmtRes.statementKind,
           bankHint: stmtRes.bankHint,
@@ -1817,10 +2245,16 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
       }
 
       case 'list_tags_and_cards': {
-        if (args.includeDeleted !== undefined && typeof args.includeDeleted !== 'boolean') {
-          return toolError('invalid_params', 'includeDeleted must be a boolean');
+        const rawIncludeDeleted = pickArg(args, 'include_deleted', 'includeDeleted');
+        const rawIncludeKeywords = pickArg(args, 'include_keywords', 'includeKeywords');
+        if (rawIncludeDeleted !== undefined && typeof rawIncludeDeleted !== 'boolean') {
+          return toolError('invalid_params', 'include_deleted must be a boolean');
         }
-        const includeDeleted = args.includeDeleted === true;
+        if (rawIncludeKeywords !== undefined && typeof rawIncludeKeywords !== 'boolean') {
+          return toolError('invalid_params', 'include_keywords must be a boolean');
+        }
+        const includeDeleted = rawIncludeDeleted === true;
+        const includeKeywords = rawIncludeKeywords !== false;
         const tags = (snapshot.tags ?? [])
           .filter((t) => t && (includeDeleted || t.deletedAt == null))
           .map((t) => ({
@@ -1837,18 +2271,33 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
             ...serializeCardResourceEntry(c),
             ...(includeDeleted ? { deletedAt: c.deletedAt ?? null } : {}),
           }));
+        const budgetCategories = (snapshot.budgetCategories ?? [])
+          .filter((b) => b && (includeDeleted || b.deletedAt == null))
+          .map((b) => ({
+            id: b.id,
+            name: b.name,
+            monthly_amount: b.monthlyAmount,
+          }));
 
         return toolJson({
           ok: true,
           tags,
-          tagKeywords,
+          ...(includeKeywords ? { tagKeywords, tag_keywords: tagKeywords } : {}),
           creditCards,
+          credit_cards: creditCards,
+          budget_categories: budgetCategories,
         });
       }
 
       case 'list_transactions': {
-        if (args.query !== undefined && typeof args.query !== 'string') {
-          return toolError('invalid_params', 'query must be a string');
+        const rawSearch = pickArg(args, 'search', 'query');
+        const rawStartDate = pickArg(args, 'start_date', 'from_date', 'fromDate');
+        const rawEndDate = pickArg(args, 'end_date', 'to_date', 'toDate');
+        const rawTagId = pickArg(args, 'tag_id', 'tagId');
+        const rawCardId = pickArg(args, 'card_id', 'cardId');
+
+        if (rawSearch !== undefined && typeof rawSearch !== 'string') {
+          return toolError('invalid_params', 'search must be a string');
         }
         if (
           args.type !== undefined &&
@@ -1860,11 +2309,11 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
             'type must be one of: income, expense, daily, savings, credit',
           );
         }
-        if (args.tagId !== undefined && typeof args.tagId !== 'string') {
-          return toolError('invalid_params', 'tagId must be a string');
+        if (rawTagId !== undefined && typeof rawTagId !== 'string') {
+          return toolError('invalid_params', 'tag_id must be a string');
         }
-        if (args.cardId !== undefined && typeof args.cardId !== 'string') {
-          return toolError('invalid_params', 'cardId must be a string');
+        if (rawCardId !== undefined && typeof rawCardId !== 'string') {
+          return toolError('invalid_params', 'card_id must be a string');
         }
         if (
           args.limit !== undefined &&
@@ -1872,17 +2321,24 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
         ) {
           return toolError('invalid_params', 'limit must be an integer between 1 and 100');
         }
+        if (
+          args.offset !== undefined &&
+          (typeof args.offset !== 'number' || !Number.isInteger(args.offset) || args.offset < 0 || args.offset > 10_000)
+        ) {
+          return toolError('invalid_params', 'offset must be an integer between 0 and 10000');
+        }
 
         const ingCtx = buildIngestionContext(snapshot, options);
         const result = queryMcpTransactions(
           {
-            query: args.query as string | undefined,
-            fromDate: args.fromDate as string | undefined,
-            toDate: args.toDate as string | undefined,
+            query: rawSearch as string | undefined,
+            fromDate: rawStartDate as string | undefined,
+            toDate: rawEndDate as string | undefined,
             type: args.type as Transaction['type'] | undefined,
-            tagId: args.tagId as string | undefined,
-            cardId: args.cardId as string | undefined,
+            tagId: rawTagId as string | undefined,
+            cardId: rawCardId as string | undefined,
             limit: args.limit as number | undefined,
+            offset: args.offset as number | undefined,
           },
           ingCtx,
         );
@@ -1895,17 +2351,19 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
           ok: true,
           hits: result.hits,
           totalMatched: result.totalMatched,
+          total_count: result.totalMatched,
           truncated: result.truncated,
         });
       }
 
       case 'update_transaction': {
-        if (typeof args.id !== 'string' || !args.id.trim()) {
-          return toolError('invalid_params', 'id must be a non-empty string');
+        const rawTargetId = pickArg(args, 'transaction_id', 'id');
+        if (typeof rawTargetId !== 'string' || !rawTargetId.trim()) {
+          return toolError('invalid_params', 'transaction_id must be a non-empty string');
         }
-        const targetId = args.id.trim();
+        const targetId = rawTargetId.trim();
         if (FORBIDDEN_KEYS.has(targetId)) {
-          return toolError('invalid_params', 'Forbidden prototype key in "id"');
+          return toolError('invalid_params', 'Forbidden prototype key in "transaction_id"');
         }
         const existing = (snapshot.existingTransactions ?? []).find(
           (tx) => tx && tx.id === targetId,
@@ -1914,7 +2372,30 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
           return toolError('not_found', `Transaction "${targetId}" was not found`);
         }
 
-        const { id: _id, idempotencyKey: _ik, ...patchInput } = args;
+        const patchInput: Record<string, unknown> = {
+          ...normalizeCommonTxArgs(args, null),
+        };
+        const isRecurring = pickArg(args, 'is_recurring', 'isRecurring');
+        if (isRecurring !== undefined) patchInput.isRecurring = isRecurring;
+        const recurringFrequency = pickArg(args, 'recurring_frequency', 'recurringFrequency');
+        if (recurringFrequency !== undefined) patchInput.recurringFrequency = recurringFrequency;
+        const recurringIndefinite = pickArg(args, 'recurring_indefinite', 'recurringIndefinite');
+        if (recurringIndefinite !== undefined) patchInput.recurringIndefinite = recurringIndefinite;
+        const recurringCount = pickArg(args, 'recurring_count', 'recurringCount');
+        if (recurringCount !== undefined) patchInput.recurringCount = recurringCount;
+
+        for (const immField of [
+          'userId',
+          'deletedAt',
+          'updatedAt',
+          'installmentGroupId',
+          'installmentIndex',
+          'installmentTotal',
+          'debtId',
+        ]) {
+          if (Object.hasOwn(args, immField)) patchInput[immField] = args[immField];
+        }
+
         const patchRes = buildTransactionUpdatePatch(
           existing,
           patchInput as McpTransactionUpdateInput,
@@ -1954,6 +2435,7 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
         return persistAndRespond({
           ok: true,
           id: patchRes.value.id,
+          transaction_id: patchRes.value.id,
           dateKey: patchRes.value.dateKey,
           updatedFields: patchRes.value.updatedFields,
           clearedFields,
@@ -1963,34 +2445,64 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
       }
 
       case 'undo_transactions': {
-        if (args.lastBatch !== undefined && typeof args.lastBatch !== 'boolean') {
-          return toolError('invalid_params', 'lastBatch must be a boolean');
+        const rawLastBatch = pickArg(args, 'last_batch', 'lastBatch');
+        const rawIds = pickArg(args, 'transaction_ids', 'ids');
+        const rawAuditLogId = pickArg(args, 'audit_log_id', 'auditLogId');
+
+        if (rawLastBatch !== undefined && typeof rawLastBatch !== 'boolean') {
+          return toolError('invalid_params', 'last_batch must be a boolean');
         }
 
         let targetIds: string[];
-        if (args.lastBatch === true) {
+        if (rawLastBatch === true) {
           targetIds = await options.storage.getLastUndoableIds();
           if (targetIds.length === 0) {
             return toolError('nothing_to_undo', 'No recent MCP batch available to undo');
           }
+        } else if (rawAuditLogId !== undefined) {
+          if (typeof rawAuditLogId !== 'string' || !rawAuditLogId.trim()) {
+            return toolError('invalid_params', 'audit_log_id must be a non-empty string');
+          }
+          const cleanAuditId = rawAuditLogId.trim();
+          if (FORBIDDEN_KEYS.has(cleanAuditId)) {
+            return toolError('invalid_params', 'Forbidden prototype key in "audit_log_id"');
+          }
+          if (!options.storage.getIdsByAuditLogId) {
+            return toolError('invalid_params', 'audit_log_id lookup is not supported by this storage adapter');
+          }
+          const auditLookup = await options.storage.getIdsByAuditLogId(cleanAuditId);
+          if (!auditLookup.found) {
+            return toolError('not_found', `Audit log "${cleanAuditId}" was not found`);
+          }
+          if (auditLookup.alreadyUndone) {
+            return persistAndRespond({
+              ok: true,
+              already_undone: true,
+              deletedIds: [],
+              notFoundIds: [],
+              transaction_ids: [],
+              undone_count: 0,
+            });
+          }
+          targetIds = auditLookup.ids;
         } else {
-          if (!Array.isArray(args.ids) || args.ids.length === 0) {
+          if (!Array.isArray(rawIds) || rawIds.length === 0) {
             return toolError(
               'invalid_params',
-              'Provide either a non-empty ids array or lastBatch: true',
+              'Provide transaction_ids (or ids), audit_log_id, or last_batch: true',
             );
           }
-          if (args.ids.length > 200) {
+          if (rawIds.length > 200) {
             return toolError('limit_exceeded', 'Cannot undo more than 200 IDs at once');
           }
           const deduped = new Set<string>();
-          for (const rawId of args.ids) {
+          for (const rawId of rawIds) {
             if (typeof rawId !== 'string' || !rawId.trim()) {
-              return toolError('invalid_params', 'All ids entries must be non-empty strings');
+              return toolError('invalid_params', 'All transaction_ids entries must be non-empty strings');
             }
             const clean = rawId.trim();
             if (FORBIDDEN_KEYS.has(clean)) {
-              return toolError('invalid_params', 'Forbidden prototype key in "ids"');
+              return toolError('invalid_params', 'Forbidden prototype key in "transaction_ids"');
             }
             deduped.add(clean);
           }
@@ -2011,7 +2523,235 @@ export function createPrumoMcpServer(options: PrumoMcpServerOptions): PrumoMcpSe
         return persistAndRespond({
           ok: true,
           deletedIds: delRes.deletedIds,
+          transaction_ids: delRes.deletedIds,
+          undone_count: delRes.deletedIds.length,
           notFoundIds: delRes.notFoundIds,
+        });
+      }
+
+      case 'get_safe_to_spend': {
+        let refToday = todayYmd;
+        if (args.today !== undefined) {
+          if (typeof args.today !== 'string') {
+            return toolError('invalid_date', 'today must be a YYYY-MM-DD string');
+          }
+          const trimmedToday = args.today.trim();
+          const parsedToday = parseDateKey(trimmedToday);
+          if (Number.isNaN(parsedToday.getTime()) || toDateKey(parsedToday) !== trimmedToday) {
+            return toolError('invalid_date', `Invalid calendar date "${trimmedToday}" (expected YYYY-MM-DD)`);
+          }
+          refToday = trimmedToday;
+        }
+
+        const rawDailyTarget = pickArg(args, 'daily_target', 'dailyTarget');
+        let dailyTargetOverride: number | undefined;
+        if (rawDailyTarget !== undefined && rawDailyTarget !== null) {
+          if (
+            typeof rawDailyTarget !== 'number' ||
+            !Number.isFinite(rawDailyTarget) ||
+            rawDailyTarget < 0 ||
+            rawDailyTarget > MAX_MCP_TRANSACTION_AMOUNT
+          ) {
+            return toolError('invalid_amount', 'daily_target must be a finite non-negative number');
+          }
+          dailyTargetOverride = Math.round(rawDailyTarget * 100) / 100;
+        }
+
+        const rawSimulate = pickArg(args, 'simulate_spend_today', 'simulateSpendToday');
+        let simulateSpendToday: number | undefined;
+        if (rawSimulate !== undefined && rawSimulate !== null) {
+          if (
+            typeof rawSimulate !== 'number' ||
+            !Number.isFinite(rawSimulate) ||
+            rawSimulate < 0 ||
+            rawSimulate > MAX_MCP_TRANSACTION_AMOUNT
+          ) {
+            return toolError('invalid_amount', 'simulate_spend_today must be a finite non-negative number');
+          }
+          simulateSpendToday = Math.round(rawSimulate * 100) / 100;
+        }
+
+        const result = computeMcpSafeToSpend({
+          todayYmd: refToday,
+          transactions: snapshot.existingTransactions ?? [],
+          tags: snapshot.tags ?? [],
+          creditCards: snapshot.creditCards ?? [],
+          budgetCategories: snapshot.budgetCategories ?? [],
+          config: snapshot.config ?? [],
+          dailyTargetOverride,
+          simulateSpendToday,
+        });
+
+        return toolJson({ ok: true, ...result });
+      }
+
+      case 'get_spending_breakdown': {
+        let targetMonth = todayYmd.slice(0, 7);
+        if (args.month !== undefined) {
+          if (typeof args.month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(args.month.trim())) {
+            return toolError('invalid_date', 'month must be in YYYY-MM format');
+          }
+          targetMonth = args.month.trim();
+        }
+
+        const rawTopLimit = pickArg(args, 'top_limit', 'topLimit');
+        let topLimit = 5;
+        if (rawTopLimit !== undefined && rawTopLimit !== null) {
+          if (
+            typeof rawTopLimit !== 'number' ||
+            !Number.isInteger(rawTopLimit) ||
+            rawTopLimit < 1 ||
+            rawTopLimit > 25
+          ) {
+            return toolError('invalid_params', 'top_limit must be an integer between 1 and 25');
+          }
+          topLimit = rawTopLimit;
+        }
+
+        const result = computeMcpSpendingBreakdown({
+          month: targetMonth,
+          topLimit,
+          transactions: snapshot.existingTransactions ?? [],
+          tags: snapshot.tags ?? [],
+          creditCards: snapshot.creditCards ?? [],
+          config: snapshot.config ?? [],
+        });
+
+        return toolJson({ ok: true, ...result });
+      }
+
+      case 'confirm_bill_paid': {
+        const rawQuery = pickArg(args, 'bill_query', 'billQuery');
+        if (typeof rawQuery !== 'string' || !rawQuery.trim()) {
+          return toolError('invalid_params', 'bill_query must be a non-empty string');
+        }
+        if (rawQuery.trim().length > MAX_MCP_DESCRIPTION_LENGTH) {
+          return toolError(
+            'invalid_params',
+            `bill_query cannot exceed ${MAX_MCP_DESCRIPTION_LENGTH} characters`,
+          );
+        }
+
+        let paymentDate = todayYmd;
+        if (args.date !== undefined) {
+          if (typeof args.date !== 'string') {
+            return toolError('invalid_date', 'date must be a YYYY-MM-DD string');
+          }
+          const trimmedDate = args.date.trim();
+          const parsedDate = parseDateKey(trimmedDate);
+          if (Number.isNaN(parsedDate.getTime()) || toDateKey(parsedDate) !== trimmedDate) {
+            return toolError('invalid_date', `Invalid calendar date "${trimmedDate}" (expected YYYY-MM-DD)`);
+          }
+          paymentDate = trimmedDate;
+        }
+
+        let overrideAmount: number | undefined;
+        if (args.amount !== undefined && args.amount !== null) {
+          if (
+            typeof args.amount !== 'number' ||
+            !Number.isFinite(args.amount) ||
+            args.amount <= 0 ||
+            args.amount > MAX_MCP_TRANSACTION_AMOUNT
+          ) {
+            return toolError('invalid_amount', 'amount must be a positive finite number');
+          }
+          overrideAmount = Math.round(args.amount * 100) / 100;
+          if (overrideAmount <= 0) {
+            return toolError('invalid_amount', 'amount must be greater than zero');
+          }
+        }
+
+        const matchRes = matchBillForPayment({
+          billQuery: rawQuery.trim(),
+          todayYmd: paymentDate,
+          transactions: snapshot.existingTransactions ?? [],
+          creditCards: snapshot.creditCards ?? [],
+        });
+
+        if (!matchRes.ok) {
+          return toolError(matchRes.code, matchRes.error);
+        }
+
+        const matched = matchRes.match;
+        const paymentAmount = overrideAmount ?? matched.expectedAmount;
+        if (!Number.isFinite(paymentAmount) || paymentAmount <= 0) {
+          return toolError(
+            'bill_amount_required',
+            `Matched "${matched.title}" has amount 0; provide an explicit positive amount`,
+          );
+        }
+
+        const built = buildSingleTransactionInput(
+          {
+            amount: paymentAmount,
+            type: 'expense',
+            date: paymentDate,
+            description: matched.paymentDescription,
+            tagId: matched.tagId,
+            cardId: null,
+            autoTag: matched.tagId === null,
+          },
+          txCtx,
+        );
+        if (!built.ok) {
+          return toolError(built.code, built.error);
+        }
+
+        const matchedBillPayload = {
+          kind: matched.kind,
+          title: matched.title,
+          due_date: matched.dueDate,
+          status: matched.status,
+          days_until: matched.daysUntil,
+          expected_amount: matched.expectedAmount,
+          source_id: matched.sourceId,
+          card_id: matched.cardId,
+          tag_id: matched.tagId,
+        };
+        const paymentPayload = {
+          amount: built.value.amount,
+          date: built.value.date,
+          type: built.value.type,
+          description: built.value.description,
+          tag_id: built.value.tagId,
+          card_id: null,
+        };
+
+        if (isDryRun) {
+          return persistAndRespond({
+            ok: true,
+            dryRun: true,
+            dry_run: true,
+            matched_bill: matchedBillPayload,
+            payment: paymentPayload,
+            draft: built.value,
+            warnings: built.warnings,
+          });
+        }
+
+        const insertedRes = await options.storage.insertTransactions([built.value], {
+          toolName,
+          idempotencyKey,
+          nowIso,
+        });
+        if (insertedRes.inserted.length === 0) {
+          return toolError('insert_conflict', 'Transaction ID already exists', {
+            skippedIds: insertedRes.skippedIds ?? [built.value.id],
+          });
+        }
+
+        return persistAndRespond({
+          ok: true,
+          dryRun: false,
+          dry_run: false,
+          matched_bill: matchedBillPayload,
+          payment: paymentPayload,
+          transaction: insertedRes.inserted[0],
+          transaction_ids: insertedRes.inserted.map((t) => t.id),
+          ...(insertedRes.auditLogId ? { audit_log_id: insertedRes.auditLogId } : {}),
+          replayed: false,
+          draft: built.value,
+          warnings: built.warnings,
         });
       }
 

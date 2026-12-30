@@ -416,6 +416,8 @@ export function createInMemoryMcpStore(
         tagKeywords: cloneSafeValue(tagKeywords),
         creditCards: cloneSafeValue(creditCards),
         existingTransactions: cloneSafeValue(transactions),
+        budgetCategories: cloneSafeValue(budgetCategories),
+        config: cloneSafeValue(config),
         importedRefs: new Set(importedRefs),
       };
     },
@@ -452,9 +454,11 @@ export function createInMemoryMcpStore(
         }
       }
 
+      let auditLogId: string | undefined;
       if (inserted.length > 0) {
+        auditLogId = nextAuditId();
         auditLog.push({
-          id: nextAuditId(),
+          id: auditLogId,
           action: 'insert',
           toolName: meta.toolName,
           timestamp: meta.nowIso,
@@ -466,6 +470,7 @@ export function createInMemoryMcpStore(
       return {
         inserted,
         ...(skippedIds.length > 0 ? { skippedIds } : {}),
+        ...(auditLogId ? { auditLogId } : {}),
       };
     },
 
@@ -556,6 +561,25 @@ export function createInMemoryMcpStore(
         }
       }
       return [];
+    },
+
+    async getIdsByAuditLogId(auditLogId: string) {
+      const entry = auditLog.find((item) => item.id === auditLogId && item.action === 'insert');
+      if (!entry) {
+        return { found: false, alreadyUndone: false, ids: [] };
+      }
+      if (entry.undone) {
+        return { found: true, alreadyUndone: true, ids: [...entry.affectedIds] };
+      }
+      const activeIds = new Set(
+        transactions.filter((tx) => tx.deletedAt == null).map((tx) => tx.id),
+      );
+      const undoable = entry.affectedIds.filter((id) => activeIds.has(id));
+      return {
+        found: true,
+        alreadyUndone: undoable.length === 0,
+        ids: undoable,
+      };
     },
 
     async checkIdempotency(key: string): Promise<unknown | null> {

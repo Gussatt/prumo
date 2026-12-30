@@ -50,6 +50,24 @@ interface BudgetCategoryRow {
   monthly_amount: number;
 }
 
+interface TransactionDbRow {
+  id: string;
+  amount: number | string;
+  type: TransactionType;
+  date: string;
+  description: string | null;
+  tag_id: string | null;
+  card_id: string | null;
+  is_recurring: boolean;
+  recurring_frequency: RecurringFrequency | null;
+  recurring_indefinite: boolean;
+  recurring_count: number | null;
+  installment_group_id: string | null;
+  installment_index: number | null;
+  installment_total: number | null;
+  updated_at?: string;
+}
+
 interface UserFinanceContext {
   tags: TagRow[];
   tagKeywords: TagKeywordRow[];
@@ -79,7 +97,12 @@ interface ExtractedItem {
 
 const VALID_TYPES = new Set<TransactionType>(['income', 'expense', 'daily', 'savings', 'credit']);
 const VALID_FREQUENCIES = new Set<RecurringFrequency>(['daily', 'weekly', 'monthly', 'yearly']);
-const READ_TOOLS = new Set(['list_tags_and_cards', 'list_transactions']);
+const READ_TOOLS = new Set([
+  'list_tags_and_cards',
+  'list_transactions',
+  'get_safe_to_spend',
+  'get_spending_breakdown',
+]);
 const WRITE_TOOLS = new Set([
   'add_transaction',
   'add_recurring_transaction',
@@ -91,6 +114,7 @@ const WRITE_TOOLS = new Set([
   'import_bank_statement',
   'update_transaction',
   'undo_transactions',
+  'confirm_bill_paid',
 ]);
 
 const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -448,14 +472,135 @@ function buildInstallments(params: {
   return rows;
 }
 
+const QUICK_LEADING_VERB_RE = /^(?:gastei|paguei|comprei|recebi|transferi|spent|paid|bought)\b\s*/i;
+const QUICK_LEADING_PREP_ALWAYS_RE = /^(?:no|na|nos|nas|em|com|para|pro|pra|at|on|in|for|with)\b\s+/i;
+const QUICK_LEADING_PREP_GENITIVE_RE = /^(?:de|do|da|dos|das)\b\s+/i;
+const QUICK_TRAILING_PREP_RE = /\s+\b(?:no|na|nos|nas|em|de|do|da|dos|das|com|para|pro|pra|at|on|in|for|with)$/i;
+const QUICK_COMPOUND_SEP_RE = /(?:\r?\n+|;\s*|,\s+(?:(?:e|and)\s+)?|\s+(?:e|and)\s+)/gi;
+
+function cleanQuickTextDescriptionRemote(
+  rawDesc: string,
+  amountWasBeforeRemainingText: boolean,
+): string {
+  let working = rawDesc.trim();
+  if (!working) return '';
+
+  const withoutCurrency = working
+    .replace(/\b(?:reais|real|brl)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (withoutCurrency) {
+    working = withoutCurrency;
+  }
+
+  let hadLeadingVerb = false;
+  const verbMatch = working.match(QUICK_LEADING_VERB_RE);
+  if (verbMatch) {
+    const rest = working.slice(verbMatch[0].length).trim();
+    if (!rest) return '';
+    working = rest;
+    hadLeadingVerb = true;
+  }
+
+  for (let i = 0; i < 2; i += 1) {
+    const alwaysPrep = working.match(QUICK_LEADING_PREP_ALWAYS_RE);
+    if (alwaysPrep) {
+      const rest = working.slice(alwaysPrep[0].length).trim();
+      if (!rest) return '';
+      working = rest;
+      continue;
+    }
+    if (hadLeadingVerb || amountWasBeforeRemainingText) {
+      const genitivePrep = working.match(QUICK_LEADING_PREP_GENITIVE_RE);
+      if (genitivePrep) {
+        const rest = working.slice(genitivePrep[0].length).trim();
+        if (!rest) return '';
+        working = rest;
+        continue;
+      }
+    }
+    break;
+  }
+
+  const trailingMatch = working.match(QUICK_TRAILING_PREP_RE);
+  if (trailingMatch) {
+    const trimmed = working.slice(0, working.length - trailingMatch[0].length).trim();
+    if (trimmed) {
+      working = trimmed;
+    }
+  }
+
+  working = working.replace(/^[-–—:,\s]+|[-–—:,\s]+$/g, '').trim();
+  if (!working) return '';
+  return cleanDescription(working.charAt(0).toUpperCase() + working.slice(1));
+}
+
+function wasAmountBeforeRemainingRemote(safeText: string, amount: number): boolean {
+  const firstAlpha = safeText.search(/[A-Za-zÀ-ÿ]/);
+  const firstAmountMatch = safeText.match(
+    /(?:^|\s)(?:R\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)(?=\s|$)/i,
+  );
+  if (!firstAmountMatch || firstAmountMatch.index === undefined) return false;
+  const firstAmount = parseFlexibleAmount(firstAmountMatch[1]);
+  if (firstAmount === null || Math.abs(firstAmount - amount) > 0.001) return false;
+  if (firstAlpha < 0) return true;
+  const leadSlice = safeText.slice(0, firstAmountMatch.index).trim();
+  return firstAmountMatch.index <= firstAlpha || QUICK_LEADING_VERB_RE.test(leadSlice);
+}
+
+function extractQuickTextDateRemote(
+  raw: string,
+  todayYmd: string,
+): { cleanedText: string; dateYmd: string } {
+  const strip = (input: string, index: number, len: number) =>
+    `${input.slice(0, index)} ${input.slice(index + len)}`;
+
+  const isoRe = /(?:^|\s)(?:(?:em|no\s+dia|dia|on)\s+)?(\d{4}-\d{2}-\d{2})(?=\s|$)/gi;
+  for (let m = isoRe.exec(raw); m !== null; m = isoRe.exec(raw)) {
+    if (isValidYmd(m[1])) {
+      return { cleanedText: strip(raw, m.index, m[0].length), dateYmd: m[1] };
+    }
+  }
+
+  const brFullRe = /(?:^|\s)(?:(?:em|no\s+dia|dia|on)\s+)?(\d{2})\/(\d{2})\/(\d{4})(?=\s|$)/gi;
+  for (let m = brFullRe.exec(raw); m !== null; m = brFullRe.exec(raw)) {
+    const candidate = `${m[3]}-${m[2]}-${m[1]}`;
+    if (isValidYmd(candidate)) {
+      return { cleanedText: strip(raw, m.index, m[0].length), dateYmd: candidate };
+    }
+  }
+
+  const fallbackYear = todayYmd.slice(0, 4);
+  const brShortRe = /(?:^|\s)(?:(?:em|no\s+dia|dia|on)\s+)?(\d{2})\/(\d{2})(?=\s|$)/gi;
+  for (let m = brShortRe.exec(raw); m !== null; m = brShortRe.exec(raw)) {
+    const before = raw.slice(0, m.index).trimEnd();
+    if (/\bparcela$/i.test(before)) continue;
+    const candidate = `${fallbackYear}-${m[2]}-${m[1]}`;
+    if (isValidYmd(candidate)) {
+      return { cleanedText: strip(raw, m.index, m[0].length), dateYmd: candidate };
+    }
+  }
+
+  return { cleanedText: raw, dateYmd: todayYmd };
+}
+
 function parseQuickTextPurchase(
   text: string,
   fallback: { todayYmd: string; defaultType: TransactionType },
 ): ExtractedItem | null {
-  const trimmed = text.trim();
-  if (!trimmed) return null;
+  const trimmed = text.trim().normalize('NFC');
+  if (!trimmed || trimmed.startsWith('/')) return null;
 
-  let working = trimmed;
+  const dateInfo = extractQuickTextDateRemote(trimmed, fallback.todayYmd);
+  let working = dateInfo.cleanedText.replace(
+    /(^|\s)(R\$\s*)?(0\.\d{3,})(?=\s|$)/gi,
+    (_full, ws: string, prefix: string | undefined, num: string) => {
+      const value = Number(num);
+      const rounded = Number.isFinite(value) ? Math.round(value * 100) / 100 : 0;
+      return `${ws}${prefix ?? ''}${rounded.toFixed(2)}`;
+    },
+  );
+  const workingForOrderCheck = working;
   let installments: number | null = null;
   let explicitType: TransactionType | null = null;
 
@@ -514,18 +659,87 @@ function parseQuickTextPurchase(
     .trim();
   if (!descRaw) return null;
 
-  const description = cleanDescription(descRaw.charAt(0).toUpperCase() + descRaw.slice(1));
+  const amountBefore = wasAmountBeforeRemainingRemote(workingForOrderCheck, amount);
+  const description = cleanQuickTextDescriptionRemote(descRaw, amountBefore);
   if (!description) return null;
 
   return {
     amount,
     description,
-    dateYmd: fallback.todayYmd,
+    dateYmd: dateInfo.dateYmd,
     type: explicitType ?? (installments && installments >= 2 ? 'credit' : fallback.defaultType),
     suggestedTagName: null,
     suggestedCardName: null,
     installments,
   };
+}
+
+function parseQuickTextItems(
+  text: string,
+  fallback: { todayYmd: string; defaultType: TransactionType },
+): ExtractedItem[] {
+  const normalized = text.trim().normalize('NFC');
+  if (!normalized || normalized.startsWith('/')) return [];
+
+  const parts: string[] = [];
+  const seps: string[] = [];
+  let lastIdx = 0;
+
+  QUICK_COMPOUND_SEP_RE.lastIndex = 0;
+  for (
+    let match = QUICK_COMPOUND_SEP_RE.exec(normalized);
+    match !== null;
+    match = QUICK_COMPOUND_SEP_RE.exec(normalized)
+  ) {
+    parts.push(normalized.slice(lastIdx, match.index));
+    seps.push(match[0]);
+    lastIdx = match.index + match[0].length;
+  }
+  parts.push(normalized.slice(lastIdx));
+
+  if (parts.length >= 2) {
+    const mergedClauses: string[] = [];
+    let current = parts[0].trim();
+
+    for (let i = 1; i < parts.length; i += 1) {
+      const nextPart = parts[i].trim();
+      const parsedCurrent = current ? parseQuickTextPurchase(current, fallback) : null;
+      if (!parsedCurrent) {
+        current = current ? `${current}${seps[i - 1]}${nextPart}` : nextPart;
+      } else {
+        mergedClauses.push(current);
+        current = nextPart;
+      }
+    }
+
+    if (current) {
+      if (parseQuickTextPurchase(current, fallback)) {
+        mergedClauses.push(current);
+      } else if (mergedClauses.length > 0) {
+        mergedClauses[mergedClauses.length - 1] =
+          `${mergedClauses[mergedClauses.length - 1]} ${current}`.trim();
+      }
+    }
+
+    if (mergedClauses.length >= 2) {
+      const results: ExtractedItem[] = [];
+      let allValid = true;
+      for (const clause of mergedClauses.slice(0, MAX_RECEIPT_ITEMS)) {
+        const parsed = parseQuickTextPurchase(clause, fallback);
+        if (!parsed) {
+          allValid = false;
+          break;
+        }
+        results.push(parsed);
+      }
+      if (allValid && results.length >= 2) {
+        return results;
+      }
+    }
+  }
+
+  const single = parseQuickTextPurchase(normalized, fallback);
+  return single ? [single] : [];
 }
 
 function extractBrazilianDateYmd(text: string): string | null {
@@ -1123,6 +1337,388 @@ async function loadUserFinanceContext(
   };
 }
 
+function daysInMonthUtc(year: number, month1To12: number): number {
+  return new Date(Date.UTC(year, month1To12, 0)).getUTCDate();
+}
+
+function addDaysYmd(ymd: string, deltaDays: number): string {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+function diffDaysYmd(laterYmd: string, earlierYmd: string): number {
+  const [y1, m1, d1] = laterYmd.split('-').map(Number);
+  const [y2, m2, d2] = earlierYmd.split('-').map(Number);
+  return Math.round((Date.UTC(y1, m1 - 1, d1) - Date.UTC(y2, m2 - 1, d2)) / 86_400_000);
+}
+
+function toPositiveCentsRemote(value: unknown): number {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  const cents = Math.round(num * 100);
+  return Number.isSafeInteger(cents) && cents > 0 ? cents : 0;
+}
+
+function centsToAmountRemote(cents: number): number {
+  if (!Number.isFinite(cents) || cents === 0) return 0;
+  return Math.round(cents) / 100;
+}
+
+function normalizeAlnumRemote(value: string): string {
+  return normalizeText(value)
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function stripInstallmentAndSplitSuffixRemote(description: string): string {
+  return description
+    .replace(/\s*\(\d+\/\d+\)\s*$/, '')
+    .replace(/\s*\[div\.[^\]]+\]\s*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function applyCreditCardCycleYmd(
+  purchaseYmd: string,
+  card: { closing_day: number | null; due_day: number | null } | undefined,
+): string {
+  if (!card) return purchaseYmd;
+  const rawClosing = Number(card.closing_day);
+  const rawDue = Number(card.due_day);
+  if (!Number.isFinite(rawClosing) || !Number.isFinite(rawDue) || rawClosing < 1 || rawDue < 1) {
+    return purchaseYmd;
+  }
+  const closingDay = Math.min(31, Math.floor(rawClosing));
+  const dueDay = Math.min(31, Math.floor(rawDue));
+  const [y, m, d] = purchaseYmd.split('-').map(Number);
+  let monthOffset = 0;
+  if (d > closingDay) monthOffset += 1;
+  if (dueDay <= closingDay) monthOffset += 1;
+  const targetZero = m - 1 + monthOffset;
+  const targetYear = y + Math.floor(targetZero / 12);
+  const targetMonth = (((targetZero % 12) + 12) % 12) + 1;
+  const clamped = Math.min(dueDay, daysInMonthUtc(targetYear, targetMonth));
+  return `${targetYear}-${String(targetMonth).padStart(2, '0')}-${String(clamped).padStart(2, '0')}`;
+}
+
+interface ExpandedRemoteTx {
+  id: string;
+  sourceId: string;
+  amount: number;
+  type: TransactionType;
+  occDateYmd: string;
+  description: string;
+  tag_id: string | null;
+  card_id: string | null;
+  is_recurring: boolean;
+  recurring_frequency: RecurringFrequency | null;
+  installment_group_id: string | null;
+  installment_index: number | null;
+  installment_total: number | null;
+}
+
+function advanceRecurringYmd(
+  baseYmd: string,
+  freq: RecurringFrequency,
+  step: number,
+): string {
+  if (step === 0) return baseYmd;
+  if (freq === 'daily') return addDaysYmd(baseYmd, step);
+  if (freq === 'weekly') return addDaysYmd(baseYmd, step * 7);
+  if (freq === 'monthly') return addMonthsClampedYmd(baseYmd, step);
+  return addMonthsClampedYmd(baseYmd, step * 12);
+}
+
+function expandRecurringRemoteYmd(
+  txRows: ReadonlyArray<TransactionDbRow>,
+  cards: ReadonlyArray<CreditCardRow>,
+  startYmd: string,
+  endYmd: string,
+  applyCycles = true,
+): ExpandedRemoteTx[] {
+  const cardMap = new Map(cards.map((c) => [c.id.toLowerCase(), c]));
+  const results: ExpandedRemoteTx[] = [];
+
+  for (const tx of txRows) {
+    const rawDateYmd = typeof tx.date === 'string' ? tx.date.slice(0, 10) : '';
+    if (!isValidYmd(rawDateYmd)) continue;
+    const card =
+      tx.type === 'credit' && tx.card_id ? cardMap.get(tx.card_id.toLowerCase()) : undefined;
+    const baseYmd = applyCycles && tx.type === 'credit' ? applyCreditCardCycleYmd(rawDateYmd, card) : rawDateYmd;
+    const amount = Number(tx.amount);
+    if (!Number.isFinite(amount) || amount <= 0) continue;
+
+    if (!tx.is_recurring || !tx.recurring_frequency) {
+      if (baseYmd >= startYmd && baseYmd <= endYmd) {
+        results.push({
+          id: tx.id,
+          sourceId: tx.id,
+          amount,
+          type: tx.type,
+          occDateYmd: baseYmd,
+          description: String(tx.description ?? ''),
+          tag_id: tx.tag_id,
+          card_id: tx.card_id,
+          is_recurring: false,
+          recurring_frequency: null,
+          installment_group_id: tx.installment_group_id,
+          installment_index: tx.installment_index,
+          installment_total: tx.installment_total,
+        });
+      }
+      continue;
+    }
+
+    const freq = tx.recurring_frequency;
+    const isIndefinite = tx.recurring_indefinite !== false;
+    const maxCount = isIndefinite ? Number.POSITIVE_INFINITY : Math.max(1, Number(tx.recurring_count) || 1);
+
+    let startStep = 0;
+    if (baseYmd < startYmd) {
+      const daysDiff = diffDaysYmd(startYmd, baseYmd);
+      if (freq === 'daily') startStep = Math.max(0, daysDiff - 1);
+      else if (freq === 'weekly') startStep = Math.max(0, Math.floor(daysDiff / 7) - 1);
+      else if (freq === 'monthly') {
+        const [by, bm] = baseYmd.split('-').map(Number);
+        const [sy, sm] = startYmd.split('-').map(Number);
+        startStep = Math.max(0, (sy - by) * 12 + (sm - bm) - 1);
+      } else {
+        const by = Number(baseYmd.slice(0, 4));
+        const sy = Number(startYmd.slice(0, 4));
+        startStep = Math.max(0, sy - by - 1);
+      }
+    }
+
+    if (!isIndefinite && startStep >= maxCount) continue;
+
+    let emitted = 0;
+    for (let step = startStep; step < maxCount; step += 1) {
+      const occYmd = advanceRecurringYmd(baseYmd, freq, step);
+      if (occYmd > endYmd) break;
+      if (occYmd >= startYmd) {
+        results.push({
+          id: step === 0 ? tx.id : `${tx.id}__occ_${occYmd}`,
+          sourceId: tx.id,
+          amount,
+          type: tx.type,
+          occDateYmd: occYmd,
+          description: String(tx.description ?? ''),
+          tag_id: tx.tag_id,
+          card_id: tx.card_id,
+          is_recurring: true,
+          recurring_frequency: freq,
+          installment_group_id: tx.installment_group_id,
+          installment_index: tx.installment_index,
+          installment_total: tx.installment_total,
+        });
+        emitted += 1;
+        if (emitted >= 5000) break;
+      }
+    }
+  }
+
+  results.sort((a, b) => a.occDateYmd.localeCompare(b.occDateYmd));
+  return results;
+}
+
+function calculateOpeningBalanceCentsRemote(
+  txRows: ReadonlyArray<TransactionDbRow>,
+  cards: ReadonlyArray<CreditCardRow>,
+  beforeYmd: string,
+): number {
+  const cardMap = new Map(cards.map((c) => [c.id.toLowerCase(), c]));
+  let totalCents = 0;
+
+  for (const tx of txRows) {
+    const rawDateYmd = typeof tx.date === 'string' ? tx.date.slice(0, 10) : '';
+    if (!isValidYmd(rawDateYmd)) continue;
+    const card =
+      tx.type === 'credit' && tx.card_id ? cardMap.get(tx.card_id.toLowerCase()) : undefined;
+    const baseYmd = tx.type === 'credit' ? applyCreditCardCycleYmd(rawDateYmd, card) : rawDateYmd;
+    if (baseYmd >= beforeYmd) continue;
+
+    const cents = toPositiveCentsRemote(tx.amount);
+    if (cents <= 0) continue;
+    const delta = tx.type === 'income' ? cents : -cents;
+
+    if (!tx.is_recurring || !tx.recurring_frequency) {
+      totalCents += delta;
+      continue;
+    }
+
+    const isIndefinite = tx.recurring_indefinite !== false;
+    const maxCount = isIndefinite ? Number.POSITIVE_INFINITY : Math.max(1, Number(tx.recurring_count) || 1);
+    const freq = tx.recurring_frequency;
+    const endYmd = addDaysYmd(beforeYmd, -1);
+
+    if (freq === 'daily') {
+      const count = Math.min(maxCount, Math.max(0, diffDaysYmd(endYmd, baseYmd)) + 1);
+      totalCents += delta * count;
+      continue;
+    }
+    if (freq === 'weekly') {
+      const count = Math.min(maxCount, Math.floor(Math.max(0, diffDaysYmd(endYmd, baseYmd)) / 7) + 1);
+      totalCents += delta * count;
+      continue;
+    }
+
+    const limit = Math.min(maxCount, 12_000);
+    for (let step = 0; step < limit; step += 1) {
+      const occYmd = advanceRecurringYmd(baseYmd, freq, step);
+      if (occYmd > endYmd) break;
+      totalCents += delta;
+    }
+  }
+
+  return totalCents;
+}
+
+function resolveCardDueDatesRemote(
+  card: CreditCardRow,
+  startYmd: string,
+  endYmd: string,
+): Array<{ cardId: string; cardName: string; dueDateYmd: string; dueDay: number }> {
+  if (startYmd > endYmd) return [];
+  const rawDue = card.due_day == null ? Number.NaN : Number(card.due_day);
+  if (!Number.isFinite(rawDue) || rawDue < 1) return [];
+  const dueDay = Math.min(31, Math.floor(rawDue));
+
+  const out: Array<{ cardId: string; cardName: string; dueDateYmd: string; dueDay: number }> = [];
+  let [y, m] = startYmd.split('-').map(Number);
+  const [ey, em] = endYmd.split('-').map(Number);
+
+  while (y < ey || (y === ey && m <= em)) {
+    const maxDay = daysInMonthUtc(y, m);
+    const clamped = Math.min(dueDay, maxDay);
+    const candidate = `${y}-${String(m).padStart(2, '0')}-${String(clamped).padStart(2, '0')}`;
+    if (candidate >= startYmd && candidate <= endYmd) {
+      out.push({
+        cardId: card.id,
+        cardName: card.name.trim(),
+        dueDateYmd: candidate,
+        dueDay,
+      });
+    }
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+  }
+  return out;
+}
+
+function parseTagBudgetsConfigRemote(raw: string | null | undefined): Record<string, number> {
+  if (!raw || typeof raw !== 'string') return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!k || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      const cents = toPositiveCentsRemote(v);
+      if (cents > 0) out[k] = centsToAmountRemote(cents);
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function isSettledBillPaymentRemote(
+  billTitle: string,
+  kind: 'recurring' | 'card_due' | 'installment',
+  cardName: string | undefined,
+  settledNonRecurringExpenses: ReadonlyArray<{ normDesc: string; dateYmd: string }>,
+  minDateYmd: string,
+  maxDateYmd: string,
+): boolean {
+  const billNorm = normalizeAlnumRemote(billTitle);
+  const cardNorm = cardName ? normalizeAlnumRemote(cardName) : '';
+  for (const paid of settledNonRecurringExpenses) {
+    if (paid.dateYmd < minDateYmd || paid.dateYmd > maxDateYmd) continue;
+    if (kind === 'card_due' && cardNorm) {
+      if (
+        paid.normDesc === cardNorm ||
+        paid.normDesc === `fatura ${cardNorm}` ||
+        paid.normDesc === `pagamento fatura ${cardNorm}` ||
+        (paid.normDesc.includes('fatura') && paid.normDesc.includes(cardNorm))
+      ) {
+        return true;
+      }
+    } else if (billNorm) {
+      if (
+        paid.normDesc === billNorm ||
+        paid.normDesc === `pagamento ${billNorm}` ||
+        paid.normDesc.includes(billNorm) ||
+        billNorm.includes(paid.normDesc)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+async function fetchAllActiveTransactionsRemote(
+  supabase: SupabaseClient,
+  userId: string,
+): Promise<TransactionDbRow[]> {
+  const collected: TransactionDbRow[] = [];
+  for (let page = 0; page < SUMMARY_MAX_PAGES; page += 1) {
+    const from = page * SUMMARY_PAGE_SIZE;
+    const to = from + SUMMARY_PAGE_SIZE - 1;
+    const { data, error } = await supabase
+      .from('transactions')
+      .select(
+        'id, amount, type, date, description, tag_id, card_id, is_recurring, recurring_frequency, recurring_indefinite, recurring_count, installment_group_id, installment_index, installment_total, updated_at',
+      )
+      .eq('user_id', userId)
+      .is('deleted_at', null)
+      .order('date', { ascending: true })
+      .range(from, to);
+
+    if (error) {
+      throw new Error(`Failed to load transactions: ${error.message}`);
+    }
+    const batch = (data || []) as TransactionDbRow[];
+    collected.push(...batch);
+    if (batch.length < SUMMARY_PAGE_SIZE) break;
+  }
+  return collected;
+}
+
+function scoreRemoteBillMatch(queryNorm: string, targetNorm: string): number {
+  if (!queryNorm || !targetNorm) return 0;
+  if (targetNorm === queryNorm) return 100;
+  if (
+    queryNorm === `fatura ${targetNorm}` ||
+    queryNorm === `fatura do ${targetNorm}` ||
+    queryNorm === `fatura da ${targetNorm}` ||
+    queryNorm === `cartao ${targetNorm}` ||
+    queryNorm === `conta ${targetNorm}` ||
+    queryNorm === `conta da ${targetNorm}` ||
+    queryNorm === `conta de ${targetNorm}`
+  ) {
+    return 95;
+  }
+  if (targetNorm.startsWith(queryNorm)) return 85;
+  if (targetNorm.includes(queryNorm)) return 75;
+  if (queryNorm.includes(targetNorm) && targetNorm.length >= 3) return 70;
+
+  const qTokens = queryNorm.split(' ').filter((t) => t.length >= 2);
+  const tTokens = new Set(targetNorm.split(' ').filter((t) => t.length >= 2));
+  if (qTokens.length === 0 || tTokens.size === 0) return 0;
+  let hits = 0;
+  for (const qt of qTokens) {
+    if (tTokens.has(qt)) hits += 1;
+  }
+  if (hits === 0) return 0;
+  return Math.round((hits / Math.max(qTokens.length, tTokens.size)) * 60);
+}
+
 function jsonRpcSuccess(id: string | number | null, result: unknown): JsonRpcResponse {
   return { jsonrpc: '2.0', id, result };
 }
@@ -1237,13 +1833,14 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'quick_add_text',
-    description: 'Parse shorthand text like "cafe 18,50" or "tenis 300 3x cartao" and insert transactions.',
+    description: 'Parse shorthand or compound natural-language text like "cafe 18,50" or "gastei 32 no uber e 18 na padaria" and insert transactions.',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     inputSchema: {
       type: 'object',
       properties: {
         text: { type: 'string', minLength: 1, maxLength: 500 },
         default_type: { type: 'string', enum: ['income', 'expense', 'daily', 'savings', 'credit'] },
+        dry_run: { type: 'boolean', default: false },
         idempotency_key: { type: 'string', maxLength: MAX_IDEMPOTENCY_KEY_LENGTH },
       },
       required: ['text'],
@@ -1303,6 +1900,7 @@ const TOOL_DEFINITIONS = [
       type: 'object',
       properties: {
         content: { type: 'string', minLength: 1, maxLength: MAX_STATEMENT_CHARS },
+        default_type: { type: 'string', enum: ['income', 'expense', 'daily', 'savings', 'credit'] },
         default_outflow_type: { type: 'string', enum: ['income', 'expense', 'daily', 'savings', 'credit'] },
         card_id: { type: ['string', 'null'] },
         card_name: { type: ['string', 'null'] },
@@ -1365,12 +1963,13 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'undo_transactions',
-    description: 'Soft-delete transactions by audit_log_id or explicit transaction_ids.',
+    description: 'Soft-delete transactions by audit_log_id, explicit transaction_ids, or last_batch.',
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     inputSchema: {
       type: 'object',
       properties: {
         audit_log_id: { type: 'string' },
+        last_batch: { type: 'boolean', default: false },
         transaction_ids: {
           type: 'array',
           minItems: 1,
@@ -1379,6 +1978,47 @@ const TOOL_DEFINITIONS = [
         },
         idempotency_key: { type: 'string', maxLength: MAX_IDEMPOTENCY_KEY_LENGTH },
       },
+    },
+  },
+  {
+    name: 'get_safe_to_spend',
+    description: 'Compute safe-to-spend daily allowance today and tomorrow after upcoming bills, with optional simulate_spend_today.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        today: { type: 'string', description: 'Optional YYYY-MM-DD' },
+        daily_target: { type: 'number', minimum: 0, maximum: MAX_TRANSACTION_AMOUNT },
+        simulate_spend_today: { type: 'number', minimum: 0, maximum: MAX_TRANSACTION_AMOUNT },
+      },
+    },
+  },
+  {
+    name: 'get_spending_breakdown',
+    description: 'Summarize monthly spending by top tags (with budget usage), top merchants, over-budget tags, and month-over-month delta.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        month: { type: 'string', description: 'Optional YYYY-MM' },
+        top_limit: { type: 'integer', minimum: 1, maximum: 25, default: 5 },
+      },
+    },
+  },
+  {
+    name: 'confirm_bill_paid',
+    description: 'Match an upcoming/overdue recurring bill, installment, or credit card by bill_query and preview or commit payment.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        bill_query: { type: 'string', minLength: 1, maxLength: MAX_DESCRIPTION_LENGTH },
+        amount: { type: 'number', exclusiveMinimum: 0, maximum: MAX_TRANSACTION_AMOUNT },
+        date: { type: 'string', description: 'Optional YYYY-MM-DD' },
+        dry_run: { type: 'boolean', default: false },
+        idempotency_key: { type: 'string', maxLength: MAX_IDEMPOTENCY_KEY_LENGTH },
+      },
+      required: ['bill_query'],
     },
   },
 ];
@@ -1782,7 +2422,10 @@ async function handleToolCall(
   }
 
   const isDryRun =
-    (toolName === 'import_receipt_text' || toolName === 'import_bank_statement') &&
+    (toolName === 'quick_add_text' ||
+      toolName === 'import_receipt_text' ||
+      toolName === 'import_bank_statement' ||
+      toolName === 'confirm_bill_paid') &&
     args.dry_run === true;
 
   if (isWriteTool && idempotencyKey && !isDryRun) {
@@ -1917,6 +2560,514 @@ async function handleToolCall(
       total_count: count ?? rows.length,
       limit,
       offset,
+    });
+  }
+
+  if (toolName === 'get_safe_to_spend') {
+    let refTodayYmd = todayYmd;
+    if (args.today !== undefined && args.today !== null && args.today !== '') {
+      const parsedToday = parseYmdStrict(args.today);
+      if (!parsedToday) {
+        return toolResult({ error: 'Invalid today date (expected YYYY-MM-DD)' }, true);
+      }
+      refTodayYmd = parsedToday;
+    }
+
+    let dailyTargetOverride: number | undefined;
+    if (args.daily_target !== undefined && args.daily_target !== null) {
+      if (
+        typeof args.daily_target !== 'number' ||
+        !Number.isFinite(args.daily_target) ||
+        args.daily_target < 0 ||
+        args.daily_target > MAX_TRANSACTION_AMOUNT
+      ) {
+        return toolResult({ error: 'daily_target must be a finite non-negative number' }, true);
+      }
+      dailyTargetOverride = Math.round(args.daily_target * 100) / 100;
+    }
+
+    let simulateSpendToday: number | undefined;
+    if (args.simulate_spend_today !== undefined && args.simulate_spend_today !== null) {
+      if (
+        typeof args.simulate_spend_today !== 'number' ||
+        !Number.isFinite(args.simulate_spend_today) ||
+        args.simulate_spend_today < 0 ||
+        args.simulate_spend_today > MAX_TRANSACTION_AMOUNT
+      ) {
+        return toolResult({ error: 'simulate_spend_today must be a finite non-negative number' }, true);
+      }
+      simulateSpendToday = Math.round(args.simulate_spend_today * 100) / 100;
+    }
+
+    const [ctx, txRows, budgetsRes, configRes] = await Promise.all([
+      loadUserFinanceContext(supabase, auth.userId),
+      fetchAllActiveTransactionsRemote(supabase, auth.userId),
+      supabase
+        .from('budget_categories')
+        .select('id, name, monthly_amount')
+        .eq('user_id', auth.userId)
+        .is('deleted_at', null),
+      supabase
+        .from('user_config')
+        .select('key, value')
+        .eq('user_id', auth.userId)
+        .is('deleted_at', null),
+    ]);
+    if (budgetsRes.error) {
+      throw new Error(`Failed to load budget categories: ${budgetsRes.error.message}`);
+    }
+    if (configRes.error) {
+      throw new Error(`Failed to load user config: ${configRes.error.message}`);
+    }
+
+    const tagMap = new Map(ctx.tags.map((t) => [t.id, t]));
+    const activeTx = txRows.filter((tx) => {
+      if (tx.tag_id) {
+        const tag = tagMap.get(tx.tag_id);
+        if (tag && tag.calc_saldos === false) return false;
+      }
+      return true;
+    });
+
+    const [yearNum, monthNum, dayOfMonth] = refTodayYmd.split('-').map(Number);
+    const month = refTodayYmd.slice(0, 7);
+    const daysInMonth = daysInMonthUtc(yearNum, monthNum);
+    const monthStartKey = `${month}-01`;
+    const monthEndKey = `${month}-${String(daysInMonth).padStart(2, '0')}`;
+    const daysRemainingInMonth = Math.max(1, daysInMonth - dayOfMonth + 1);
+    const daysAfterToday = Math.max(0, daysInMonth - dayOfMonth);
+
+    const configRows = (configRes.data || []) as { key: string; value: string | null }[];
+    const divisorRow = configRows.find((r) => r.key === 'daily_divisor');
+    const parsedDivisor = divisorRow && divisorRow.value !== null ? Number(divisorRow.value) : 30;
+    const dailyDivisor = Number.isFinite(parsedDivisor) && parsedDivisor >= 1 ? parsedDivisor : 30;
+
+    let dailyTargetCents = 0;
+    if (dailyTargetOverride !== undefined) {
+      dailyTargetCents = Math.max(0, Math.round(dailyTargetOverride * 100));
+    } else {
+      const budgetRows = (budgetsRes.data || []) as BudgetCategoryRow[];
+      if (budgetRows.length > 0) {
+        const totalBudgetCents = budgetRows.reduce((sum, cat) => {
+          const amt = Number(cat.monthly_amount);
+          return sum + (Number.isFinite(amt) ? Math.round(amt * 100) : 0);
+        }, 0);
+        dailyTargetCents = Math.max(0, Math.round(totalBudgetCents / dailyDivisor));
+      }
+    }
+
+    const expanded = expandRecurringRemoteYmd(activeTx, ctx.creditCards, monthStartKey, monthEndKey, true);
+    const openingBalanceCents = calculateOpeningBalanceCentsRemote(activeTx, ctx.creditCards, monthStartKey);
+
+    const settledNonRecurringExpenses: Array<{ normDesc: string; dateYmd: string }> = [];
+    for (const tx of activeTx) {
+      if (tx.type === 'expense' && !tx.is_recurring && !tx.installment_group_id) {
+        const dk = typeof tx.date === 'string' ? tx.date.slice(0, 10) : '';
+        if (dk >= monthStartKey && dk <= refTodayYmd) {
+          const normDesc = normalizeAlnumRemote(tx.description ?? '');
+          if (normDesc) settledNonRecurringExpenses.push({ normDesc, dateYmd: dk });
+        }
+      }
+    }
+
+    const upcomingItems: Array<{
+      id: string;
+      sourceId: string;
+      kind: 'recurring' | 'card_due' | 'installment';
+      title: string;
+      cardId?: string;
+      cardName?: string;
+      dueDateKey: string;
+      amountCents: number;
+    }> = [];
+    const rolledIntoStatementIds = new Set<string>();
+
+    for (const card of ctx.creditCards) {
+      const cardDues = resolveCardDueDatesRemote(card, refTodayYmd, monthEndKey);
+      for (const occ of cardDues) {
+        let statementCents = 0;
+        for (const tx of expanded) {
+          if (tx.type !== 'credit' || tx.card_id !== occ.cardId) continue;
+          if (tx.occDateYmd !== occ.dueDateYmd) continue;
+          const c = toPositiveCentsRemote(tx.amount);
+          if (c <= 0) continue;
+          statementCents += c;
+          rolledIntoStatementIds.add(tx.id);
+        }
+        if (statementCents > 0) {
+          upcomingItems.push({
+            id: `card_due__${occ.cardId}__${occ.dueDateYmd}`,
+            sourceId: occ.cardId,
+            kind: 'card_due',
+            title: occ.cardName,
+            cardId: occ.cardId,
+            cardName: occ.cardName,
+            dueDateKey: occ.dueDateYmd,
+            amountCents: statementCents,
+          });
+        }
+      }
+    }
+
+    for (const tx of expanded) {
+      if (tx.type !== 'expense' && tx.type !== 'credit') continue;
+      if (rolledIntoStatementIds.has(tx.id)) continue;
+      if (tx.occDateYmd < refTodayYmd || tx.occDateYmd > monthEndKey) continue;
+      const cents = toPositiveCentsRemote(tx.amount);
+      if (cents <= 0) continue;
+
+      const rawIdx = tx.installment_index == null ? Number.NaN : Number(tx.installment_index);
+      const rawTotal = tx.installment_total == null ? Number.NaN : Number(tx.installment_total);
+      const hasValidInstallments =
+        Number.isFinite(rawIdx) && Number.isFinite(rawTotal) && Math.floor(rawIdx) >= 1 && Math.floor(rawTotal) >= 2;
+      const isInstallment = Boolean(tx.installment_group_id) || hasValidInstallments;
+      const isRecurring = Boolean(tx.is_recurring && tx.recurring_frequency);
+      if (!isInstallment && !isRecurring) continue;
+
+      const rawDesc = tx.description.trim();
+      const title = isInstallment ? stripInstallmentAndSplitSuffixRemote(rawDesc) || rawDesc : rawDesc;
+      if (!title) continue;
+
+      upcomingItems.push({
+        id: tx.id,
+        sourceId: tx.sourceId,
+        kind: isInstallment ? 'installment' : 'recurring',
+        title,
+        cardId: tx.card_id ?? undefined,
+        dueDateKey: tx.occDateYmd,
+        amountCents: cents,
+      });
+    }
+
+    let upcomingBillsRemainingCents = 0;
+    const upcomingUnpaidTodayIds = new Set<string>();
+    for (const bill of upcomingItems) {
+      const settled = isSettledBillPaymentRemote(
+        bill.title,
+        bill.kind,
+        bill.cardName,
+        settledNonRecurringExpenses,
+        monthStartKey,
+        refTodayYmd,
+      );
+      if (settled) continue;
+      upcomingBillsRemainingCents += bill.amountCents;
+      if (bill.dueDateKey === refTodayYmd) {
+        upcomingUnpaidTodayIds.add(bill.sourceId || bill.id);
+        if (bill.kind === 'card_due' && bill.cardId) {
+          upcomingUnpaidTodayIds.add(`card_due:${bill.cardId}`);
+        }
+      }
+    }
+
+    let spentTodayCents = 0;
+    let spentBeforeTodayDailyCents = 0;
+    let scheduledFutureDailyCents = 0;
+    let monthIncomeCents = 0;
+    let monthSavingsCents = 0;
+    let settledNonDailyOutflowsCents = 0;
+
+    for (const tx of expanded) {
+      if (tx.occDateYmd < monthStartKey || tx.occDateYmd > monthEndKey) continue;
+      const cents = toPositiveCentsRemote(tx.amount);
+      if (cents <= 0) continue;
+
+      if (tx.type === 'income') {
+        monthIncomeCents += cents;
+      } else if (tx.type === 'savings') {
+        monthSavingsCents += cents;
+      } else if (tx.type === 'daily') {
+        if (tx.occDateYmd === refTodayYmd) {
+          spentTodayCents += cents;
+        } else if (tx.occDateYmd < refTodayYmd) {
+          spentBeforeTodayDailyCents += cents;
+        } else {
+          scheduledFutureDailyCents += cents;
+        }
+      } else if (tx.type === 'expense' || tx.type === 'credit') {
+        if (tx.occDateYmd < refTodayYmd) {
+          settledNonDailyOutflowsCents += cents;
+        } else if (tx.occDateYmd === refTodayYmd) {
+          const isInUpcomingToday =
+            upcomingUnpaidTodayIds.has(tx.sourceId) ||
+            upcomingUnpaidTodayIds.has(tx.id) ||
+            (tx.type === 'credit' && tx.card_id && upcomingUnpaidTodayIds.has(`card_due:${tx.card_id}`));
+          if (!isInUpcomingToday) {
+            settledNonDailyOutflowsCents += cents;
+          }
+        } else if (tx.type === 'expense' && !tx.is_recurring && !tx.installment_group_id) {
+          upcomingBillsRemainingCents += cents;
+        }
+      }
+    }
+
+    const cashPoolBeforeTodayCents =
+      openingBalanceCents +
+      monthIncomeCents -
+      monthSavingsCents -
+      settledNonDailyOutflowsCents -
+      upcomingBillsRemainingCents -
+      spentBeforeTodayDailyCents -
+      scheduledFutureDailyCents;
+
+    const hasCashflowContext = monthIncomeCents > 0 || openingBalanceCents > 0;
+    const monthlyDailyTargetCents = dailyTargetCents * daysInMonth;
+    const budgetPoolBeforeTodayCents = Math.min(
+      daysRemainingInMonth * dailyTargetCents,
+      monthlyDailyTargetCents - spentBeforeTodayDailyCents - scheduledFutureDailyCents,
+    );
+
+    let poolBeforeTodayCents = 0;
+    if (dailyTargetCents > 0 && hasCashflowContext) {
+      poolBeforeTodayCents = Math.min(budgetPoolBeforeTodayCents, cashPoolBeforeTodayCents);
+    } else if (dailyTargetCents > 0) {
+      poolBeforeTodayCents = budgetPoolBeforeTodayCents;
+    } else if (hasCashflowContext) {
+      poolBeforeTodayCents = cashPoolBeforeTodayCents;
+    }
+
+    const todayGrossAllowanceCents = Math.max(0, Math.floor(poolBeforeTodayCents / daysRemainingInMonth));
+    const safeToSpendTodayCents = Math.max(0, todayGrossAllowanceCents - spentTodayCents);
+    const remainingPoolAfterTodayCents = poolBeforeTodayCents - spentTodayCents;
+    const safeToSpendTomorrowCents =
+      daysAfterToday > 0
+        ? Math.max(0, Math.floor(remainingPoolAfterTodayCents / daysAfterToday))
+        : dailyTargetCents;
+
+    let simulatedTomorrowAllowance: number | undefined;
+    if (simulateSpendToday !== undefined) {
+      const simCents = Math.max(0, Math.round(simulateSpendToday * 100));
+      simulatedTomorrowAllowance =
+        daysAfterToday > 0
+          ? centsToAmountRemote(Math.max(0, Math.floor((remainingPoolAfterTodayCents - simCents) / daysAfterToday)))
+          : centsToAmountRemote(dailyTargetCents);
+    }
+
+    let status: 'on_track' | 'caution' | 'over_budget' | 'no_target';
+    if (dailyTargetCents === 0 && !hasCashflowContext) {
+      status = 'no_target';
+    } else if (remainingPoolAfterTodayCents <= 0 || safeToSpendTodayCents <= 0) {
+      status = 'over_budget';
+    } else if (dailyTargetCents > 0 && safeToSpendTodayCents < Math.round(dailyTargetCents * 0.5)) {
+      status = 'caution';
+    } else {
+      status = 'on_track';
+    }
+
+    return toolResult({
+      ok: true,
+      today: refTodayYmd,
+      month,
+      days_remaining_in_month: daysRemainingInMonth,
+      spent_today: centsToAmountRemote(spentTodayCents),
+      daily_target: centsToAmountRemote(dailyTargetCents),
+      upcoming_bills_remaining: centsToAmountRemote(upcomingBillsRemainingCents),
+      safe_to_spend_today: centsToAmountRemote(safeToSpendTodayCents),
+      safe_to_spend_tomorrow: centsToAmountRemote(safeToSpendTomorrowCents),
+      ...(simulatedTomorrowAllowance !== undefined
+        ? { simulated_tomorrow_allowance: simulatedTomorrowAllowance }
+        : {}),
+      status,
+    });
+  }
+
+  if (toolName === 'get_spending_breakdown') {
+    let targetMonth = todayYmd.slice(0, 7);
+    if (args.month !== undefined && args.month !== null && args.month !== '') {
+      if (typeof args.month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(args.month.trim())) {
+        return toolResult({ error: 'month must be in YYYY-MM format' }, true);
+      }
+      targetMonth = args.month.trim();
+    }
+
+    let topLimit = 5;
+    if (args.top_limit !== undefined && args.top_limit !== null) {
+      if (
+        typeof args.top_limit !== 'number' ||
+        !Number.isInteger(args.top_limit) ||
+        args.top_limit < 1 ||
+        args.top_limit > 25
+      ) {
+        return toolResult({ error: 'top_limit must be an integer between 1 and 25' }, true);
+      }
+      topLimit = args.top_limit;
+    }
+
+    const [ctx, txRows, configRes] = await Promise.all([
+      loadUserFinanceContext(supabase, auth.userId),
+      fetchAllActiveTransactionsRemote(supabase, auth.userId),
+      supabase
+        .from('user_config')
+        .select('key, value')
+        .eq('user_id', auth.userId)
+        .is('deleted_at', null),
+    ]);
+    if (configRes.error) {
+      throw new Error(`Failed to load user config: ${configRes.error.message}`);
+    }
+
+    const [yearNum, monthNum] = targetMonth.split('-').map(Number);
+    const monthStartKey = `${targetMonth}-01`;
+    const monthEndKey = `${targetMonth}-${String(daysInMonthUtc(yearNum, monthNum)).padStart(2, '0')}`;
+
+    const prevYear = monthNum === 1 ? yearNum - 1 : yearNum;
+    const prevMonthNum = monthNum === 1 ? 12 : monthNum - 1;
+    const prevMonth = `${prevYear}-${String(prevMonthNum).padStart(2, '0')}`;
+    const prevStartKey = `${prevMonth}-01`;
+    const prevEndKey = `${prevMonth}-${String(daysInMonthUtc(prevYear, prevMonthNum)).padStart(2, '0')}`;
+
+    const currentExpanded = expandRecurringRemoteYmd(txRows, ctx.creditCards, monthStartKey, monthEndKey, true);
+    const prevExpanded = expandRecurringRemoteYmd(txRows, ctx.creditCards, prevStartKey, prevEndKey, true);
+
+    const configRows = (configRes.data || []) as { key: string; value: string | null }[];
+    const budgetsRow = configRows.find((r) => r.key === 'tag_budgets_v1');
+    const budgetsByTagId = parseTagBudgetsConfigRemote(budgetsRow?.value);
+
+    const tagMap = new Map(ctx.tags.map((t) => [t.id, t]));
+    let totalSpentCents = 0;
+    let prevSpentCents = 0;
+
+    const tagBuckets = new Map<
+      string,
+      { tagId: string | null; tagName: string; color: string | null; cents: number; count: number }
+    >();
+    const merchantBuckets = new Map<
+      string,
+      { merchant: string; cents: number; count: number }
+    >();
+
+    for (const tx of currentExpanded) {
+      if (tx.type !== 'expense' && tx.type !== 'daily' && tx.type !== 'credit') continue;
+      if (tx.occDateYmd.slice(0, 7) !== targetMonth) continue;
+      const cents = toPositiveCentsRemote(tx.amount);
+      if (cents <= 0) continue;
+
+      totalSpentCents += cents;
+
+      const matchedTag = tx.tag_id ? tagMap.get(tx.tag_id) ?? null : null;
+      const tagKey = matchedTag ? matchedTag.id : '__untagged__';
+      const existingTag = tagBuckets.get(tagKey);
+      if (existingTag) {
+        existingTag.cents += cents;
+        existingTag.count += 1;
+      } else {
+        tagBuckets.set(tagKey, {
+          tagId: matchedTag?.id ?? null,
+          tagName: matchedTag?.name ?? 'Sem tag',
+          color: matchedTag?.color ?? null,
+          cents,
+          count: 1,
+        });
+      }
+
+      const baseMerchant = stripInstallmentAndSplitSuffixRemote(tx.description) || 'Compra';
+      const merchantKey = normalizeText(baseMerchant) || 'compra';
+      const existingMerchant = merchantBuckets.get(merchantKey);
+      if (existingMerchant) {
+        existingMerchant.cents += cents;
+        existingMerchant.count += 1;
+      } else {
+        merchantBuckets.set(merchantKey, {
+          merchant: baseMerchant,
+          cents,
+          count: 1,
+        });
+      }
+    }
+
+    for (const tx of prevExpanded) {
+      if (tx.type !== 'expense' && tx.type !== 'daily' && tx.type !== 'credit') continue;
+      if (tx.occDateYmd.slice(0, 7) !== prevMonth) continue;
+      const cents = toPositiveCentsRemote(tx.amount);
+      if (cents <= 0) continue;
+      prevSpentCents += cents;
+    }
+
+    const deltaPercent =
+      prevSpentCents > 0
+        ? Math.round(((totalSpentCents - prevSpentCents) / prevSpentCents) * 1000) / 10
+        : null;
+
+    const allTagItems = Array.from(tagBuckets.values())
+      .map((bucket) => {
+        const cap = bucket.tagId ? budgetsByTagId[bucket.tagId] : undefined;
+        const capCents = cap ? Math.round(cap * 100) : 0;
+        const usagePercent = capCents > 0 ? Math.round((bucket.cents / capCents) * 1000) / 10 : null;
+        let budgetStatus: 'under' | 'warning' | 'over' | null = null;
+        if (capCents > 0) {
+          if (bucket.cents > capCents) budgetStatus = 'over';
+          else if (bucket.cents * 5 >= capCents * 4) budgetStatus = 'warning';
+          else budgetStatus = 'under';
+        }
+        return {
+          tag_id: bucket.tagId,
+          tag_name: bucket.tagName,
+          color: bucket.color,
+          amount: centsToAmountRemote(bucket.cents),
+          share_percent:
+            totalSpentCents > 0 ? Math.round((bucket.cents / totalSpentCents) * 1000) / 10 : 0,
+          transaction_count: bucket.count,
+          monthly_budget: capCents > 0 ? centsToAmountRemote(capCents) : null,
+          budget_usage_percent: usagePercent,
+          budget_status: budgetStatus,
+        };
+      })
+      .sort((a, b) => {
+        if (b.amount !== a.amount) return b.amount - a.amount;
+        return a.tag_name.localeCompare(b.tag_name);
+      });
+
+    const topMerchants = Array.from(merchantBuckets.values())
+      .map((m) => ({
+        merchant: m.merchant,
+        amount: centsToAmountRemote(m.cents),
+        share_percent:
+          totalSpentCents > 0 ? Math.round((m.cents / totalSpentCents) * 1000) / 10 : 0,
+        transaction_count: m.count,
+      }))
+      .sort((a, b) => {
+        if (b.amount !== a.amount) return b.amount - a.amount;
+        return a.merchant.localeCompare(b.merchant);
+      })
+      .slice(0, topLimit);
+
+    const overBudgetTags: Array<{
+      tag_id: string;
+      tag_name: string;
+      monthly_budget: number;
+      spent_amount: number;
+      over_amount: number;
+      budget_usage_percent: number;
+    }> = [];
+    for (const [tagId, cap] of Object.entries(budgetsByTagId)) {
+      const capCents = Math.round(cap * 100);
+      if (capCents <= 0) continue;
+      const tag = tagMap.get(tagId);
+      if (!tag) continue;
+      const bucket = tagBuckets.get(tagId);
+      const spentCents = bucket?.cents ?? 0;
+      if (spentCents > capCents) {
+        overBudgetTags.push({
+          tag_id: tagId,
+          tag_name: tag.name,
+          monthly_budget: centsToAmountRemote(capCents),
+          spent_amount: centsToAmountRemote(spentCents),
+          over_amount: centsToAmountRemote(spentCents - capCents),
+          budget_usage_percent: Math.round((spentCents / capCents) * 1000) / 10,
+        });
+      }
+    }
+    overBudgetTags.sort((a, b) => b.over_amount - a.over_amount);
+
+    return toolResult({
+      ok: true,
+      month: targetMonth,
+      total_spent: centsToAmountRemote(totalSpentCents),
+      previous_month_spent: centsToAmountRemote(prevSpentCents),
+      delta_percent: deltaPercent,
+      top_tags: allTagItems.slice(0, topLimit),
+      top_merchants: topMerchants,
+      over_budget_tags: overBudgetTags,
     });
   }
 
@@ -2431,90 +3582,126 @@ async function handleToolCall(
           : auth.defaultType;
       if (!defaultType) return toolResult({ error: 'Invalid default_type' }, true);
 
-      const parsed = parseQuickTextPurchase(rawText, { todayYmd, defaultType });
-      if (!parsed) {
+      const parsedItems = parseQuickTextItems(rawText, { todayYmd, defaultType });
+      if (parsedItems.length === 0) {
         return toolResult({ error: 'Could not parse amount and description from text' }, true);
       }
 
-      if (parsed.installments && parsed.installments >= MIN_INSTALLMENTS && Math.round(parsed.amount * 100) < parsed.installments) {
-        return toolResult(
-          { error: `amount is too small to split into ${parsed.installments} installments of at least 0.01` },
-          true,
-        );
-      }
-
-      const resolved = resolveTagAndCard(
-        {
-          description: parsed.description,
-          type: parsed.type,
-          tagName: parsed.suggestedTagName,
-          cardName: parsed.suggestedCardName,
-        },
-        ctx,
-      );
-
-      const blocked = await acquireIdempotency();
-      if (blocked) return blocked;
-
       const createdIds: string[] = [];
       const rows: Record<string, unknown>[] = [];
+      const parsedPayload: Record<string, unknown>[] = [];
 
-      if (parsed.installments && parsed.installments >= MIN_INSTALLMENTS) {
-        const groupId = crypto.randomUUID();
-        const parts = buildInstallments({
-          totalAmount: parsed.amount,
-          installments: parsed.installments,
-          amountMode: 'total',
-          startDateYmd: parsed.dateYmd,
+      for (const parsed of parsedItems) {
+        if (parsed.installments && parsed.installments >= MIN_INSTALLMENTS && Math.round(parsed.amount * 100) < parsed.installments) {
+          return toolResult(
+            { error: `amount is too small to split into ${parsed.installments} installments of at least 0.01` },
+            true,
+          );
+        }
+
+        const resolved = resolveTagAndCard(
+          {
+            description: parsed.description,
+            type: parsed.type,
+            tagName: parsed.suggestedTagName,
+            cardName: parsed.suggestedCardName,
+          },
+          ctx,
+        );
+
+        const tagId = coerceNullableUuid(resolved.tagId);
+        const cardId = resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null;
+
+        parsedPayload.push({
+          amount: parsed.amount,
           description: parsed.description,
-          groupId,
+          date: parsed.dateYmd,
+          type: resolved.resolvedType,
+          installments: parsed.installments,
+          tag_id: tagId,
+          tag_name: resolved.tagName,
+          card_id: cardId,
+          card_name: resolved.cardName,
         });
-        for (const p of parts) {
+
+        if (parsed.installments && parsed.installments >= MIN_INSTALLMENTS) {
+          const groupId = crypto.randomUUID();
+          const parts = buildInstallments({
+            totalAmount: parsed.amount,
+            installments: parsed.installments,
+            amountMode: 'total',
+            startDateYmd: parsed.dateYmd,
+            description: parsed.description,
+            groupId,
+          });
+          for (const p of parts) {
+            const id = crypto.randomUUID();
+            createdIds.push(id);
+            rows.push({
+              id,
+              user_id: auth.userId,
+              amount: p.amount,
+              type: resolved.resolvedType,
+              date: `${p.dateYmd}T12:00:00.000Z`,
+              description: p.description,
+              tag_id: tagId,
+              card_id: cardId,
+              is_recurring: false,
+              recurring_frequency: null,
+              recurring_indefinite: true,
+              recurring_count: null,
+              installment_group_id: p.installmentGroupId,
+              installment_index: p.installmentIndex,
+              installment_total: p.installmentTotal,
+              updated_at: nowIso,
+              deleted_at: null,
+            });
+          }
+        } else {
           const id = crypto.randomUUID();
           createdIds.push(id);
           rows.push({
             id,
             user_id: auth.userId,
-            amount: p.amount,
+            amount: parsed.amount,
             type: resolved.resolvedType,
-            date: `${p.dateYmd}T12:00:00.000Z`,
-            description: p.description,
-            tag_id: coerceNullableUuid(resolved.tagId),
-            card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
+            date: `${parsed.dateYmd}T12:00:00.000Z`,
+            description: parsed.description,
+            tag_id: tagId,
+            card_id: cardId,
             is_recurring: false,
             recurring_frequency: null,
             recurring_indefinite: true,
             recurring_count: null,
-            installment_group_id: p.installmentGroupId,
-            installment_index: p.installmentIndex,
-            installment_total: p.installmentTotal,
+            installment_group_id: null,
+            installment_index: null,
+            installment_total: null,
             updated_at: nowIso,
             deleted_at: null,
           });
         }
-      } else {
-        const id = crypto.randomUUID();
-        createdIds.push(id);
-        rows.push({
-          id,
-          user_id: auth.userId,
-          amount: parsed.amount,
-          type: resolved.resolvedType,
-          date: `${parsed.dateYmd}T12:00:00.000Z`,
-          description: parsed.description,
-          tag_id: coerceNullableUuid(resolved.tagId),
-          card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
-          is_recurring: false,
-          recurring_frequency: null,
-          recurring_indefinite: true,
-          recurring_count: null,
-          installment_group_id: null,
-          installment_index: null,
-          installment_total: null,
-          updated_at: nowIso,
-          deleted_at: null,
+      }
+
+      const mode =
+        parsedItems.length > 1
+          ? 'compound'
+          : parsedItems[0].installments && parsedItems[0].installments >= MIN_INSTALLMENTS
+            ? 'installment'
+            : 'single';
+
+      if (isDryRun) {
+        return toolResult({
+          ok: true,
+          dry_run: true,
+          mode,
+          parsed: parsedPayload[0],
+          parsed_items: parsedPayload,
+          items: parsedPayload,
         });
       }
+
+      const blocked = await acquireIdempotency();
+      if (blocked) return blocked;
 
       const { error } = await supabase.from('transactions').insert(rows);
       if (error) {
@@ -2524,18 +3711,13 @@ async function handleToolCall(
       mutationCommitted = true;
 
       const summary = {
+        ok: true,
+        dry_run: false,
+        mode,
         created_count: rows.length,
-        parsed: {
-          amount: parsed.amount,
-          description: parsed.description,
-          date: parsed.dateYmd,
-          type: resolved.resolvedType,
-          installments: parsed.installments,
-          tag_id: coerceNullableUuid(resolved.tagId),
-          tag_name: resolved.tagName,
-          card_id: resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null,
-          card_name: resolved.cardName,
-        },
+        parsed: parsedPayload[0],
+        parsed_items: parsedPayload,
+        items: parsedPayload,
       };
       const auditId = await finalizeAudit(summary, createdIds);
       return toolResult({ ...summary, transaction_ids: createdIds, audit_log_id: auditId, replayed: false });
@@ -2777,11 +3959,15 @@ async function handleToolCall(
         return toolResult({ error: `content is required (1..${MAX_STATEMENT_CHARS} chars)` }, true);
       }
 
+      const rawDefaultOutflowType =
+        args.default_type !== undefined && args.default_type !== null && args.default_type !== ''
+          ? args.default_type
+          : args.default_outflow_type;
       const defaultOutflowType =
-        args.default_outflow_type !== undefined && args.default_outflow_type !== null && args.default_outflow_type !== ''
-          ? parseStrictType(args.default_outflow_type)
+        rawDefaultOutflowType !== undefined && rawDefaultOutflowType !== null && rawDefaultOutflowType !== ''
+          ? parseStrictType(rawDefaultOutflowType)
           : 'daily';
-      if (!defaultOutflowType) return toolResult({ error: 'Invalid default_outflow_type' }, true);
+      if (!defaultOutflowType) return toolResult({ error: 'Invalid default_type' }, true);
 
       const skipDuplicates = args.skip_duplicates !== false;
       const isOfx = /<OFX>/i.test(content) || /<STMTTRN>/i.test(content);
@@ -2946,7 +4132,7 @@ async function handleToolCall(
     }
 
     if (toolName === 'update_transaction') {
-      const txId = coerceNullableUuid(args.transaction_id);
+      const txId = coerceNullableUuid(args.transaction_id ?? args.id);
       if (!txId || !UUID_RE.test(txId)) {
         return toolResult({ error: 'Valid transaction_id UUID is required' }, true);
       }
@@ -3125,20 +4311,46 @@ async function handleToolCall(
     }
 
     if (toolName === 'undo_transactions') {
+      const rawLastBatch = args.last_batch;
+      if (rawLastBatch !== undefined && typeof rawLastBatch !== 'boolean') {
+        return toolResult({ error: 'last_batch must be a boolean' }, true);
+      }
       const auditLogIdArg = validateOptionalStringArg(args.audit_log_id, 'audit_log_id');
       if (auditLogIdArg.error) return toolResult({ error: auditLogIdArg.error }, true);
-      const auditLogId = coerceNullableUuid(auditLogIdArg.value);
-      const rawIds = Array.isArray(args.transaction_ids) ? args.transaction_ids : [];
+      let auditLogId = coerceNullableUuid(auditLogIdArg.value);
+      const rawIdsArg = args.transaction_ids !== undefined ? args.transaction_ids : args.ids;
+      const rawIds = Array.isArray(rawIdsArg) ? rawIdsArg : [];
 
-      if (args.transaction_ids !== undefined && !Array.isArray(args.transaction_ids)) {
+      if (rawIdsArg !== undefined && !Array.isArray(rawIdsArg)) {
         return toolResult({ error: 'transaction_ids must be an array of UUID strings' }, true);
       }
-      if (!auditLogId && rawIds.length === 0) {
-        return toolResult({ error: 'Provide either audit_log_id or transaction_ids' }, true);
+      if (rawLastBatch !== true && !auditLogId && rawIds.length === 0) {
+        return toolResult({ error: 'Provide audit_log_id, transaction_ids, or last_batch: true' }, true);
       }
 
       let targetIds: string[] = [];
-      if (auditLogId) {
+      if (rawLastBatch === true) {
+        const { data: recentLogs, error: recentErr } = await supabase
+          .from('mcp_audit_log')
+          .select('id, transaction_ids, status, created_at')
+          .eq('user_id', auth.userId)
+          .eq('status', 'ok')
+          .order('created_at', { ascending: false })
+          .limit(20);
+
+        if (recentErr) {
+          console.error('[prumo-mcp] undo_transactions last_batch lookup error:', sanitizeForLogs(recentErr.message, secretsToRedact));
+          return toolResult({ error: 'Failed to load recent audit log entries' }, true);
+        }
+        const candidateLog = ((recentLogs || []) as { id: unknown; transaction_ids?: unknown }[]).find(
+          (row) => Array.isArray(row.transaction_ids) && row.transaction_ids.length > 0,
+        );
+        if (!candidateLog) {
+          return toolResult({ error: 'No recent MCP batch available to undo' }, true);
+        }
+        auditLogId = String(candidateLog.id);
+        targetIds = (candidateLog.transaction_ids as unknown[]).map((id) => String(id));
+      } else if (auditLogId) {
         if (!UUID_RE.test(auditLogId)) {
           return toolResult({ error: 'Invalid audit_log_id UUID' }, true);
         }
@@ -3266,6 +4478,344 @@ async function handleToolCall(
       };
       const newAuditId = await finalizeAudit(summary, undoneIds, 'undone');
       return toolResult({ ...summary, transaction_ids: undoneIds, audit_log_id: newAuditId, replayed: false });
+    }
+
+    if (toolName === 'confirm_bill_paid') {
+      const billQuery = typeof args.bill_query === 'string' ? args.bill_query.trim() : '';
+      if (!billQuery || billQuery.length > MAX_DESCRIPTION_LENGTH) {
+        return toolResult({ error: `bill_query is required (1..${MAX_DESCRIPTION_LENGTH} chars)` }, true);
+      }
+
+      const queryNorm = normalizeAlnumRemote(billQuery);
+      if (!queryNorm) {
+        return toolResult({ error: 'bill_query must contain searchable characters' }, true);
+      }
+
+      const paymentDateYmd = parseYmdStrict(args.date, todayYmd);
+      if (!paymentDateYmd) {
+        return toolResult({ error: 'Invalid date (expected YYYY-MM-DD)' }, true);
+      }
+
+      let overrideAmount: number | undefined;
+      if (args.amount !== undefined && args.amount !== null) {
+        if (
+          typeof args.amount !== 'number' ||
+          !Number.isFinite(args.amount) ||
+          args.amount <= 0 ||
+          args.amount > MAX_TRANSACTION_AMOUNT
+        ) {
+          return toolResult({ error: 'amount must be a positive finite number' }, true);
+        }
+        overrideAmount = Math.round(args.amount * 100) / 100;
+        if (overrideAmount <= 0) {
+          return toolResult({ error: 'amount must be greater than zero' }, true);
+        }
+      }
+
+      const txRows = await fetchAllActiveTransactionsRemote(supabase, auth.userId);
+      const windowStartYmd = addDaysYmd(paymentDateYmd, -30);
+      const windowEndYmd = addDaysYmd(paymentDateYmd, 45);
+
+      const settledNonRecurringExpenses: Array<{ normDesc: string; dateYmd: string }> = [];
+      for (const tx of txRows) {
+        if (tx.type === 'expense' && !tx.is_recurring && !tx.installment_group_id) {
+          const dk = typeof tx.date === 'string' ? tx.date.slice(0, 10) : '';
+          if (dk) {
+            const normDesc = normalizeAlnumRemote(tx.description ?? '');
+            if (normDesc) settledNonRecurringExpenses.push({ normDesc, dateYmd: dk });
+          }
+        }
+      }
+
+      const expanded = expandRecurringRemoteYmd(txRows, ctx.creditCards, windowStartYmd, windowEndYmd, true);
+
+      interface RemoteBillCandidate {
+        kind: 'recurring' | 'card_due' | 'installment';
+        title: string;
+        dueDate: string;
+        status: 'overdue' | 'due_today' | 'upcoming';
+        daysUntil: number;
+        expectedAmount: number;
+        sourceId: string;
+        cardId: string | null;
+        tagId: string | null;
+        paymentDescription: string;
+        score: number;
+      }
+
+      const candidates: RemoteBillCandidate[] = [];
+
+      // 1. Active credit cards
+      for (const card of ctx.creditCards) {
+        const score = scoreRemoteBillMatch(queryNorm, normalizeAlnumRemote(card.name));
+        if (score <= 0) continue;
+
+        const cardDueWindow = resolveCardDueDatesRemote(card, windowStartYmd, windowEndYmd);
+        let chosenDueKey = paymentDateYmd;
+        let chosenDaysUntil = 0;
+        let statementCents = 0;
+
+        if (cardDueWindow.length > 0) {
+          const scoredDues = cardDueWindow.map((occ) => {
+            let sumCents = 0;
+            for (const tx of expanded) {
+              if (tx.type !== 'credit' || tx.card_id !== card.id) continue;
+              if (tx.occDateYmd !== occ.dueDateYmd) continue;
+              sumCents += toPositiveCentsRemote(tx.amount);
+            }
+            const daysUntil = diffDaysYmd(occ.dueDateYmd, paymentDateYmd);
+            return { occ, sumCents, daysUntil };
+          });
+
+          scoredDues.sort((a, b) => {
+            const aHasBal = a.sumCents > 0 ? 0 : 1;
+            const bHasBal = b.sumCents > 0 ? 0 : 1;
+            if (aHasBal !== bHasBal) return aHasBal - bHasBal;
+            const absDiff = Math.abs(a.daysUntil) - Math.abs(b.daysUntil);
+            if (absDiff !== 0) return absDiff;
+            return b.daysUntil - a.daysUntil;
+          });
+
+          const best = scoredDues[0];
+          chosenDueKey = best.occ.dueDateYmd;
+          chosenDaysUntil = best.daysUntil;
+          statementCents = best.sumCents;
+        }
+
+        candidates.push({
+          kind: 'card_due',
+          title: card.name,
+          dueDate: chosenDueKey,
+          status: chosenDaysUntil < 0 ? 'overdue' : chosenDaysUntil === 0 ? 'due_today' : 'upcoming',
+          daysUntil: chosenDaysUntil,
+          expectedAmount: centsToAmountRemote(statementCents),
+          sourceId: card.id,
+          cardId: card.id,
+          tagId: null,
+          paymentDescription: `Fatura ${card.name}`,
+          score,
+        });
+      }
+
+      // 2. Recurring bills & installments in window
+      const matchedSourceIds = new Set<string>();
+      const occCandidatesBySource = new Map<
+        string,
+        Array<{
+          kind: 'recurring' | 'installment';
+          title: string;
+          dueDateKey: string;
+          daysUntil: number;
+          cents: number;
+          sourceId: string;
+          tagId: string | null;
+          cardId: string | null;
+          score: number;
+          alreadySettled: boolean;
+        }>
+      >();
+
+      for (const tx of expanded) {
+        if (tx.type !== 'expense' && tx.type !== 'credit') continue;
+        const isInstallment =
+          Boolean(tx.installment_group_id) ||
+          (tx.installment_index != null && tx.installment_total != null);
+        const isRecurring = Boolean(tx.is_recurring && tx.recurring_frequency);
+        if (!isInstallment && !isRecurring) continue;
+        if (isInstallment && tx.type === 'credit' && tx.card_id) continue;
+
+        const rawTitle = tx.description.trim();
+        const title = isInstallment ? stripInstallmentAndSplitSuffixRemote(rawTitle) || rawTitle : rawTitle;
+        const score = scoreRemoteBillMatch(queryNorm, normalizeAlnumRemote(title));
+        if (score <= 0) continue;
+
+        const dueDateKey = tx.occDateYmd;
+        const daysUntil = diffDaysYmd(dueDateKey, paymentDateYmd);
+        const cents = toPositiveCentsRemote(tx.amount);
+        if (cents <= 0) continue;
+
+        const monthPrefix = dueDateKey.slice(0, 7);
+        const alreadySettled = isSettledBillPaymentRemote(
+          title,
+          isInstallment ? 'installment' : 'recurring',
+          undefined,
+          settledNonRecurringExpenses,
+          `${monthPrefix}-01`,
+          `${monthPrefix}-31`,
+        );
+
+        const list = occCandidatesBySource.get(tx.sourceId) ?? [];
+        list.push({
+          kind: isInstallment ? 'installment' : 'recurring',
+          title,
+          dueDateKey,
+          daysUntil,
+          cents,
+          sourceId: tx.sourceId,
+          tagId: tx.tag_id ? tx.tag_id : null,
+          cardId: tx.card_id ?? null,
+          score,
+          alreadySettled,
+        });
+        occCandidatesBySource.set(tx.sourceId, list);
+        matchedSourceIds.add(tx.sourceId);
+      }
+
+      for (const occs of occCandidatesBySource.values()) {
+        occs.sort((a, b) => {
+          if (a.alreadySettled !== b.alreadySettled) return a.alreadySettled ? 1 : -1;
+          const absDiff = Math.abs(a.daysUntil) - Math.abs(b.daysUntil);
+          if (absDiff !== 0) return absDiff;
+          return b.daysUntil - a.daysUntil;
+        });
+        const best = occs[0];
+        candidates.push({
+          kind: best.kind,
+          title: best.title,
+          dueDate: best.dueDateKey,
+          status: best.daysUntil < 0 ? 'overdue' : best.daysUntil === 0 ? 'due_today' : 'upcoming',
+          daysUntil: best.daysUntil,
+          expectedAmount: centsToAmountRemote(best.cents),
+          sourceId: best.sourceId,
+          cardId: best.cardId,
+          tagId: best.tagId,
+          paymentDescription: best.title,
+          score: best.score,
+        });
+      }
+
+      // 3. Fallback: base recurring expense templates outside the 30/45d window
+      for (const tx of txRows) {
+        if (!tx.is_recurring || tx.type !== 'expense' || matchedSourceIds.has(tx.id)) continue;
+        const title = String(tx.description ?? '').trim();
+        const score = scoreRemoteBillMatch(queryNorm, normalizeAlnumRemote(title));
+        if (score <= 0) continue;
+        const cents = toPositiveCentsRemote(tx.amount);
+        if (cents <= 0) continue;
+        const rawDk = typeof tx.date === 'string' ? tx.date.slice(0, 10) : '';
+        const dueDateKey = isValidYmd(rawDk) ? rawDk : paymentDateYmd;
+        const daysUntil = diffDaysYmd(dueDateKey, paymentDateYmd);
+        candidates.push({
+          kind: 'recurring',
+          title,
+          dueDate: dueDateKey,
+          status: daysUntil < 0 ? 'overdue' : daysUntil === 0 ? 'due_today' : 'upcoming',
+          daysUntil,
+          expectedAmount: centsToAmountRemote(cents),
+          sourceId: tx.id,
+          cardId: null,
+          tagId: tx.tag_id ? tx.tag_id : null,
+          paymentDescription: title,
+          score,
+        });
+      }
+
+      if (candidates.length === 0) {
+        return toolResult({ error: `No matching recurring bill or credit card found for "${billQuery}"` }, true);
+      }
+
+      candidates.sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        const absDiff = Math.abs(a.daysUntil) - Math.abs(b.daysUntil);
+        if (absDiff !== 0) return absDiff;
+        return b.daysUntil - a.daysUntil;
+      });
+
+      const matched = candidates[0];
+      const paymentAmount = overrideAmount ?? matched.expectedAmount;
+      if (!Number.isFinite(paymentAmount) || paymentAmount <= 0) {
+        return toolResult(
+          { error: `Matched "${matched.title}" has amount 0; provide an explicit positive amount` },
+          true,
+        );
+      }
+
+      const resolved = matched.tagId
+        ? {
+            tagId: matched.tagId,
+            tagName: ctx.tags.find((t) => t.id === matched.tagId)?.name ?? null,
+          }
+        : resolveTagAndCard({ description: matched.paymentDescription, type: 'expense' }, ctx);
+
+      const finalTagId = coerceNullableUuid(resolved.tagId);
+      const matchedBillPayload = {
+        kind: matched.kind,
+        title: matched.title,
+        due_date: matched.dueDate,
+        status: matched.status,
+        days_until: matched.daysUntil,
+        expected_amount: matched.expectedAmount,
+        source_id: matched.sourceId,
+        card_id: matched.cardId,
+        tag_id: matched.tagId,
+      };
+      const paymentPayload = {
+        amount: paymentAmount,
+        date: paymentDateYmd,
+        type: 'expense' as const,
+        description: matched.paymentDescription,
+        tag_id: finalTagId,
+        card_id: null,
+      };
+
+      if (isDryRun) {
+        return toolResult({
+          ok: true,
+          dry_run: true,
+          matched_bill: matchedBillPayload,
+          payment: paymentPayload,
+        });
+      }
+
+      const blocked = await acquireIdempotency();
+      if (blocked) return blocked;
+
+      const txId = crypto.randomUUID();
+      const { error } = await supabase.from('transactions').insert({
+        id: txId,
+        user_id: auth.userId,
+        amount: paymentAmount,
+        type: 'expense',
+        date: `${paymentDateYmd}T12:00:00.000Z`,
+        description: matched.paymentDescription,
+        tag_id: finalTagId,
+        card_id: null,
+        is_recurring: false,
+        recurring_frequency: null,
+        recurring_indefinite: true,
+        recurring_count: null,
+        installment_group_id: null,
+        installment_index: null,
+        installment_total: null,
+        updated_at: nowIso,
+        deleted_at: null,
+      });
+
+      if (error) {
+        console.error('[prumo-mcp] confirm_bill_paid error:', sanitizeForLogs(error.message, secretsToRedact));
+        return await failAfterClaim('Failed to record bill payment');
+      }
+      mutationCommitted = true;
+
+      const summary = {
+        ok: true,
+        dry_run: false,
+        matched_bill: matchedBillPayload,
+        payment: paymentPayload,
+      };
+      const auditId = await finalizeAudit(summary, [txId]);
+      return toolResult({
+        ...summary,
+        transaction: {
+          id: txId,
+          ...paymentPayload,
+          tag_name: resolved.tagName,
+          card_name: null,
+        },
+        transaction_ids: [txId],
+        audit_log_id: auditId,
+        replayed: false,
+      });
     }
   } catch (err) {
     if (claimedAuditId && !mutationCommitted) {
@@ -3687,11 +5237,14 @@ async function authenticateBearerToken(
     // Intentionally ignored so telemetry write issues never block authenticated requests
   }
 
-  const scopes = Array.isArray(tokenRow.scopes)
-    ? tokenRow.scopes.filter(
-        (s: unknown): s is McpScope => s === 'transactions:read' || s === 'transactions:write',
-      )
-    : [];
+  const scopeSet = new Set<McpScope>();
+  if (Array.isArray(tokenRow.scopes)) {
+    for (const s of tokenRow.scopes) {
+      if (s === 'transactions:read' || s === 'read') scopeSet.add('transactions:read');
+      else if (s === 'transactions:write' || s === 'write') scopeSet.add('transactions:write');
+    }
+  }
+  const scopes = Array.from(scopeSet);
 
   return {
     auth: {
