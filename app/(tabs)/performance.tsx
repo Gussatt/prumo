@@ -39,6 +39,7 @@ import { computeDailyAverage } from '../../src/utils/ledgerEngine';
 import { getDateKey, parseDateKey, toDateKey } from '../../src/utils/dateKey';
 import { computeMonthlySpendingInsights } from '../../src/utils/spendingInsights';
 import { SpendingInsightsSection } from '../../src/components/Performance/SpendingInsightsSection';
+import { TopMerchantsSection } from '../../src/components/Performance/TopMerchantsSection';
 import { computeSixMonthComparison } from '../../src/utils/spendingCharts';
 import { SixMonthComparisonChart } from '../../src/components/Charts/SixMonthComparisonChart';
 import { SavingsGoalsSection } from '../../src/components/Performance/SavingsGoalsSection';
@@ -606,6 +607,22 @@ export default function PerformanceScreen() {
                   router.push(`/add?id=${sourceId}`);
                 }
               }}
+            />
+
+            {/* Top Merchants Insights */}
+            <TopMerchantsSection
+              monthDate={currentDate}
+              todayKey={todayKey}
+              onEditTransaction={
+                isDesktop
+                  ? (sourceId) =>
+                      setModalState({
+                        visible: true,
+                        editId: sourceId,
+                        initialType: 'expense',
+                      })
+                  : undefined
+              }
             />
 
             {/* 6-Month Stacked Income vs Spending Comparison Chart */}
