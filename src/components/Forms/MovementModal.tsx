@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import {
   ActivityIndicator,
   View,
@@ -10,6 +10,7 @@ import {
   Platform,
 } from 'react-native';
 import {
+  Bookmark,
   Calendar,
   Check,
   ChevronDown,
@@ -26,7 +27,7 @@ import {
 } from 'lucide-react-native';
 import { format } from 'date-fns';
 import * as Crypto from 'expo-crypto';
-import { db, nowIso } from '../../db/db';
+import { db, nowIso, setConfigValue, useConfigValue } from '../../db/db';
 import { useAppTheme, type AppColors } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
 import { usePrivacy } from '../../context/PrivacyContext';
@@ -37,11 +38,21 @@ import { showToast } from '../ui/ToastHost';
 import { AppIcon, type AppIconName } from '../AppIcon';
 import { TagTrapezoid } from '../Ledger/TagTrapezoid';
 import { CalendarPicker } from './CalendarPicker';
+import { QuickTemplatesManagePanel, QuickTemplatesStrip } from './QuickTemplatesStrip';
 import { getContrastOnHex } from '../../utils/color';
 import { formatAmountDigits } from '../../utils/format';
 import { toDateKey, toLocalNoonDate } from '../../utils/dateKey';
 import { interpolate } from '../../utils/interpolate';
 import { computeRecentPresets } from '../../utils/recentPresets';
+import {
+  MAX_QUICK_TEMPLATES,
+  QUICK_TEMPLATES_CONFIG_KEY,
+  addOrUpdateQuickTemplate,
+  isValidQuickTemplateAmount,
+  parseQuickTemplatesConfig,
+  serializeQuickTemplatesConfig,
+  type QuickTemplate,
+} from '../../utils/quickTemplates';
 import { parsePastedReceiptText } from '../../utils/receiptTextParser';
 import { useTransaction } from '../../hooks/useTransaction';
 import {
@@ -212,7 +223,10 @@ export const MovementModal: React.FC<MovementModalProps> = ({
   const [newCardName, setNewCardName] = useState('');
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
+  const [manageTemplatesOpen, setManageTemplatesOpen] = useState(false);
+  const [focusedTemplateId, setFocusedTemplateId] = useState<string | null>(null);
   const busyRef = useRef(false);
+  const pinBusyRef = useRef(false);
 
   const parsedReceipt = useMemo(() => {
     if (!pasteOpen || !pasteText.trim()) return null;
@@ -262,11 +276,129 @@ export const MovementModal: React.FC<MovementModalProps> = ({
       setOpenSection(null);
       setTagSearch('');
       setNewCardName('');
+      setManageTemplatesOpen(false);
+      setFocusedTemplateId(null);
     }
   }
 
   const validTagIds = useMemo(() => new Set(tags.map((tg) => tg.id)), [tags]);
   const validCardIds = useMemo(() => new Set(cards.map((c) => c.id)), [cards]);
+
+  const rawTemplatesConfig = useConfigValue(QUICK_TEMPLATES_CONFIG_KEY, '');
+  const pinnedTemplates = useMemo(
+    () => parseQuickTemplatesConfig(rawTemplatesConfig),
+    [rawTemplatesConfig],
+  );
+  const pinnedTemplatesRef = useRef<QuickTemplate[]>(pinnedTemplates);
+  useEffect(() => {
+    pinnedTemplatesRef.current = pinnedTemplates;
+  }, [pinnedTemplates]);
+
+  const isDraftPinnable =
+    !editId && isValidQuickTemplateAmount(amount) && description.trim().length > 0;
+
+  const handleOpenManageTemplates = useCallback((focusId?: string) => {
+    setFocusedTemplateId(focusId ?? null);
+    setManageTemplatesOpen(true);
+  }, []);
+
+  const handleCloseManageTemplates = useCallback(() => {
+    setManageTemplatesOpen(false);
+    setFocusedTemplateId(null);
+  }, []);
+
+  const handleModalClose = useCallback(() => {
+    if (manageTemplatesOpen) {
+      setManageTemplatesOpen(false);
+      setFocusedTemplateId(null);
+      return;
+    }
+    onClose();
+  }, [manageTemplatesOpen, onClose]);
+
+  const handlePrefillTemplate = useCallback(
+    (tpl: QuickTemplate) => {
+      applyPreset({
+        key: tpl.id,
+        description: tpl.description,
+        amount: tpl.amount,
+        type: tpl.type,
+        tagId: tpl.tagId && validTagIds.has(tpl.tagId) ? tpl.tagId : '',
+        cardId: tpl.type === 'credit' && tpl.cardId && validCardIds.has(tpl.cardId) ? tpl.cardId : null,
+        count: 1,
+        lastDate: toDateKey(pickerDate),
+      });
+    },
+    [applyPreset, validTagIds, validCardIds, pickerDate],
+  );
+
+  const handlePinTemplate = useCallback(async () => {
+    if (pinBusyRef.current || editId || !description.trim()) return;
+    if (!isValidQuickTemplateAmount(amount)) {
+      appAlert(t('common.error'), t('tx.save_error'));
+      return;
+    }
+    const resolvedTagId =
+      tagId && validTagIds.has(tagId)
+        ? tagId
+        : autoMatchedTag?.id && validTagIds.has(autoMatchedTag.id)
+          ? autoMatchedTag.id
+          : null;
+    const resolvedCardId =
+      type === 'credit' && cardId && validCardIds.has(cardId) ? cardId : null;
+
+    const prevTemplates = pinnedTemplatesRef.current;
+    const result = addOrUpdateQuickTemplate(prevTemplates, {
+      id: Crypto.randomUUID(),
+      description: description.trim().slice(0, 80),
+      amount: Math.round(amount * 100) / 100,
+      type,
+      tagId: resolvedTagId,
+      cardId: resolvedCardId,
+      createdAt: new Date().toISOString(),
+    });
+
+    if (result.status === 'invalid') {
+      appAlert(t('common.error'), t('tx.save_error'));
+      return;
+    }
+    if (result.status === 'duplicate') {
+      showToast({ message: t('quick_tpl.toast_duplicate') });
+      return;
+    }
+    if (result.status === 'limit_reached') {
+      showToast({
+        message: interpolate(t('quick_tpl.toast_limit'), { max: MAX_QUICK_TEMPLATES }),
+      });
+      return;
+    }
+
+    pinBusyRef.current = true;
+    pinnedTemplatesRef.current = result.list;
+    try {
+      await setConfigValue(
+        QUICK_TEMPLATES_CONFIG_KEY,
+        serializeQuickTemplatesConfig(result.list),
+      );
+      showToast({ message: t('quick_tpl.toast_pinned') });
+    } catch (err) {
+      pinnedTemplatesRef.current = prevTemplates;
+      appAlert(t('common.error'), err instanceof Error ? err.message : String(err));
+    } finally {
+      pinBusyRef.current = false;
+    }
+  }, [
+    editId,
+    amount,
+    description,
+    tagId,
+    validTagIds,
+    autoMatchedTag,
+    type,
+    cardId,
+    validCardIds,
+    t,
+  ]);
 
   const recentPresets = useMemo(
     () =>
@@ -417,115 +549,146 @@ export const MovementModal: React.FC<MovementModalProps> = ({
   })();
 
   return (
-    <ResponsiveModal visible={visible} onClose={onClose} maxWidth={460} sheetStyle={{ borderRadius: 16 }}>
-      <View style={[styles.header, { borderBottomColor: colors.border }]}>
-        <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>
-          {editId ? (isPt ? 'Editar' : 'Edit') : isPt ? 'Adicionar' : 'Add'}
-        </Text>
-        <View style={styles.headerRight}>
-          {editId && initialData && !isEditLoading && (
-            <Pressable
-              onPress={() => {
-                void handleDuplicate();
-              }}
-              hitSlop={8}
-              style={styles.iconBtn}
-              accessibilityRole="button"
-              accessibilityLabel={t('form.duplicate')}
-            >
-              <Copy size={18} color={colors.textSecondary} />
-            </Pressable>
-          )}
-          {editId && !isEditLoading && (
-            <Pressable
-              onPress={handleDelete}
-              hitSlop={8}
-              style={styles.iconBtn}
-              accessibilityRole="button"
-              accessibilityLabel={t('common.delete')}
-            >
-              <Trash2 size={18} color={isDark ? colors.redDark : colors.red} />
-            </Pressable>
-          )}
-          <Pressable onPress={onClose} hitSlop={8} style={styles.iconBtn}>
-            <X size={20} color={colors.textPrimary} />
-          </Pressable>
-        </View>
-      </View>
-
-      {isEditLoading ? (
-        <View style={styles.loadingWrap}>
-          <ActivityIndicator size="large" color={colors.textPrimary} />
-        </View>
+    <ResponsiveModal
+      visible={visible}
+      onClose={handleModalClose}
+      maxWidth={460}
+      sheetStyle={{ borderRadius: 16 }}
+    >
+      {manageTemplatesOpen && !editId ? (
+        <QuickTemplatesManagePanel
+          focusedTemplateId={focusedTemplateId}
+          onClose={handleCloseManageTemplates}
+          onPrefillTemplate={handlePrefillTemplate}
+        />
       ) : (
-      <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
-        {/* Amount Input */}
-        <View style={[styles.amountBox, { borderBottomColor: colors.border }]}>
-          <Text style={[styles.currencyPrefix, { color: colors.textMuted }]}>R$</Text>
-          <TextInput
-            autoFocus={!editId}
-            value={formatAmountDigits(amount, language)}
-            onChangeText={handleAmountChange}
-            keyboardType="numeric"
-            returnKeyType="done"
-            onSubmitEditing={() => {
-              if (amount > 0) handleSubmit();
-            }}
-            maxLength={14}
-            placeholder="0,00"
-            placeholderTextColor={colors.textMuted}
-            style={[
-              styles.amountInput,
-              { color: amount > 0 ? colors.textPrimary : colors.textMuted },
-              Platform.OS === 'web'
-                ? ({ outlineStyle: 'none' } as unknown as Record<string, unknown>)
-                : null,
-            ]}
-          />
-        </View>
-
-        {/* 1-Tap 5-Pill Type Bar */}
-        <View style={styles.typeBar}>
-          {TYPE_ORDER.map((k) => {
-            const m = TYPE_META[k];
-            const active = type === k;
-            const pillColor = getTypeColor(k, colors, isDark);
-            const pillInk = getContrastOnHex(pillColor);
-            return (
-              <Pressable
-                key={k}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
-                hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
-                onPress={() => {
-                  setType(k);
-                  if (openSection === 'card' && k !== 'credit') {
-                    setOpenSection(null);
-                  }
-                }}
-                style={({ pressed }) => [
-                  styles.typePill,
-                  {
-                    backgroundColor: active ? pillColor : colors.surface,
-                    borderColor: active ? pillColor : colors.border,
-                    opacity: pressed ? 0.8 : 1,
-                  },
-                ]}
-              >
-                <AppIcon name={m.icon} size={14} color={pillInk} />
-                <Text
-                  numberOfLines={1}
-                  style={[
-                    styles.typePillText,
-                    { color: active ? pillInk : colors.textPrimary },
-                  ]}
+        <>
+          <View style={[styles.header, { borderBottomColor: colors.border }]}>
+            <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>
+              {editId ? (isPt ? 'Editar' : 'Edit') : isPt ? 'Adicionar' : 'Add'}
+            </Text>
+            <View style={styles.headerRight}>
+              {editId && initialData && !isEditLoading && (
+                <Pressable
+                  onPress={() => {
+                    void handleDuplicate();
+                  }}
+                  hitSlop={8}
+                  style={styles.iconBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('form.duplicate')}
                 >
-                  {isPt ? m.shortPt : m.shortEn}
-                </Text>
+                  <Copy size={18} color={colors.textSecondary} />
+                </Pressable>
+              )}
+              {editId && !isEditLoading && (
+                <Pressable
+                  onPress={handleDelete}
+                  hitSlop={8}
+                  style={styles.iconBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('common.delete')}
+                >
+                  <Trash2 size={18} color={isDark ? colors.redDark : colors.red} />
+                </Pressable>
+              )}
+              <Pressable
+                onPress={onClose}
+                hitSlop={8}
+                style={styles.iconBtn}
+                accessibilityRole="button"
+                accessibilityLabel={t('common.close')}
+              >
+                <X size={20} color={colors.textPrimary} />
               </Pressable>
-            );
-          })}
-        </View>
+            </View>
+          </View>
+
+          {isEditLoading ? (
+            <View style={styles.loadingWrap}>
+              <ActivityIndicator size="large" color={colors.textPrimary} />
+            </View>
+          ) : (
+          <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
+            {/* Amount Input */}
+            <View style={[styles.amountBox, { borderBottomColor: colors.border }]}>
+              <Text style={[styles.currencyPrefix, { color: colors.textMuted }]}>R$</Text>
+              <TextInput
+                autoFocus={!editId}
+                value={formatAmountDigits(amount, language)}
+                onChangeText={handleAmountChange}
+                keyboardType="numeric"
+                returnKeyType="done"
+                onSubmitEditing={() => {
+                  if (amount > 0) handleSubmit();
+                }}
+                maxLength={14}
+                placeholder="0,00"
+                placeholderTextColor={colors.textMuted}
+                style={[
+                  styles.amountInput,
+                  { color: amount > 0 ? colors.textPrimary : colors.textMuted },
+                  Platform.OS === 'web'
+                    ? ({ outlineStyle: 'none' } as unknown as Record<string, unknown>)
+                    : null,
+                ]}
+              />
+            </View>
+
+            {/* 1-Tap 5-Pill Type Bar */}
+            <View style={styles.typeBar}>
+              {TYPE_ORDER.map((k) => {
+                const m = TYPE_META[k];
+                const active = type === k;
+                const pillColor = getTypeColor(k, colors, isDark);
+                const pillInk = getContrastOnHex(pillColor);
+                return (
+                  <Pressable
+                    key={k}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+                    onPress={() => {
+                      setType(k);
+                      if (openSection === 'card' && k !== 'credit') {
+                        setOpenSection(null);
+                      }
+                    }}
+                    style={({ pressed }) => [
+                      styles.typePill,
+                      {
+                        backgroundColor: active ? pillColor : colors.surface,
+                        borderColor: active ? pillColor : colors.border,
+                        opacity: pressed ? 0.8 : 1,
+                      },
+                    ]}
+                  >
+                    <AppIcon name={m.icon} size={14} color={pillInk} />
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.typePillText,
+                        { color: active ? pillInk : colors.textPrimary },
+                      ]}
+                    >
+                      {isPt ? m.shortPt : m.shortEn}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {/* Pinned Quick Templates (Add mode) */}
+            {!editId && (
+              <QuickTemplatesStrip
+                dateYmd={toDateKey(pickerDate)}
+                active={visible}
+                parentBusyRef={busyRef}
+                onQuickLogged={onClose}
+                onPrefillTemplate={handlePrefillTemplate}
+                onOpenManage={handleOpenManageTemplates}
+              />
+            )}
 
         {/* Recent Presets (Add mode, empty form) */}
         {!editId && recentPresets.length > 0 && amount === 0 && !description && (
@@ -1063,7 +1226,32 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                 : meta.ctaEn}
           </Text>
         </Pressable>
+
+        {isDraftPinnable && (
+          <Pressable
+            onPress={() => {
+              void handlePinTemplate();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={t('quick_tpl.pin_btn_a11y')}
+            style={({ pressed }) => [
+              styles.pinBtn,
+              {
+                borderColor: colors.border,
+                backgroundColor: colors.surface,
+                opacity: pressed ? 0.78 : 1,
+              },
+            ]}
+          >
+            <Bookmark size={15} color={colors.textSecondary} />
+            <Text style={[styles.pinBtnText, { color: colors.textSecondary }]}>
+              {t('quick_tpl.pin_btn')}
+            </Text>
+          </Pressable>
+        )}
       </ScrollView>
+      )}
+        </>
       )}
     </ResponsiveModal>
   );
@@ -1300,6 +1488,17 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   submitBtnText: { fontSize: 15, fontWeight: '700' },
+  pinBtn: {
+    minHeight: 44,
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  pinBtnText: { fontSize: 13, fontWeight: '600' },
   pasteWrap: { gap: 6 },
   pasteToggle: {
     flexDirection: 'row',

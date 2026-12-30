@@ -168,6 +168,8 @@ export default function AddTransactionScreen() {
         onSubmit={handleSubmit}
         onDelete={rawId ? handleDelete : undefined}
         onDuplicate={rawId && initialData ? handleDuplicate : undefined}
+        onQuickLogged={safeBack}
+        parentBusyRef={busyRef}
       />
     </View>
   );
