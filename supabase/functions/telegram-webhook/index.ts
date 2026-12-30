@@ -669,7 +669,7 @@ async function extractWithAI(params: {
     (preferred !== 'openai' && Boolean(geminiKey));
 
   if (useGemini && geminiKey) {
-    const model = Deno.env.get('GEMINI_MODEL') || 'gemini-2.5-flash';
+    const model = Deno.env.get('GEMINI_MODEL') || 'gemini-3.5-flash-lite';
     const parts: Record<string, unknown>[] = [{ text: params.prompt }];
     if (params.userText) {
       parts.push({ text: `Mensagem do usuário: ${params.userText}` });

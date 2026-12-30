@@ -67,7 +67,7 @@ export interface CustomEndpointValidationResult {
 }
 
 const DEFAULT_MODELS: Record<AiProviderId, string> = {
-  google: 'gemini-2.5-flash',
+  google: 'gemini-3.5-flash-lite',
   openai: 'gpt-4o-mini',
   anthropic: 'claude-3-5-haiku-latest',
   custom: 'gpt-4o-mini',

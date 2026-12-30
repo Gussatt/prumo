@@ -71,11 +71,11 @@ describe('aiProvider config persistence & URL/secret guards', () => {
     mockGetSession.mockReset();
   });
 
-  it('defaults to Google Gemini gemini-2.5-flash and persists config in AsyncStorage', async () => {
+  it('defaults to Google Gemini gemini-3.5-flash-lite and persists config in AsyncStorage', async () => {
     const initial = await loadAiProviderConfig();
     expect(initial).toEqual(DEFAULT_AI_PROVIDER_CONFIG);
     expect(initial.provider).toBe('google');
-    expect(initial.model).toBe('gemini-2.5-flash');
+    expect(initial.model).toBe('gemini-3.5-flash-lite');
 
     const saved = await saveAiProviderConfig({
       provider: 'openai',
@@ -195,13 +195,13 @@ describe('sendAiChatMessage provider routing & fallback', () => {
 
     expect(res.usedFallback).toBe(false);
     expect(res.provider).toBe('google');
-    expect(res.model).toBe('gemini-2.5-flash');
+    expect(res.model).toBe('gemini-3.5-flash-lite');
     expect(res.reply.drafts[0].tagId).toBe('tag-transport');
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',
     );
     expect(url).not.toContain('?key=');
     expect((init.headers as Record<string, string>)['x-goog-api-key']).toBe(
@@ -299,7 +299,7 @@ describe('sendAiChatMessage provider routing & fallback', () => {
         JSON.stringify({
           ok: true,
           provider: 'google',
-          model: 'gemini-2.5-flash',
+          model: 'gemini-3.5-flash-lite',
           rawText: JSON.stringify({
             intent: 'safe_to_spend',
             message: 'Você pode gastar R$ 100,00 hoje.',
@@ -358,7 +358,7 @@ describe('sendAiChatMessage provider routing & fallback', () => {
     expect(validateCustomEndpointUrl('http://127.0.0.1@evil.com/v1').valid).toBe(false);
 
     const saved = await saveAiProviderConfig({ provider: 'google', model: '..' });
-    expect(saved.model).toBe('gemini-2.5-flash');
+    expect(saved.model).toBe('gemini-3.5-flash-lite');
 
     const badProxy = await sendAiChatMessage({
       message: 'quanto posso gastar hoje?',

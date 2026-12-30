@@ -275,11 +275,11 @@ describe('prumo-ai-chat runtime contract checks', () => {
     expect(await gRes.json()).toMatchObject({
       ok: true,
       provider: 'google',
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.5-flash-lite',
     });
     const [gUrl, gInit] = geminiFetch.mock.calls[0] as unknown as [string, RequestInit];
     expect(gUrl).toBe(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',
     );
     expect((gInit.headers as Record<string, string>)['x-goog-api-key']).toBe(
       baseEnv.GEMINI_API_KEY,
