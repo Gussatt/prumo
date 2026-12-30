@@ -10,12 +10,13 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type { Transaction } from '../../src/db/db';
+import { setConfigValue, useConfigValue, type Transaction } from '../../src/db/db';
 import { useFinanceData } from '../../src/context/FinanceDataContext';
 import {
   startOfMonth,
   endOfMonth,
   isToday,
+  subDays,
 } from 'date-fns';
 import { LedgerRow, type TransactionType } from '../../src/components/Ledger/LedgerRow';
 import { DesktopLedgerGrid } from '../../src/components/Ledger/DesktopLedgerGrid';
@@ -27,6 +28,7 @@ import { ChevronLeft, ChevronRight, ChevronDown, Eye, EyeOff, MessageCircle, Row
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FadeSlideIn } from '../../src/components/ui/Motion';
+import { showToast } from '../../src/components/ui/ToastHost';
 import { getDirectionOffset } from '../../src/utils/motionConfig';
 import {
   consumePendingJumpToToday,
@@ -47,14 +49,24 @@ import { useOnboardingState } from '../../src/hooks/useOnboardingState';
 import { HorizonteGridButton } from '../../src/components/Ledger/HorizonteGridButton';
 import { TodayCalendarIcon } from '../../src/components/Ledger/TodayCalendarIcon';
 import { useDailyStatus } from '../../src/hooks/useDailyStatus';
+import { useAuth } from '../../src/context/AuthContext';
 import { useLanguage } from '../../src/context/LanguageContext';
 import { usePrivacy } from '../../src/context/PrivacyContext';
 import { TypeIcon } from '../../src/components/Ledger/TypeIcon';
 import { useAppTheme } from '../../src/styles/theme';
 import { toDateKey } from '../../src/utils/dateKey';
 import { formatMonthShort } from '../../src/utils/format';
+import { interpolate } from '../../src/utils/interpolate';
 import { computeDailyLedger } from '../../src/utils/ledgerEngine';
-import { aggregateUpcomingBills } from '../../src/utils/upcomingBills';
+import {
+  aggregateUpcomingBills,
+  CONFIRMED_BILLS_CONFIG_KEY,
+  DEFAULT_OVERDUE_WINDOW_DAYS,
+  makeBillConfirmationKey,
+  parseConfirmedBillsConfig,
+  serializeConfirmedBillsConfig,
+  type UpcomingBillItem,
+} from '../../src/utils/upcomingBills';
 
 const COMPACT_DAYS_KEY = '@prumo_mobile_compact_days';
 const SINGLE_FILTER_ROW_HEIGHT = 49;
@@ -229,6 +241,13 @@ export default function LedgerScreen() {
     futureBalances9: futureBalances,
   } = useFinanceData();
 
+  const { user, syncNow } = useAuth();
+  const rawConfirmedBills = useConfigValue(CONFIRMED_BILLS_CONFIG_KEY, '{}');
+  const confirmedBills = useMemo(
+    () => parseConfirmedBillsConfig(rawConfirmedBills),
+    [rawConfirmedBills],
+  );
+
   const todayKey = useMemo(() => toDateKey(new Date()), []);
 
   const upcomingBillsSummary = useMemo(
@@ -237,8 +256,50 @@ export default function LedgerScreen() {
         transactions: filteredAllTransactions,
         creditCards,
         today: todayKey,
+        overdueWindowDays: DEFAULT_OVERDUE_WINDOW_DAYS,
+        confirmedBillKeys: confirmedBills,
       }),
-    [filteredAllTransactions, creditCards, todayKey],
+    [filteredAllTransactions, creditCards, todayKey, confirmedBills],
+  );
+
+  const handleMarkBillPaid = useCallback(
+    (item: UpcomingBillItem) => {
+      const prevRaw = rawConfirmedBills;
+      const prevMap = parseConfirmedBillsConfig(prevRaw);
+      const key = makeBillConfirmationKey(item);
+      const nextMap = { ...prevMap, [key]: todayKey };
+      const ninetyDaysAgoKey = toDateKey(subDays(new Date(), 90));
+      const serialized = serializeConfirmedBillsConfig(nextMap, ninetyDaysAgoKey);
+
+      void (async () => {
+        try {
+          await setConfigValue(CONFIRMED_BILLS_CONFIG_KEY, serialized, user?.id);
+          if (user) {
+            void syncNow();
+          }
+          const billTitle = item.title || t('upcoming.untitled_bill');
+          showToast({
+            message: interpolate(t('upcoming.marked_paid_toast'), { title: billTitle }),
+            actionLabel: t('toast.undo'),
+            onAction: () => {
+              void (async () => {
+                try {
+                  await setConfigValue(CONFIRMED_BILLS_CONFIG_KEY, prevRaw, user?.id);
+                  if (user) {
+                    void syncNow();
+                  }
+                } catch {
+                  // Ignore undo persistence errors
+                }
+              })();
+            },
+          });
+        } catch {
+          // Ignore confirmation persistence errors
+        }
+      })();
+    },
+    [rawConfirmedBills, todayKey, user, syncNow, t],
   );
 
   const handlePressUpcomingTransaction = useCallback(
@@ -472,6 +533,7 @@ export default function LedgerScreen() {
           jumpTodayTick={jumpTodayTick}
           upcomingBillsSummary={upcomingBillsSummary}
           onPressUpcomingCard={handlePressUpcomingCard}
+          onMarkUpcomingBillPaid={handleMarkBillPaid}
         />
         {onboardingModal}
       </View>
@@ -604,6 +666,7 @@ export default function LedgerScreen() {
         summary={upcomingBillsSummary}
         onPressTransaction={handlePressUpcomingTransaction}
         onPressCard={handlePressUpcomingCard}
+        onMarkPaid={handleMarkBillPaid}
       />
 
       <View

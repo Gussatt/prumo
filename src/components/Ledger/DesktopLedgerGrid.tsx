@@ -50,7 +50,7 @@ import { AnimatedPop, FadeSlideIn } from '../ui/Motion';
 import { computeHorizontalMonthStep, getDirectionOffset } from '../../utils/motionConfig';
 import { computeDailyLedger } from '../../utils/ledgerEngine';
 import { shouldMountMonthBody } from '../../utils/ledgerWindow';
-import type { UpcomingBillsSummary } from '../../utils/upcomingBills';
+import type { UpcomingBillItem, UpcomingBillsSummary } from '../../utils/upcomingBills';
 import { UpcomingBillsStrip } from './UpcomingBillsStrip';
 
 export type PeriodPreset = 'current_plus_11' | 'prev_plus_11' | 'current_year';
@@ -84,6 +84,7 @@ interface DesktopLedgerGridProps {
   jumpTodayTick?: number;
   upcomingBillsSummary?: UpcomingBillsSummary;
   onPressUpcomingCard?: (cardId: string) => void;
+  onMarkUpcomingBillPaid?: (item: UpcomingBillItem) => void;
 }
 
 const COLUMNS: { type: TransactionType; pt: string; en: string }[] = [
@@ -603,6 +604,7 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
   jumpTodayTick = 0,
   upcomingBillsSummary,
   onPressUpcomingCard,
+  onMarkUpcomingBillPaid,
 }) => {
   const { colors, isDark, colorScheme } = useAppTheme();
   const { language, t } = useLanguage();
@@ -1188,6 +1190,7 @@ export const DesktopLedgerGrid: React.FC<DesktopLedgerGridProps> = ({
           summary={upcomingBillsSummary}
           onPressTransaction={handleOpenUpcomingTransaction}
           onPressCard={handleOpenUpcomingCard}
+          onMarkPaid={onMarkUpcomingBillPaid}
           isDesktop
         />
       )}

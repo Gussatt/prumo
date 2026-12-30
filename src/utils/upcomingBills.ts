@@ -1,4 +1,4 @@
-import { addDays, differenceInCalendarDays, getDaysInMonth } from 'date-fns';
+import { addDays, differenceInCalendarDays, getDaysInMonth, subDays } from 'date-fns';
 import type { CreditCard, Transaction } from '../db/db';
 import { applyCreditCardCycles } from './creditCardCycle';
 import { getDateKey, parseDateKey, toDateKey, toLocalNoonDate } from './dateKey';
@@ -6,9 +6,11 @@ import { stripInstallmentSuffix } from './installments';
 import { expandRecurringTransactions } from './recurrence';
 
 export const DEFAULT_UPCOMING_WINDOW_DAYS = 14;
+export const DEFAULT_OVERDUE_WINDOW_DAYS = 7;
+export const CONFIRMED_BILLS_CONFIG_KEY = 'confirmed_bills_v1';
 
 export type UpcomingBillKind = 'recurring' | 'card_due' | 'installment';
-export type UpcomingBillUrgency = 'today' | 'soon' | 'upcoming';
+export type UpcomingBillUrgency = 'overdue' | 'today' | 'soon' | 'upcoming';
 
 export interface CardDueOccurrence {
   cardId: string;
@@ -46,8 +48,10 @@ export interface UpcomingBillsSummary {
   items: UpcomingBillItem[];
   totalAmount: number;
   itemCount: number;
+  overdueCount: number;
   dueTodayCount: number;
   dueSoonCount: number;
+  needsAttentionCount: number;
   countsByKind: {
     recurring: number;
     cardDue: number;
@@ -60,6 +64,8 @@ export interface AggregateUpcomingBillsInput {
   creditCards?: CreditCard[];
   today?: Date | string;
   windowDays?: number;
+  overdueWindowDays?: number;
+  confirmedBillKeys?: Readonly<Record<string, string>> | ReadonlySet<string>;
 }
 
 const KIND_PRIORITY: Record<UpcomingBillKind, number> = {
@@ -67,6 +73,83 @@ const KIND_PRIORITY: Record<UpcomingBillKind, number> = {
   installment: 1,
   recurring: 2,
 };
+
+const FORBIDDEN_CONFIG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidDateKey(value: unknown): value is string {
+  if (typeof value !== 'string' || !DATE_KEY_RE.test(value)) return false;
+  const parsed = parseDateKey(value);
+  return !Number.isNaN(parsed.getTime()) && toDateKey(parsed) === value;
+}
+
+function sanitizeKeySegment(segment: string | undefined): string {
+  const trimmed = (segment ?? '').trim();
+  if (!trimmed || FORBIDDEN_CONFIG_KEYS.has(trimmed)) return 'unknown';
+  return trimmed.replace(/:/g, '_');
+}
+
+export function makeBillConfirmationKey(
+  item: Pick<UpcomingBillItem, 'kind' | 'sourceId' | 'cardId' | 'dueDateKey'>,
+): string {
+  const kind = sanitizeKeySegment(item.kind);
+  const target = sanitizeKeySegment(
+    item.kind === 'card_due' ? item.cardId : (item.sourceId ?? item.cardId),
+  );
+  const dueDateKey = sanitizeKeySegment(item.dueDateKey);
+  return `${kind}:${target}:${dueDateKey}`;
+}
+
+export function parseConfirmedBillsConfig(
+  raw: string | null | undefined,
+): Record<string, string> {
+  if (typeof raw !== 'string' || !raw.trim()) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return {};
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {};
+  }
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!key || FORBIDDEN_CONFIG_KEYS.has(key)) continue;
+    if (!isValidDateKey(value)) continue;
+    result[key] = value;
+  }
+  return result;
+}
+
+export function serializeConfirmedBillsConfig(
+  map: Record<string, string>,
+  pruneBeforeDateKey?: string,
+): string {
+  const pruneCutoff = isValidDateKey(pruneBeforeDateKey) ? pruneBeforeDateKey : undefined;
+  const sorted: Record<string, string> = {};
+  const keys = Object.keys(map).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const key of keys) {
+    if (!key || FORBIDDEN_CONFIG_KEYS.has(key)) continue;
+    const value = map[key];
+    if (!isValidDateKey(value)) continue;
+    if (pruneCutoff && value < pruneCutoff) continue;
+    sorted[key] = value;
+  }
+  return JSON.stringify(sorted);
+}
+
+function isBillConfirmed(
+  key: string,
+  confirmed?: Readonly<Record<string, string>> | ReadonlySet<string>,
+): boolean {
+  if (!confirmed) return false;
+  if (confirmed instanceof Set) return confirmed.has(key);
+  return (
+    Object.prototype.hasOwnProperty.call(confirmed, key) &&
+    Boolean((confirmed as Readonly<Record<string, string>>)[key])
+  );
+}
 
 function toPositiveCents(value: number): number {
   const num = Number(value);
@@ -80,7 +163,8 @@ function centsToAmount(cents: number): number {
 }
 
 function classifyUrgency(daysUntil: number): UpcomingBillUrgency {
-  if (daysUntil <= 0) return 'today';
+  if (daysUntil < 0) return 'overdue';
+  if (daysUntil === 0) return 'today';
   if (daysUntil <= 3) return 'soon';
   return 'upcoming';
 }
@@ -91,6 +175,13 @@ function normalizeWindowDays(windowDays?: number): number {
     return DEFAULT_UPCOMING_WINDOW_DAYS;
   }
   return Math.max(0, Math.floor(windowDays));
+}
+
+function normalizeOverdueWindowDays(overdueWindowDays?: number): number {
+  if (typeof overdueWindowDays !== 'number' || !Number.isFinite(overdueWindowDays)) {
+    return 0;
+  }
+  return Math.max(0, Math.floor(overdueWindowDays));
 }
 
 function isBillOutflowType(type: Transaction['type']): boolean {
@@ -170,6 +261,7 @@ export function aggregateUpcomingBills(
   input: AggregateUpcomingBillsInput,
 ): UpcomingBillsSummary {
   const windowDays = normalizeWindowDays(input.windowDays);
+  const overdueWindowDays = normalizeOverdueWindowDays(input.overdueWindowDays);
   const anchor = toLocalNoonDate(input.today ?? new Date());
 
   if (Number.isNaN(anchor.getTime())) {
@@ -180,14 +272,17 @@ export function aggregateUpcomingBills(
       items: [],
       totalAmount: 0,
       itemCount: 0,
+      overdueCount: 0,
       dueTodayCount: 0,
       dueSoonCount: 0,
+      needsAttentionCount: 0,
       countsByKind: { recurring: 0, cardDue: 0, installment: 0 },
     };
   }
 
   const rangeStart = anchor;
   const rangeEnd = addDays(anchor, windowDays);
+  const expansionStart = overdueWindowDays > 0 ? subDays(anchor, overdueWindowDays) : anchor;
   const todayKey = toDateKey(rangeStart);
   const windowEndKey = toDateKey(rangeEnd);
 
@@ -203,14 +298,14 @@ export function aggregateUpcomingBills(
 
   // Match ledgerEngine.ts and projection.ts: apply credit card billing cycles before recurring expansion
   const shifted = applyCreditCardCycles(activeTransactions, activeCards);
-  const expanded = expandRecurringTransactions(shifted, rangeStart, rangeEnd);
+  const expanded = expandRecurringTransactions(shifted, expansionStart, rangeEnd);
 
   const items: UpcomingBillItem[] = [];
   const rolledIntoStatementIds = new Set<string>();
 
   // 1. Credit card statement due dates & rolled-up statement totals
   for (const card of activeCards) {
-    const dueOccurrences = resolveUpcomingCardDueDates(card, rangeStart, rangeEnd);
+    const dueOccurrences = resolveUpcomingCardDueDates(card, expansionStart, rangeEnd);
     for (const occ of dueOccurrences) {
       let statementCents = 0;
       let statementChargeCount = 0;
@@ -230,6 +325,8 @@ export function aggregateUpcomingBills(
       }
 
       const daysUntil = differenceInCalendarDays(occ.dueDate, rangeStart);
+      if (daysUntil < 0) continue;
+
       items.push({
         id: `card_due__${occ.cardId}__${occ.dueDateKey}`,
         kind: 'card_due',
@@ -261,7 +358,7 @@ export function aggregateUpcomingBills(
     if (Number.isNaN(dueDate.getTime())) continue;
 
     const daysUntil = differenceInCalendarDays(dueDate, rangeStart);
-    if (daysUntil < 0 || daysUntil > windowDays) continue;
+    if (daysUntil > windowDays) continue;
 
     const rawIdx = tx.installmentIndex == null ? NaN : Number(tx.installmentIndex);
     const rawTotal = tx.installmentTotal == null ? NaN : Number(tx.installmentTotal);
@@ -276,6 +373,8 @@ export function aggregateUpcomingBills(
     const rawDesc = (tx.description || '').trim();
 
     if (isInstallment) {
+      if (daysUntil < 0) continue;
+
       const installmentIndex = hasValidInstallmentCounts ? Math.floor(rawIdx) : undefined;
       const installmentTotal = hasValidInstallmentCounts ? Math.floor(rawTotal) : undefined;
       const cleaned = hasValidInstallmentCounts ? stripInstallmentSuffix(rawDesc) : rawDesc;
@@ -308,6 +407,21 @@ export function aggregateUpcomingBills(
     }
 
     if (tx.isRecurring && tx.recurringFrequency) {
+      if (daysUntil < -overdueWindowDays) continue;
+
+      const cardId = linkedCard ? linkedCard.id : tx.cardId ?? undefined;
+      if (daysUntil <= 0) {
+        const confirmKey = makeBillConfirmationKey({
+          kind: 'recurring',
+          sourceId: tx.sourceId,
+          cardId,
+          dueDateKey,
+        });
+        if (isBillConfirmed(confirmKey, input.confirmedBillKeys)) {
+          continue;
+        }
+      }
+
       items.push({
         id: `recurring__${tx.id}`,
         kind: 'recurring',
@@ -350,6 +464,7 @@ export function aggregateUpcomingBills(
   });
 
   let totalCents = 0;
+  let overdueCount = 0;
   let dueTodayCount = 0;
   let dueSoonCount = 0;
   const countsByKind = {
@@ -363,7 +478,8 @@ export function aggregateUpcomingBills(
     if (Number.isSafeInteger(totalCents + itemCents)) {
       totalCents += itemCents;
     }
-    if (item.urgency === 'today') dueTodayCount += 1;
+    if (item.urgency === 'overdue') overdueCount += 1;
+    else if (item.urgency === 'today') dueTodayCount += 1;
     else if (item.urgency === 'soon') dueSoonCount += 1;
 
     if (item.kind === 'recurring') countsByKind.recurring += 1;
@@ -378,8 +494,10 @@ export function aggregateUpcomingBills(
     items,
     totalAmount: centsToAmount(totalCents),
     itemCount: items.length,
+    overdueCount,
     dueTodayCount,
     dueSoonCount,
+    needsAttentionCount: overdueCount + dueTodayCount,
     countsByKind,
   };
 }

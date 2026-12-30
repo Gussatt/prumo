@@ -44,13 +44,13 @@ interface BalanceMovementsDrawerProps {
   onEditMovement: (sourceId: string) => void;
 }
 
-const FILTERS: { key: DrawerFilterType; pt: string; en: string }[] = [
-  { key: 'all', pt: 'Todas', en: 'All' },
-  { key: 'income', pt: 'Entradas', en: 'Income' },
-  { key: 'expense', pt: 'Saídas', en: 'Expenses' },
-  { key: 'daily', pt: 'Diários', en: 'Daily' },
-  { key: 'savings', pt: 'Economias', en: 'Savings' },
-  { key: 'credit', pt: 'Cartão', en: 'Card' },
+const FILTERS: { key: DrawerFilterType; labelKey: string }[] = [
+  { key: 'all', labelKey: 'drawer.filter_all' },
+  { key: 'income', labelKey: 'drawer.filter_income' },
+  { key: 'expense', labelKey: 'drawer.filter_expense' },
+  { key: 'daily', labelKey: 'drawer.filter_daily' },
+  { key: 'savings', labelKey: 'drawer.filter_savings' },
+  { key: 'credit', labelKey: 'drawer.filter_credit' },
 ];
 
 export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
@@ -64,9 +64,8 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
   onEditMovement,
 }) => {
   const { colors, isDark } = useAppTheme();
-  const { language } = useLanguage();
+  const { language, t } = useLanguage();
   const { formatMoney } = usePrivacy();
-  const isPt = language === 'pt';
 
   const [prevVisible, setPrevVisible] = useState(visible);
   const [prevDateMs, setPrevDateMs] = useState(() => date.getTime());
@@ -293,7 +292,7 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
               onPress={onClose}
               hitSlop={10}
               accessibilityRole="button"
-              accessibilityLabel={isPt ? 'Fechar' : 'Close'}
+              accessibilityLabel={t('drawer.close')}
               style={styles.iconBtn}
             >
               <X size={20} color={colors.textPrimary} />
@@ -305,7 +304,7 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                   onPress={() => setCurrentDate((d) => addDays(d, -1))}
                   hitSlop={10}
                   accessibilityRole="button"
-                  accessibilityLabel={isPt ? 'Dia anterior' : 'Previous day'}
+                  accessibilityLabel={t('drawer.prev_day')}
                   style={styles.iconBtn}
                 >
                   <ChevronLeft size={18} color={colors.textPrimary} />
@@ -317,7 +316,7 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                   onPress={() => setCurrentDate((d) => addDays(d, 1))}
                   hitSlop={10}
                   accessibilityRole="button"
-                  accessibilityLabel={isPt ? 'Próximo dia' : 'Next day'}
+                  accessibilityLabel={t('drawer.next_day')}
                   style={styles.iconBtn}
                 >
                   <ChevronRight size={18} color={colors.textPrimary} />
@@ -333,7 +332,7 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
               onPress={() => onAddMovement(addType, dateKey)}
               hitSlop={8}
               accessibilityRole="button"
-              accessibilityLabel={isPt ? 'Adicionar movimentação' : 'Add movement'}
+              accessibilityLabel={t('drawer.add_movement')}
               style={[styles.addCircle, { backgroundColor: colors.textPrimary }]}
             >
               <Plus size={16} color={colors.bg} />
@@ -365,7 +364,7 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                         { color: active ? colors.bg : colors.textSecondary },
                       ]}
                     >
-                      {isPt ? f.pt : f.en}
+                      {t(f.labelKey)}
                     </Text>
                   </Pressable>
                 );
@@ -389,7 +388,7 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                     color={isDark ? colors.pinkDark : colors.pink}
                   />
                   <Text style={[styles.forecastTitle, { color: colors.textPrimary }]}>
-                    {isPt ? 'Meta diária' : 'Daily target'}
+                    {t('drawer.daily_target')}
                   </Text>
                   <Text
                     style={[
@@ -401,9 +400,7 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                   </Text>
                 </View>
                 <Text style={[styles.forecastDesc, { color: colors.textSecondary }]}>
-                  {isPt
-                    ? 'Valor projetado automaticamente enquanto não houver gasto diário lançado neste dia.'
-                    : 'Automatically projected until a real daily expense is recorded on this day.'}
+                  {t('drawer.daily_target_desc')}
                 </Text>
               </View>
             )}
@@ -411,7 +408,7 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
             {filtered.length === 0 ? (
               <View style={styles.emptyWrap}>
                 <Text style={[styles.emptyText, { color: colors.textMuted }]}>
-                  {isPt ? 'nenhuma movimentação registrada.' : 'no movements recorded.'}
+                  {t('drawer.empty')}
                 </Text>
               </View>
             ) : (
@@ -443,7 +440,7 @@ export const BalanceMovementsDrawer: React.FC<BalanceMovementsDrawerProps> = ({
                           style={[styles.txDesc, { color: colors.textPrimary }]}
                           numberOfLines={1}
                         >
-                          {tx.description || (isPt ? 'sem descrição' : 'no description')}
+                          {tx.description || t('drawer.no_description')}
                         </Text>
                         <View style={styles.metaRow}>
                           {mode === 'month' && (

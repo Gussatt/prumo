@@ -13,6 +13,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { format } from 'date-fns';
 import {
   CalendarClock,
+  Check,
   ChevronDown,
   ChevronRight,
   CreditCard as CreditCardIcon,
@@ -40,6 +41,7 @@ export interface UpcomingBillsStripProps {
   summary: UpcomingBillsSummary;
   onPressTransaction: (sourceId: string) => void;
   onPressCard: (cardId: string) => void;
+  onMarkPaid?: (item: UpcomingBillItem) => void;
   isDesktop?: boolean;
 }
 
@@ -55,7 +57,10 @@ function formatShortDueDate(dueDateKey: string, language: Language): string {
 }
 
 function formatRelativeDue(daysUntil: number, t: (key: string) => string): string {
-  if (daysUntil <= 0) return t('upcoming.due_today');
+  if (daysUntil < 0) {
+    return interpolate(t('upcoming.overdue_days'), { days: String(Math.abs(daysUntil)) });
+  }
+  if (daysUntil === 0) return t('upcoming.due_today');
   if (daysUntil === 1) return t('upcoming.due_tomorrow');
   return interpolate(t('upcoming.due_in_days'), { days: String(daysUntil) });
 }
@@ -85,6 +90,7 @@ export function UpcomingBillsStrip({
   summary,
   onPressTransaction,
   onPressCard,
+  onMarkPaid,
   isDesktop = false,
 }: UpcomingBillsStripProps) {
   const { colors, isDark, colorScheme } = useAppTheme();
@@ -169,25 +175,36 @@ export function UpcomingBillsStrip({
   const pillAlpha = isDark ? 0.18 : 0.13;
 
   const headerIconColor =
-    summary.dueTodayCount > 0
+    summary.overdueCount > 0 || summary.dueTodayCount > 0
       ? dangerColor
       : summary.dueSoonCount > 0
         ? colors.brandText
         : colors.textSecondary;
 
   const urgencyBadge =
-    summary.dueTodayCount > 0
+    summary.overdueCount > 0
       ? {
           label:
-            summary.dueTodayCount === 1
-              ? t('upcoming.today_badge_one')
-              : interpolate(t('upcoming.today_badge_many'), {
-                  count: String(summary.dueTodayCount),
+            summary.overdueCount === 1
+              ? t('upcoming.overdue_badge_one')
+              : interpolate(t('upcoming.overdue_badge_many'), {
+                  count: String(summary.overdueCount),
                 }),
           bg: criticalSem.bg,
           text: criticalSem.text,
         }
-      : null;
+      : summary.dueTodayCount > 0
+        ? {
+            label:
+              summary.dueTodayCount === 1
+                ? t('upcoming.today_badge_one')
+                : interpolate(t('upcoming.today_badge_many'), {
+                    count: String(summary.dueTodayCount),
+                  }),
+            bg: criticalSem.bg,
+            text: criticalSem.text,
+          }
+        : null;
 
   const toggleA11yLabel = expanded
     ? t('upcoming.a11y_toggle_collapse')
@@ -285,18 +302,20 @@ export function UpcomingBillsStrip({
                 : formatMoney(item.amount, language);
               const metaLabel = getItemMetaLabel(item, t);
 
-              const dueBg =
-                item.urgency === 'today'
-                  ? criticalSem.bg
-                  : item.urgency === 'soon'
-                    ? hexToRgba(cautionColor, pillAlpha)
-                    : colors.surface;
-              const dueTextColor =
-                item.urgency === 'today'
-                  ? criticalSem.text
-                  : item.urgency === 'soon'
-                    ? colors.brandText
-                    : colors.textSecondary;
+              const isUrgent = item.urgency === 'overdue' || item.urgency === 'today';
+              const dueBg = isUrgent
+                ? criticalSem.bg
+                : item.urgency === 'soon'
+                  ? hexToRgba(cautionColor, pillAlpha)
+                  : colors.surface;
+              const dueTextColor = isUrgent
+                ? criticalSem.text
+                : item.urgency === 'soon'
+                  ? colors.brandText
+                  : colors.textSecondary;
+
+              const canMarkPaid =
+                Boolean(onMarkPaid) && item.kind === 'recurring' && isUrgent;
 
               const itemA11yLabel = interpolate(
                 item.kind === 'card_due'
@@ -372,6 +391,33 @@ export function UpcomingBillsStrip({
                     </View>
                     <ChevronRight size={14} color={colors.textMuted} />
                   </View>
+
+                  {canMarkPaid && onMarkPaid && (
+                    <Pressable
+                      onPress={(e) => {
+                        e.stopPropagation?.();
+                        onMarkPaid(item);
+                      }}
+                      hitSlop={6}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${t('upcoming.mark_paid')}: ${displayTitle}`}
+                      style={({ pressed, hovered }: WebPressableState) => [
+                        styles.markPaidBtn,
+                        {
+                          backgroundColor: colors.brandSoft,
+                          opacity: pressed ? 0.72 : hovered ? 0.88 : 1,
+                        },
+                      ]}
+                    >
+                      <Check size={13} color={colors.brandText} strokeWidth={2.4} />
+                      <Text
+                        style={[styles.markPaidText, { color: colors.brandText }]}
+                        numberOfLines={1}
+                      >
+                        {t('upcoming.mark_paid')}
+                      </Text>
+                    </Pressable>
+                  )}
                 </Pressable>
               );
             })}
@@ -504,5 +550,20 @@ const styles = StyleSheet.create({
   chipMeta: {
     fontSize: 11,
     marginTop: 1,
+  },
+  markPaidBtn: {
+    marginTop: 4,
+    minHeight: 34,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+  },
+  markPaidText: {
+    fontSize: 12,
+    fontWeight: '600',
   },
 });

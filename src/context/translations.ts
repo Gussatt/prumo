@@ -561,6 +561,28 @@ export const translations = {
     'upcoming.a11y_toggle_collapse': 'Recolher próximas contas',
     'upcoming.a11y_open_bill': 'Abrir conta {title}, vence {when}, {amount}',
     'upcoming.a11y_open_card': 'Abrir cartão {title}, fatura vence {when}, {amount}',
+    'upcoming.overdue_badge_one': '1 atrasada',
+    'upcoming.overdue_badge_many': '{count} atrasadas',
+    'upcoming.overdue_days': 'Atrasada {days}d',
+    'upcoming.mark_paid': 'Já paguei',
+    'upcoming.marked_paid_toast': '"{title}" marcada como paga',
+
+    // Balance Movements Drawer
+    'drawer.close': 'Fechar',
+    'drawer.prev_day': 'Dia anterior',
+    'drawer.next_day': 'Próximo dia',
+    'drawer.add_movement': 'Adicionar movimentação',
+    'drawer.filter_all': 'Todas',
+    'drawer.filter_income': 'Entradas',
+    'drawer.filter_expense': 'Saídas',
+    'drawer.filter_daily': 'Diários',
+    'drawer.filter_savings': 'Economias',
+    'drawer.filter_credit': 'Cartão',
+    'drawer.daily_target': 'Meta diária',
+    'drawer.daily_target_desc':
+      'Valor projetado automaticamente enquanto não houver gasto diário lançado neste dia.',
+    'drawer.empty': 'nenhuma movimentação registrada.',
+    'drawer.no_description': 'sem descrição',
 
     // Credit Cards Statement Cycle Breakdown & Utilization
     'cards.title': 'Cartões de crédito',
@@ -1795,6 +1817,28 @@ export const translations = {
     'upcoming.a11y_toggle_collapse': 'Collapse upcoming bills',
     'upcoming.a11y_open_bill': 'Open bill {title}, due {when}, {amount}',
     'upcoming.a11y_open_card': 'Open card {title}, statement due {when}, {amount}',
+    'upcoming.overdue_badge_one': '1 overdue',
+    'upcoming.overdue_badge_many': '{count} overdue',
+    'upcoming.overdue_days': '{days}d overdue',
+    'upcoming.mark_paid': 'Mark paid',
+    'upcoming.marked_paid_toast': '"{title}" marked as paid',
+
+    // Balance Movements Drawer
+    'drawer.close': 'Close',
+    'drawer.prev_day': 'Previous day',
+    'drawer.next_day': 'Next day',
+    'drawer.add_movement': 'Add movement',
+    'drawer.filter_all': 'All',
+    'drawer.filter_income': 'Income',
+    'drawer.filter_expense': 'Expenses',
+    'drawer.filter_daily': 'Daily',
+    'drawer.filter_savings': 'Savings',
+    'drawer.filter_credit': 'Card',
+    'drawer.daily_target': 'Daily target',
+    'drawer.daily_target_desc':
+      'Automatically projected until a real daily expense is recorded on this day.',
+    'drawer.empty': 'no movements recorded.',
+    'drawer.no_description': 'no description',
 
     // Credit Cards Statement Cycle Breakdown & Utilization
     'cards.title': 'Credit cards',
