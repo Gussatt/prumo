@@ -1065,16 +1065,15 @@ export const translations = {
     'mcp.status_title': 'Status e tokens',
     'mcp.local_mode_title': 'Modo local ativo',
     'mcp.local_mode_desc':
-      'Entre na sua conta Prumo para gerar tokens remotos e ver o histórico da nuvem. O modo Local Stdio e o simulador abaixo já funcionam offline agora.',
+      'Entre na sua conta para gerar tokens remotos. O modo Local Stdio e o simulador funcionam offline.',
     'mcp.sign_in_cta': 'Entrar ou criar conta',
     'mcp.schema_missing_title': 'Configuração do servidor pendente',
     'mcp.schema_missing_desc':
       'Aplique a migração supabase/migrations/0007_mcp_tokens.sql no Supabase e faça deploy da Edge Function prumo-mcp para gerenciar tokens remotos.',
     'mcp.create_token_btn': 'Criar token',
-    'mcp.no_tokens': 'Nenhum token criado ainda. Gere um token para conectar um agente remoto.',
+    'mcp.no_tokens': 'Nenhum token ainda. Crie um para conectar um agente remoto.',
     'mcp.token_once_title': 'Copie seu token agora',
-    'mcp.token_once_warning':
-      'Por segurança, o token completo é exibido apenas uma vez. Guarde-o antes de fechar este aviso.',
+    'mcp.token_once_warning': 'Exibido apenas uma vez. Copie antes de fechar.',
     'mcp.copy_token': 'Copiar token',
     'mcp.token_copied': 'Token copiado!',
     'mcp.copy_failed': 'Não foi possível copiar. Selecione e copie o texto acima.',
@@ -1109,8 +1108,7 @@ export const translations = {
     'mcp.modal_submit': 'Gerar token',
     'mcp.modal_creating': 'Gerando...',
     'mcp.clients_title': 'Configuração de clientes',
-    'mcp.clients_subtitle':
-      'Escolha o transporte e o cliente de IA para copiar o JSON pronto.',
+    'mcp.clients_subtitle': 'Escolha o modo e o cliente para copiar o JSON.',
     'mcp.mode_remote': 'Remote HTTP',
     'mcp.mode_stdio': 'Local Stdio',
     'mcp.client_claude': 'Claude Desktop',
@@ -1118,11 +1116,9 @@ export const translations = {
     'mcp.client_antigravity': 'Antigravity',
     'mcp.copy_config': 'Copiar config',
     'mcp.config_copied': 'Configuração copiada!',
-    'mcp.stdio_hint':
-      'Local Stdio lê um backup JSON exportado pelo Menu sem precisar de nuvem.',
+    'mcp.stdio_hint': 'Lê um backup JSON exportado pelo Menu, sem conta na nuvem.',
     'mcp.playground_title': 'Simulador de Parser IA',
-    'mcp.playground_subtitle':
-      'Teste os parsers reais do Prumo 100% offline usando suas tags e cartões locais.',
+    'mcp.playground_subtitle': 'Teste os parsers offline com suas tags e cartões locais.',
     'mcp.tab_quick': 'Texto rápido',
     'mcp.tab_receipt': 'Recibo',
     'mcp.tab_statement': 'CSV / OFX',
@@ -1130,7 +1126,7 @@ export const translations = {
     'mcp.placeholder_receipt':
       'Ex: Compra aprovada no cartão Nubank de R$ 47,90 em PADARIA ESTRELA',
     'mcp.placeholder_statement': 'Data;Descrição;Valor\n10/05/2026;Padaria Central;-24,50',
-    'mcp.playground_empty': 'Digite ou cole um texto acima para ver o resultado estruturado.',
+    'mcp.playground_empty': 'Digite ou cole acima para testar o parser.',
     'mcp.playground_no_match': 'Não foi possível extrair um lançamento desse texto.',
     'mcp.playground_field_type': 'Tipo',
     'mcp.playground_field_date': 'Data',
@@ -1162,7 +1158,7 @@ export const translations = {
     'aiChat.clear_a11y': 'Limpar conversa',
     'aiChat.empty_title': 'Seu dinheiro em conversa',
     'aiChat.empty_subtitle':
-      'Consulte quanto pode gastar hoje, veja onde o dinheiro está indo ou lance compras em linguagem natural.',
+      'Veja quanto pode gastar hoje, acompanhe seus gastos ou lance compras por texto.',
     'aiChat.starter_label': 'Sugestões rápidas',
     'aiChat.starter_safe_to_spend': 'Quanto posso gastar hoje?',
     'aiChat.starter_breakdown': 'Onde eu tô gastando mais?',
@@ -1213,14 +1209,12 @@ export const translations = {
     'aiChat.bill_alternatives': 'Outras contas correspondentes',
     'aiChat.bill_no_amount': 'Informe o valor no chat para confirmar esta conta.',
     'aiChat.settings_title': 'Provedor de IA',
-    'aiChat.settings_subtitle':
-      'Escolha entre rodar localmente, usar sua chave de API ou proxy na nuvem.',
+    'aiChat.settings_subtitle': 'Use o modo local, sua chave de API ou o proxy na nuvem.',
     'aiChat.mode_label': 'Modo de conexão',
     'aiChat.mode_direct': 'Direto (chave no dispositivo)',
     'aiChat.mode_cloud': 'Nuvem sincronizada',
     'aiChat.mode_offline': 'Offline local',
-    'aiChat.mode_cloud_signin_hint':
-      'Entre na sua conta Prumo para usar o proxy na nuvem sem chave em cada dispositivo.',
+    'aiChat.mode_cloud_signin_hint': 'Entre na sua conta para usar o proxy na nuvem.',
     'aiChat.provider_label': 'Provedor',
     'aiChat.provider_google': 'Google Gemini',
     'aiChat.provider_openai': 'OpenAI',
@@ -2305,16 +2299,15 @@ export const translations = {
     'mcp.status_title': 'Status & tokens',
     'mcp.local_mode_title': 'Local-first mode active',
     'mcp.local_mode_desc':
-      'Sign in to your Prumo account to issue remote tokens and view cloud activity. Local Stdio setup and the parser playground below work offline right now.',
+      'Sign in to issue remote tokens and view activity. Local Stdio and the parser playground work offline.',
     'mcp.sign_in_cta': 'Sign in or create account',
     'mcp.schema_missing_title': 'Server setup pending',
     'mcp.schema_missing_desc':
       'Apply migration supabase/migrations/0007_mcp_tokens.sql in Supabase and deploy the prumo-mcp Edge Function to manage remote tokens.',
     'mcp.create_token_btn': 'Create token',
-    'mcp.no_tokens': 'No tokens created yet. Issue a token to connect a remote AI agent.',
+    'mcp.no_tokens': 'No tokens yet. Create one to connect a remote agent.',
     'mcp.token_once_title': 'Copy your token now',
-    'mcp.token_once_warning':
-      'For your security, the full token is shown only once. Save it before dismissing this banner.',
+    'mcp.token_once_warning': 'Shown once only. Copy it before closing.',
     'mcp.copy_token': 'Copy token',
     'mcp.token_copied': 'Token copied!',
     'mcp.copy_failed': 'Could not copy. Select and copy the text above.',
@@ -2349,8 +2342,7 @@ export const translations = {
     'mcp.modal_submit': 'Create token',
     'mcp.modal_creating': 'Creating...',
     'mcp.clients_title': 'Client setup configs',
-    'mcp.clients_subtitle':
-      'Pick a transport mode and AI client to copy a ready-to-use JSON config.',
+    'mcp.clients_subtitle': 'Pick a mode and client to copy the JSON config.',
     'mcp.mode_remote': 'Remote HTTP',
     'mcp.mode_stdio': 'Local Stdio',
     'mcp.client_claude': 'Claude Desktop',
@@ -2358,11 +2350,9 @@ export const translations = {
     'mcp.client_antigravity': 'Antigravity',
     'mcp.copy_config': 'Copy config',
     'mcp.config_copied': 'Config copied!',
-    'mcp.stdio_hint':
-      'Local Stdio reads a JSON backup exported from Menu with no cloud account required.',
+    'mcp.stdio_hint': 'Reads a JSON backup exported from Menu, no cloud account needed.',
     'mcp.playground_title': 'AI Parser Playground',
-    'mcp.playground_subtitle':
-      'Test Prumo’s real parsers 100% offline against your local tags and credit cards.',
+    'mcp.playground_subtitle': 'Test parsers offline against your local tags and cards.',
     'mcp.tab_quick': 'Quick text',
     'mcp.tab_receipt': 'Receipt',
     'mcp.tab_statement': 'CSV / OFX',
@@ -2370,7 +2360,7 @@ export const translations = {
     'mcp.placeholder_receipt':
       'e.g. Approved card purchase of R$ 47,90 at PADARIA ESTRELA',
     'mcp.placeholder_statement': 'Date;Description;Amount\n10/05/2026;Local Bakery;-24,50',
-    'mcp.playground_empty': 'Type or paste an input above to preview the structured parse output.',
+    'mcp.playground_empty': 'Type or paste above to preview parsed fields.',
     'mcp.playground_no_match': 'Could not extract an entry from this input.',
     'mcp.playground_field_type': 'Type',
     'mcp.playground_field_date': 'Date',
@@ -2401,8 +2391,7 @@ export const translations = {
     'aiChat.settings_a11y': 'AI provider settings',
     'aiChat.clear_a11y': 'Clear conversation',
     'aiChat.empty_title': 'Your money in conversation',
-    'aiChat.empty_subtitle':
-      'Check how much you can spend today, see where your money goes, or log purchases in natural language.',
+    'aiChat.empty_subtitle': 'Check daily limits, track spending, or log purchases by text.',
     'aiChat.starter_label': 'Quick prompts',
     'aiChat.starter_safe_to_spend': 'How much can I spend today?',
     'aiChat.starter_breakdown': 'Where am I spending most?',
@@ -2453,14 +2442,12 @@ export const translations = {
     'aiChat.bill_alternatives': 'Other matching bills',
     'aiChat.bill_no_amount': 'Include the amount in chat to confirm this bill.',
     'aiChat.settings_title': 'AI Provider',
-    'aiChat.settings_subtitle':
-      'Choose local offline mode, your own API key on device, or cloud synced proxy.',
+    'aiChat.settings_subtitle': 'Use local mode, your own API key, or cloud proxy.',
     'aiChat.mode_label': 'Connection mode',
     'aiChat.mode_direct': 'Direct (API key on device)',
     'aiChat.mode_cloud': 'Cloud Synced',
     'aiChat.mode_offline': 'Offline Local',
-    'aiChat.mode_cloud_signin_hint':
-      'Sign in to your Prumo account to use the cloud proxy without storing keys on each device.',
+    'aiChat.mode_cloud_signin_hint': 'Sign in to your account to use the cloud proxy.',
     'aiChat.provider_label': 'Provider',
     'aiChat.provider_google': 'Google Gemini',
     'aiChat.provider_openai': 'OpenAI',

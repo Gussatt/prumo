@@ -37,7 +37,7 @@ import { appAlert } from '../src/components/ui/AppAlertHost';
 import { showToast } from '../src/components/ui/ToastHost';
 import { ResponsiveModal } from '../src/components/ui/ResponsiveModal';
 import { ensureBadgeTextTone, getContrastOnHex } from '../src/utils/color';
-import { toDateKey } from '../src/utils/dateKey';
+import { parseDateKey, toDateKey } from '../src/utils/dateKey';
 import { getDateLocale } from '../src/utils/format';
 import { interpolate } from '../src/utils/interpolate';
 import {
@@ -123,6 +123,15 @@ function formatShortDateOnly(iso: string | null, language: 'pt' | 'en'): string 
   if (Number.isNaN(dt.getTime())) return iso.slice(0, 10);
   const pattern = language === 'pt' ? 'dd/MM/yy' : 'MMM d, yyyy';
   return format(dt, pattern, { locale: getDateLocale(language) });
+}
+
+function formatPlaygroundDate(dateYmd: string, language: 'pt' | 'en'): string {
+  const parsed = parseDateKey(dateYmd);
+  if (Number.isNaN(parsed.getTime())) return dateYmd;
+  if (language === 'pt') {
+    return format(parsed, 'dd/MM/yyyy');
+  }
+  return format(parsed, 'MMM d, yyyy', { locale: getDateLocale(language) });
 }
 
 async function copyTextWithShareFallback(
@@ -688,7 +697,7 @@ export default function McpConnectScreen() {
             <View style={styles.sectionBody}>
               {/* 1-Time Raw Token Banner */}
               {createdToken && (
-                <View style={[styles.tokenBanner, { backgroundColor: colors.surface }]}>
+                <View style={[styles.tokenBanner, { borderColor: colors.border }]}>
                   <View style={styles.tokenBannerHeader}>
                     <View style={styles.tokenBannerTitleWrap}>
                       <KeyRound size={16} color={colors.brandText} />
@@ -708,12 +717,7 @@ export default function McpConnectScreen() {
                   <Text style={[styles.captionText, { color: colors.textSecondary }]}>
                     {t('mcp.token_once_warning')}
                   </Text>
-                  <View
-                    style={[
-                      styles.codeBox,
-                      { backgroundColor: colors.cardBg, borderColor: colors.border },
-                    ]}
-                  >
+                  <View style={[styles.codeBox, { backgroundColor: colors.surface }]}>
                     <Text
                       selectable
                       style={[
@@ -786,7 +790,7 @@ export default function McpConnectScreen() {
                         ]}
                       >
                         <View style={styles.listRowTop}>
-                          <View style={styles.listRowMain}>
+                          <View style={styles.listRowMainWrap}>
                             <View style={styles.titleChipRow}>
                               <Text
                                 style={[styles.rowTitle, { color: colors.textPrimary }]}
@@ -813,7 +817,7 @@ export default function McpConnectScreen() {
                               style={({ pressed }) => [
                                 styles.outlineBtn,
                                 {
-                                  borderColor: colors.border,
+                                  backgroundColor: colors.surface,
                                   opacity: pressed || revokingId === tok.id ? 0.6 : 1,
                                 },
                               ]}
@@ -826,25 +830,16 @@ export default function McpConnectScreen() {
                           )}
                         </View>
 
-                        <View style={styles.chipRow}>
-                          {tok.scopes.map((scope) => (
-                            <View
-                              key={scope}
-                              style={[styles.chip, { backgroundColor: colors.surface }]}
-                            >
-                              <Text style={[styles.chipText, { color: colors.textSecondary }]}>
-                                {scope === 'transactions:read'
-                                  ? t('mcp.scope_read')
-                                  : t('mcp.scope_write')}
-                              </Text>
-                            </View>
-                          ))}
-                          <View style={[styles.chip, { backgroundColor: colors.surface }]}>
-                            <Text style={[styles.chipText, { color: colors.textSecondary }]}>
-                              {getTypeLabel(tok.defaultType)}
-                            </Text>
-                          </View>
-                        </View>
+                        <Text style={[styles.metaLine, { color: colors.textMuted }]}>
+                          {[
+                            ...tok.scopes.map((scope) =>
+                              scope === 'transactions:read'
+                                ? t('mcp.scope_read')
+                                : t('mcp.scope_write'),
+                            ),
+                            getTypeLabel(tok.defaultType),
+                          ].join(' · ')}
+                        </Text>
 
                         <Text style={[styles.metaLine, { color: colors.textMuted }]}>
                           {tok.lastUsedAt
@@ -948,7 +943,7 @@ export default function McpConnectScreen() {
           <View
             style={[
               styles.codeBoxScrollWrap,
-              { backgroundColor: colors.surface, borderColor: colors.border, marginTop: 12 },
+              { backgroundColor: colors.surface, marginTop: 12 },
             ]}
           >
             <ScrollView
@@ -973,7 +968,7 @@ export default function McpConnectScreen() {
             accessibilityRole="button"
             style={({ pressed }) => [
               styles.secondaryBtn,
-              { borderColor: colors.border, backgroundColor: colors.surface, opacity: pressed ? 0.8 : 1 },
+              { backgroundColor: colors.surface, opacity: pressed ? 0.8 : 1 },
             ]}
           >
             <Copy size={15} color={colors.textPrimary} />
@@ -1050,12 +1045,11 @@ export default function McpConnectScreen() {
               {
                 color: colors.textPrimary,
                 backgroundColor: colors.surface,
-                borderColor: colors.border,
               },
             ]}
           />
 
-          <View style={[styles.previewBox, { backgroundColor: colors.surface }]}>
+          <View style={[styles.previewBox, { borderTopColor: colors.border }]}>
             {playgroundResult.kind === 'empty' ? (
               <Text style={[styles.captionText, { color: colors.textMuted }]}>
                 {t('mcp.playground_empty')}
@@ -1098,7 +1092,7 @@ export default function McpConnectScreen() {
                       {t('mcp.playground_field_date')}
                     </Text>
                     <Text style={[styles.metaValue, styles.tabularText, { color: colors.textPrimary }]}>
-                      {playgroundResult.item.dateYmd}
+                      {formatPlaygroundDate(playgroundResult.item.dateYmd, language)}
                     </Text>
                   </View>
                   <View style={styles.previewCell}>
@@ -1140,7 +1134,6 @@ export default function McpConnectScreen() {
                   {renderSoftChip(
                     t(`bank_import.kind_${playgroundResult.statementKind}`),
                     colors.brandText,
-                    colors.cardBg,
                   )}
                   <Text style={[styles.captionText, styles.tabularText, { color: colors.textSecondary }]}>
                     {interpolate(t('mcp.playground_stmt_summary'), {
@@ -1171,7 +1164,7 @@ export default function McpConnectScreen() {
                           {row.description}
                         </Text>
                         <Text style={[styles.metaLine, styles.tabularText, { color: colors.textMuted }]}>
-                          {row.dateYmd} · {getTypeLabel(row.type)}
+                          {formatPlaygroundDate(row.dateYmd, language)} · {getTypeLabel(row.type)}
                           {row.tagName ? ` · ${row.tagName}` : ''}
                         </Text>
                       </View>
@@ -1234,7 +1227,7 @@ export default function McpConnectScreen() {
                       },
                     ]}
                   >
-                    <View style={styles.listRowMain}>
+                    <View style={styles.listRowMainWrap}>
                       <View style={styles.titleChipRow}>
                         <Text
                           style={[styles.rowTitle, { color: colors.textPrimary }]}
@@ -1270,7 +1263,7 @@ export default function McpConnectScreen() {
                         style={({ pressed }) => [
                           styles.outlineBtn,
                           {
-                            borderColor: colors.border,
+                            backgroundColor: colors.surface,
                             opacity: pressed || undoingAuditId === row.id ? 0.6 : 1,
                           },
                         ]}
@@ -1342,7 +1335,6 @@ export default function McpConnectScreen() {
               {
                 color: colors.textPrimary,
                 backgroundColor: colors.surface,
-                borderColor: colors.border,
               },
             ]}
           />
@@ -1593,7 +1585,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
     marginTop: 12,
   },
   secondaryBtnText: {
@@ -1609,7 +1600,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
     flexShrink: 0,
   },
   outlineBtnText: {
@@ -1623,8 +1613,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   tokenBanner: {
-    padding: 12,
-    borderRadius: 12,
+    paddingVertical: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     gap: 8,
   },
   tokenBannerHeader: {
@@ -1643,12 +1634,10 @@ const styles = StyleSheet.create({
   codeBox: {
     padding: 12,
     borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
     minWidth: 0,
   },
   codeBoxScrollWrap: {
     borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
     minWidth: 0,
   },
@@ -1680,12 +1669,19 @@ const styles = StyleSheet.create({
   },
   listRowTop: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
   },
   listRowMain: {
     flex: 1,
+    minWidth: 0,
+  },
+  listRowMainWrap: {
+    flexGrow: 1,
+    flexShrink: 1,
+    maxWidth: '100%',
     minWidth: 0,
   },
   titleChipRow: {
@@ -1711,7 +1707,7 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   chipText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '700',
   },
   metaLine: {
@@ -1758,16 +1754,15 @@ const styles = StyleSheet.create({
     marginTop: 12,
     minHeight: 84,
     borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 13,
     textAlignVertical: 'top',
   },
   previewBox: {
-    marginTop: 10,
-    padding: 12,
-    borderRadius: 8,
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
   previewContent: {
     gap: 10,
@@ -1826,6 +1821,7 @@ const styles = StyleSheet.create({
   },
   auditRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
@@ -1853,7 +1849,6 @@ const styles = StyleSheet.create({
   modalInput: {
     minHeight: 44,
     borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 14,
