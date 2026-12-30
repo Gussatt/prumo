@@ -454,7 +454,6 @@ export const TransactionForm: React.FC<Props> = ({
                   styles.typePill,
                   {
                     backgroundColor: active ? pillColor : colors.surface,
-                    borderColor: active ? pillColor : colors.border,
                     opacity: pressed ? 0.8 : 1,
                   },
                 ]}
@@ -499,7 +498,6 @@ export const TransactionForm: React.FC<Props> = ({
                     styles.recentPresetChip,
                     {
                       backgroundColor: colors.surface,
-                      borderColor: colors.border,
                       opacity: pressed ? 0.78 : 1,
                     },
                   ]}
@@ -615,7 +613,6 @@ export const TransactionForm: React.FC<Props> = ({
                       styles.pillToggle,
                       {
                         backgroundColor: isInstallment ? installmentAccent : colors.surface,
-                        borderColor: isInstallment ? installmentAccent : colors.border,
                       },
                     ]}
                   >
@@ -649,7 +646,6 @@ export const TransactionForm: React.FC<Props> = ({
                               styles.presetChip,
                               {
                                 backgroundColor: active ? colors.brand : colors.surface,
-                                borderColor: colors.border,
                               },
                             ]}
                           >
@@ -665,7 +661,7 @@ export const TransactionForm: React.FC<Props> = ({
                           </Pressable>
                         );
                       })}
-                      <View style={[styles.miniStepper, { borderColor: colors.border }]}>
+                      <View style={[styles.miniStepper, { backgroundColor: colors.surface }]}>
                         <Pressable
                           accessibilityRole="button"
                           accessibilityLabel={
@@ -710,7 +706,6 @@ export const TransactionForm: React.FC<Props> = ({
                               styles.modeChip,
                               {
                                 backgroundColor: active ? colors.brand : colors.surface,
-                                borderColor: colors.border,
                               },
                             ]}
                           >
@@ -766,8 +761,6 @@ export const TransactionForm: React.FC<Props> = ({
                     styles.pillToggle,
                     {
                       backgroundColor: isSplitActive ? colors.brand : colors.surface,
-                      borderColor: isSplitActive ? colors.brand : colors.border,
-                      borderWidth: 1,
                     },
                   ]}
                 >
@@ -808,7 +801,6 @@ export const TransactionForm: React.FC<Props> = ({
                             styles.splitModeChip,
                             {
                               backgroundColor: active ? colors.brand : colors.surface,
-                              borderColor: active ? colors.brand : colors.border,
                             },
                           ]}
                         >
@@ -846,8 +838,6 @@ export const TransactionForm: React.FC<Props> = ({
                                 styles.splitPresetChip,
                                 {
                                   backgroundColor: active ? colors.brand : colors.surface,
-                                  borderColor: active ? colors.brand : colors.border,
-                                  borderWidth: 1,
                                 },
                               ]}
                             >
@@ -867,7 +857,7 @@ export const TransactionForm: React.FC<Props> = ({
                         <View
                           style={[
                             styles.splitStepper,
-                            { borderColor: colors.border, backgroundColor: colors.surface },
+                            { backgroundColor: colors.surface },
                           ]}
                         >
                           <Pressable
@@ -920,7 +910,7 @@ export const TransactionForm: React.FC<Props> = ({
                           onPress={() => setUserAbsorbsRemainder((prev) => !prev)}
                           style={[
                             styles.splitRemainderBtn,
-                            { backgroundColor: colors.surface, borderColor: colors.border },
+                            { backgroundColor: colors.surface },
                           ]}
                         >
                           <Text
@@ -956,7 +946,7 @@ export const TransactionForm: React.FC<Props> = ({
                       <View
                         style={[
                           styles.splitInputBox,
-                          { backgroundColor: colors.surface, borderColor: colors.border },
+                          { backgroundColor: colors.surface },
                         ]}
                       >
                         <Text style={[styles.splitInputAffix, { color: colors.textSecondary }]}>
@@ -1001,8 +991,6 @@ export const TransactionForm: React.FC<Props> = ({
                                 styles.splitPresetChip,
                                 {
                                   backgroundColor: active ? colors.brand : colors.surface,
-                                  borderColor: active ? colors.brand : colors.border,
-                                  borderWidth: 1,
                                 },
                               ]}
                             >
@@ -1023,7 +1011,7 @@ export const TransactionForm: React.FC<Props> = ({
                           style={[
                             styles.splitInputBox,
                             styles.splitPercentBox,
-                            { backgroundColor: colors.surface, borderColor: colors.border },
+                            { backgroundColor: colors.surface },
                           ]}
                         >
                           <TextInput
@@ -1054,7 +1042,7 @@ export const TransactionForm: React.FC<Props> = ({
                     accessibilityLiveRegion="polite"
                     style={[
                       styles.splitPreviewCard,
-                      { backgroundColor: colors.surface, borderColor: colors.border },
+                      { backgroundColor: colors.surface },
                     ]}
                   >
                     {!Number.isFinite(amount) || amount <= 0 ? (
@@ -1227,7 +1215,7 @@ export const TransactionForm: React.FC<Props> = ({
                   <View
                     style={[
                       styles.autoTagBadge,
-                      { backgroundColor: colors.surface, borderColor: colors.border },
+                      { backgroundColor: colors.surface },
                     ]}
                   >
                     <TagTrapezoid
@@ -1265,8 +1253,6 @@ export const TransactionForm: React.FC<Props> = ({
               styles.submitBtn,
               {
                 backgroundColor: canSubmit ? colors.brand : colors.surface,
-                borderWidth: canSubmit ? 0 : 1,
-                borderColor: colors.border,
                 opacity: pressed ? 0.85 : 1,
               },
             ]}
@@ -1290,7 +1276,6 @@ export const TransactionForm: React.FC<Props> = ({
               style={({ pressed }) => [
                 styles.duplicateBtn,
                 {
-                  borderColor: colors.border,
                   backgroundColor: colors.surface,
                   opacity: pressed ? 0.8 : 1,
                 },
@@ -1520,8 +1505,8 @@ const styles = StyleSheet.create({
     paddingVertical: 28,
   },
   amountRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8, flex: 1, minWidth: 0 },
-  currency: { fontSize: 24, fontWeight: '800' },
-  amountInput: { fontSize: 44, fontWeight: '800', padding: 0, flex: 1, minWidth: 0, fontVariant: ['tabular-nums'] },
+  currency: { fontSize: 24, fontWeight: '700' },
+  amountInput: { fontSize: 44, fontWeight: '700', padding: 0, flex: 1, minWidth: 0, fontVariant: ['tabular-nums'] },
   clearBtn: { padding: 4 },
   typeBar: { flexGrow: 0, width: '100%', maxWidth: '100%', marginBottom: 12 },
   typeBarContent: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 2 },
@@ -1531,15 +1516,13 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 14,
     paddingVertical: 9,
-    borderRadius: 999,
+    borderRadius: 8,
   },
   typePillText: { fontSize: 14, fontWeight: '700' },
   presetsSection: { gap: 8, marginBottom: 14, width: '100%', minWidth: 0 },
   presetsLabel: {
     fontSize: 12,
-    fontWeight: '700',
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
+    fontWeight: '600',
   },
   presetsContent: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   recentPresetChip: {
@@ -1548,7 +1531,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    borderRadius: 999,
+    borderRadius: 8,
     maxWidth: 240,
   },
   recentPresetDesc: { fontSize: 13, fontWeight: '600', flexShrink: 1 },
@@ -1560,7 +1543,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 10,
     paddingVertical: 4,
-    borderRadius: 999,
+    borderRadius: 6,
     alignSelf: 'flex-start',
   },
   autoTagBadgeText: { fontSize: 12, fontWeight: '600' },
@@ -1572,15 +1555,8 @@ const styles = StyleSheet.create({
     paddingVertical: 18,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  iconCircle: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   rowLabel: { fontSize: 17, fontWeight: '600', flex: 1 },
-  rowValue: { fontSize: 16, fontWeight: '600' },
+  rowValue: { fontSize: 16, fontWeight: '600', fontVariant: ['tabular-nums'] },
   hintText: { fontSize: 12, marginTop: 2 },
   input: { fontSize: 17, fontWeight: '500', flex: 1 },
   recurrenceRow: { flexDirection: 'row', borderBottomWidth: StyleSheet.hairlineWidth },
@@ -1601,14 +1577,13 @@ const styles = StyleSheet.create({
   },
   counterText: { fontSize: 18, fontWeight: '700', fontVariant: ['tabular-nums'] },
   footer: { paddingVertical: 32 },
-  submitBtn: { width: '100%', padding: 17, borderRadius: 999, alignItems: 'center' },
-  submitText: { fontSize: 17, fontWeight: '800' },
+  submitBtn: { width: '100%', padding: 17, borderRadius: 8, alignItems: 'center' },
+  submitText: { fontSize: 17, fontWeight: '700' },
   duplicateBtn: {
     width: '100%',
     padding: 15,
     marginTop: 12,
-    borderRadius: 999,
-    borderWidth: 1,
+    borderRadius: 8,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1631,30 +1606,34 @@ const styles = StyleSheet.create({
   cardDot: { width: 12, height: 12, borderRadius: 6 },
   installmentBlock: { borderBottomWidth: StyleSheet.hairlineWidth, paddingVertical: 14 },
   installmentHeader: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingVertical: 4 },
-  pillToggle: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 999 },
+  pillToggle: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 6 },
   installmentBody: { marginTop: 14, gap: 12, paddingLeft: 40 },
   presetRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
-  presetChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999 },
+  presetChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8 },
   miniStepper: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 14,
-    borderWidth: 1,
+    borderRadius: 8,
   },
-  miniStepperText: { fontSize: 14, fontWeight: '700', minWidth: 20, textAlign: 'center' },
+  miniStepperText: {
+    fontSize: 14,
+    fontWeight: '700',
+    minWidth: 20,
+    textAlign: 'center',
+    fontVariant: ['tabular-nums'],
+  },
   modeRow: { flexDirection: 'row', gap: 8 },
   modeChip: {
     flex: 1,
     paddingVertical: 8,
     paddingHorizontal: 12,
-    borderRadius: 12,
-    borderWidth: 1,
+    borderRadius: 8,
     alignItems: 'center',
   },
-  installmentPreview: { fontSize: 13, fontWeight: '600' },
+  installmentPreview: { fontSize: 13, fontWeight: '600', fontVariant: ['tabular-nums'] },
   splitHeader: { minHeight: 44 },
   splitBody: { marginTop: 12, gap: 12 },
   splitModeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
@@ -1663,8 +1642,7 @@ const styles = StyleSheet.create({
     minHeight: 40,
     paddingVertical: 8,
     paddingHorizontal: 10,
-    borderRadius: 10,
-    borderWidth: 1,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1673,7 +1651,7 @@ const styles = StyleSheet.create({
     minWidth: 40,
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 10,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1683,8 +1661,7 @@ const styles = StyleSheet.create({
     gap: 2,
     paddingHorizontal: 4,
     minHeight: 38,
-    borderRadius: 10,
-    borderWidth: 1,
+    borderRadius: 8,
   },
   splitStepperBtn: {
     minWidth: 36,
@@ -1695,8 +1672,7 @@ const styles = StyleSheet.create({
   },
   splitSectionGap: { gap: 8 },
   splitRemainderBtn: {
-    borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: 8,
     paddingHorizontal: 12,
     paddingVertical: 8,
     minHeight: 40,
@@ -1707,8 +1683,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: 8,
     paddingHorizontal: 12,
     paddingVertical: 9,
     minHeight: 44,
@@ -1717,8 +1692,7 @@ const styles = StyleSheet.create({
   splitInputAffix: { fontSize: 14, fontWeight: '600' },
   splitTextInput: { flex: 1, fontSize: 16, fontWeight: '600', padding: 0, minWidth: 36 },
   splitPreviewCard: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 10,
+    borderRadius: 8,
     padding: 12,
     gap: 6,
   },
@@ -1729,8 +1703,18 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   splitPreviewLabel: { fontSize: 13, fontWeight: '500', flexShrink: 1 },
-  splitPreviewValueStrong: { fontSize: 15, fontWeight: '600', flexShrink: 0 },
-  splitPreviewValue: { fontSize: 14, fontWeight: '600', flexShrink: 0 },
+  splitPreviewValueStrong: {
+    fontSize: 15,
+    fontWeight: '600',
+    flexShrink: 0,
+    fontVariant: ['tabular-nums'],
+  },
+  splitPreviewValue: {
+    fontSize: 14,
+    fontWeight: '600',
+    flexShrink: 0,
+    fontVariant: ['tabular-nums'],
+  },
   splitHintText: { fontSize: 12, fontWeight: '500' },
   splitErrorText: { fontSize: 13, fontWeight: '600' },
 });

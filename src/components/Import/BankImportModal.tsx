@@ -15,7 +15,6 @@ import {
   Check,
   CreditCard as CardIcon,
   FileUp,
-  Sparkles,
   Tag as TagIcon,
   X,
 } from 'lucide-react-native';
@@ -36,7 +35,7 @@ import {
   type BankImportPreviewItem,
   type BankStatementParseResult,
 } from '../../utils/bankImport';
-import { hexToRgba } from '../../utils/color';
+import { compositeHex, ensureBadgeTextTone, hexToRgba } from '../../utils/color';
 import { interpolate } from '../../utils/interpolate';
 import { AppIcon, type AppIconName } from '../AppIcon';
 import { ResponsiveModal } from '../ui/ResponsiveModal';
@@ -409,8 +408,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
           style={[
             styles.rowCard,
             {
-              backgroundColor: colors.bg,
-              borderColor: colors.border,
+              borderBottomColor: colors.border,
               opacity: item.selected ? 1 : 0.68,
             },
           ]}
@@ -460,8 +458,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                     style={[
                       styles.statusBadge,
                       {
-                        backgroundColor: hexToRgba(colors.amber, 0.13),
-                        borderColor: hexToRgba(colors.amber, 0.4),
+                        backgroundColor: colors.brandSoft,
                       },
                     ]}
                   >
@@ -477,7 +474,6 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                       styles.statusBadge,
                       {
                         backgroundColor: colors.surface,
-                        borderColor: colors.border,
                       },
                     ]}
                   >
@@ -505,7 +501,6 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                     styles.controlPill,
                     {
                       backgroundColor: isTypeExpanded ? colors.brandSoft : colors.surface,
-                      borderColor: isTypeExpanded ? colors.brand : colors.border,
                       opacity: pressed ? 0.8 : 1,
                     },
                   ]}
@@ -536,11 +531,6 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                         : item.tagColor
                           ? hexToRgba(item.tagColor, 0.14)
                           : colors.surface,
-                      borderColor: isTagExpanded
-                        ? colors.brand
-                        : item.tagColor
-                          ? hexToRgba(item.tagColor, 0.4)
-                          : colors.border,
                       opacity: pressed ? 0.8 : 1,
                     },
                   ]}
@@ -563,12 +553,9 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                     {item.tagName || t('form.no_tag')}
                   </Text>
                   {item.autoTagSource !== 'none' && item.tagId && (
-                    <View style={[styles.autoBadge, { backgroundColor: colors.brandSoft }]}>
-                      <Sparkles size={10} color={colors.brandText} />
-                      <Text style={[styles.autoBadgeText, { color: colors.brandText }]}>
-                        {t('bank_import.badge_auto')}
-                      </Text>
-                    </View>
+                    <Text style={[styles.autoTagHint, { color: colors.textSecondary }]}>
+                      {`· ${t('bank_import.badge_auto')}`}
+                    </Text>
                   )}
                 </Pressable>
               </View>
@@ -587,7 +574,6 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                           styles.inlineChoiceChip,
                           {
                             backgroundColor: active ? colors.primary : colors.surface,
-                            borderColor: active ? colors.primary : colors.border,
                             opacity: pressed ? 0.8 : 1,
                           },
                         ]}
@@ -616,7 +602,6 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                       styles.inlineChoiceChip,
                       {
                         backgroundColor: item.tagId === null ? colors.primary : colors.surface,
-                        borderColor: item.tagId === null ? colors.primary : colors.border,
                         opacity: pressed ? 0.8 : 1,
                       },
                     ]}
@@ -646,9 +631,6 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                             backgroundColor: active
                               ? colors.primary
                               : hexToRgba(tag.color, 0.13),
-                            borderColor: active
-                              ? colors.primary
-                              : hexToRgba(tag.color, 0.44),
                             opacity: pressed ? 0.8 : 1,
                           },
                         ]}
@@ -673,10 +655,8 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
       );
     },
     [
-      colors.amber,
       colors.bg,
       colors.border,
-      colors.brand,
       colors.brandSoft,
       colors.brandText,
       colors.green,
@@ -713,6 +693,11 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
       : interpolate(t('bank_import.import_cta'), { count: summary.selectedCount });
 
   const dangerColor = isDark ? colors.redDark : colors.red;
+  const errorBannerTextColor = ensureBadgeTextTone(
+    dangerColor,
+    compositeHex(dangerColor, colors.bg, 0.08),
+    isDark
+  );
 
   return (
     <ResponsiveModal visible={visible} onClose={handleClose} maxWidth={680} maxHeight="88%">
@@ -801,11 +786,13 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
               <View
                 style={[
                   styles.errorBanner,
-                  { backgroundColor: hexToRgba(dangerColor, 0.08), borderColor: dangerColor },
+                  { backgroundColor: hexToRgba(dangerColor, 0.08) },
                 ]}
               >
-                <AlertTriangle size={16} color={dangerColor} />
-                <Text style={[styles.errorText, { color: dangerColor }]}>{errorMessage}</Text>
+                <AlertTriangle size={16} color={errorBannerTextColor} />
+                <Text style={[styles.errorText, { color: errorBannerTextColor }]}>
+                  {errorMessage}
+                </Text>
               </View>
             )}
 
@@ -865,7 +852,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
             <View
               style={[
                 styles.summaryCard,
-                { backgroundColor: colors.bg, borderColor: colors.border },
+                { backgroundColor: colors.surface },
               ]}
             >
               <View style={styles.summaryMetricsRow}>
@@ -942,8 +929,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                         style={({ pressed }) => [
                           styles.segmentBtn,
                           {
-                            backgroundColor: active ? colors.primary : colors.bg,
-                            borderColor: active ? colors.primary : colors.border,
+                            backgroundColor: active ? colors.primary : colors.surface,
                             opacity: pressed ? 0.8 : 1,
                           },
                         ]}
@@ -984,8 +970,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                     style={({ pressed }) => [
                       styles.cardChip,
                       {
-                        backgroundColor: selectedCardId === null ? colors.primary : colors.bg,
-                        borderColor: selectedCardId === null ? colors.primary : colors.border,
+                        backgroundColor: selectedCardId === null ? colors.primary : colors.surface,
                         opacity: pressed ? 0.8 : 1,
                       },
                     ]}
@@ -1014,8 +999,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                         style={({ pressed }) => [
                           styles.cardChip,
                           {
-                            backgroundColor: active ? colors.primary : colors.bg,
-                            borderColor: active ? colors.primary : colors.border,
+                            backgroundColor: active ? colors.primary : colors.surface,
                             opacity: pressed ? 0.8 : 1,
                           },
                         ]}
@@ -1078,7 +1062,6 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                         styles.filterPill,
                         {
                           backgroundColor: active ? colors.brandSoft : colors.surface,
-                          borderColor: active ? colors.brand : colors.border,
                           opacity: pressed ? 0.8 : 1,
                         },
                       ]}
@@ -1131,11 +1114,13 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
               <View
                 style={[
                   styles.errorBanner,
-                  { backgroundColor: hexToRgba(dangerColor, 0.08), borderColor: dangerColor },
+                  { backgroundColor: hexToRgba(dangerColor, 0.08) },
                 ]}
               >
-                <AlertTriangle size={16} color={dangerColor} />
-                <Text style={[styles.errorText, { color: dangerColor }]}>{errorMessage}</Text>
+                <AlertTriangle size={16} color={errorBannerTextColor} />
+                <Text style={[styles.errorText, { color: errorBannerTextColor }]}>
+                  {errorMessage}
+                </Text>
               </View>
             )}
 
@@ -1148,8 +1133,7 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
                 style={({ pressed }) => [
                   styles.cancelBtn,
                   {
-                    borderColor: colors.border,
-                    backgroundColor: colors.bg,
+                    backgroundColor: colors.surface,
                     opacity: pressed ? 0.8 : 1,
                   },
                 ]}
@@ -1205,9 +1189,9 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   closeBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 44,
+    height: 44,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1226,7 +1210,7 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingVertical: 15,
     paddingHorizontal: 16,
-    borderRadius: 14,
+    borderRadius: 16,
     borderWidth: 1.5,
     borderStyle: 'dashed',
   },
@@ -1241,7 +1225,7 @@ const styles = StyleSheet.create({
   pasteTextarea: {
     minHeight: 132,
     borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: 8,
     padding: 12,
     fontSize: 12.5,
     textAlignVertical: 'top',
@@ -1253,8 +1237,7 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    borderRadius: 10,
-    borderWidth: 1,
+    borderRadius: 8,
   },
   errorText: {
     fontSize: 13,
@@ -1263,7 +1246,7 @@ const styles = StyleSheet.create({
   },
   primaryCta: {
     paddingVertical: 14,
-    borderRadius: 12,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1293,7 +1276,7 @@ const styles = StyleSheet.create({
   sourcePill: {
     paddingHorizontal: 10,
     paddingVertical: 4,
-    borderRadius: 999,
+    borderRadius: 6,
   },
   sourcePillText: {
     fontSize: 12,
@@ -1308,8 +1291,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   summaryCard: {
-    borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: 16,
     paddingHorizontal: 12,
     paddingVertical: 10,
     gap: 6,
@@ -1323,10 +1305,12 @@ const styles = StyleSheet.create({
   metricHighlight: {
     fontSize: 13,
     fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   metricMuted: {
     fontSize: 12.5,
     fontWeight: '500',
+    fontVariant: ['tabular-nums'],
   },
   totalsRow: {
     flexDirection: 'row',
@@ -1362,7 +1346,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 8,
-    borderWidth: 1,
   },
   segmentBtnText: {
     fontSize: 12,
@@ -1386,8 +1369,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
+    borderRadius: 8,
   },
   cardChipText: {
     fontSize: 12,
@@ -1409,12 +1391,12 @@ const styles = StyleSheet.create({
   filterPill: {
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 999,
-    borderWidth: 1,
+    borderRadius: 8,
   },
   filterPillText: {
     fontSize: 12,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   quickSelectText: {
     fontSize: 12.5,
@@ -1425,7 +1407,6 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   listContent: {
-    gap: 8,
     paddingBottom: 4,
   },
   emptyListText: {
@@ -1434,9 +1415,9 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
   },
   rowCard: {
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingVertical: 10,
+    paddingHorizontal: 2,
   },
   rowTop: {
     flexDirection: 'row',
@@ -1488,8 +1469,7 @@ const styles = StyleSheet.create({
   statusBadge: {
     paddingHorizontal: 7,
     paddingVertical: 2,
-    borderRadius: 999,
-    borderWidth: 1,
+    borderRadius: 6,
   },
   statusBadgeText: {
     fontSize: 11,
@@ -1509,7 +1489,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 8,
-    borderWidth: 1,
   },
   controlPillText: {
     fontSize: 12,
@@ -1520,18 +1499,9 @@ const styles = StyleSheet.create({
     height: 8,
     borderRadius: 4,
   },
-  autoBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-    borderRadius: 999,
-    marginLeft: 2,
-  },
-  autoBadgeText: {
-    fontSize: 10,
-    fontWeight: '700',
+  autoTagHint: {
+    fontSize: 11,
+    fontWeight: '500',
   },
   inlinePickerWrap: {
     flexDirection: 'row',
@@ -1539,7 +1509,7 @@ const styles = StyleSheet.create({
     gap: 6,
     marginTop: 6,
     paddingTop: 8,
-    borderTopWidth: 1,
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
   inlineChoiceChip: {
     flexDirection: 'row',
@@ -1548,7 +1518,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 5,
     borderRadius: 8,
-    borderWidth: 1,
   },
   inlineChoiceText: {
     fontSize: 12,
@@ -1559,13 +1528,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     paddingTop: 10,
-    borderTopWidth: 1,
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
   cancelBtn: {
     paddingVertical: 12,
     paddingHorizontal: 16,
-    borderRadius: 12,
-    borderWidth: 1,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1577,7 +1545,7 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingVertical: 12,
     paddingHorizontal: 16,
-    borderRadius: 12,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },

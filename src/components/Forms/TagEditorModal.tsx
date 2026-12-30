@@ -64,14 +64,14 @@ const Toggle = ({ active, onChange }: { active: boolean; onChange: (val: boolean
       onPress={() => onChange(!active)}
       style={[
         styles.toggleContainer,
-        { backgroundColor: colors.surface, borderColor: colors.border },
+        { backgroundColor: colors.surface },
       ]}
     >
       <View style={[styles.toggleBtn, !active && { backgroundColor: colors.bg }]}>
         <Text
           style={{
             color: !active ? colors.textPrimary : colors.textSecondary,
-            fontWeight: !active ? 'bold' : 'normal',
+            fontWeight: !active ? '700' : '400',
             fontSize: 13,
           }}
         >
@@ -82,7 +82,7 @@ const Toggle = ({ active, onChange }: { active: boolean; onChange: (val: boolean
         <Text
           style={{
             color: active ? colors.bg : colors.textSecondary,
-            fontWeight: active ? 'bold' : 'normal',
+            fontWeight: active ? '700' : '400',
             fontSize: 13,
           }}
         >
@@ -463,7 +463,7 @@ export const TagEditorModal: React.FC<Props> = ({
                       addKeyword(keywordInput);
                       setKeywordInput('');
                     }}
-                    style={[styles.addKeywordBtn, { borderColor: colors.border }]}
+                    style={[styles.addKeywordBtn, { backgroundColor: colors.surface }]}
                   >
                     <Text style={[styles.addKeywordText, { color: colors.textPrimary }]}>+</Text>
                   </Pressable>
@@ -475,7 +475,7 @@ export const TagEditorModal: React.FC<Props> = ({
                         key={kw}
                         style={[
                           styles.chip,
-                          { backgroundColor: colors.surface, borderColor: colors.border },
+                          { backgroundColor: colors.surface },
                         ]}
                       >
                         <Text style={[styles.chipText, { color: colors.textPrimary }]}>{kw}</Text>
@@ -575,7 +575,7 @@ export const TagEditorModal: React.FC<Props> = ({
               {tag && (
                 <Pressable
                   onPress={handleDelete}
-                  style={[styles.deleteBtn, { borderColor: isDark ? colors.redDark : colors.red }]}
+                  style={[styles.deleteBtn, { backgroundColor: colors.surface }]}
                 >
                   <Text style={[styles.deleteText, { color: isDark ? colors.redDark : colors.red }]}>
                     {t('common.delete')}
@@ -608,7 +608,7 @@ const styles = StyleSheet.create({
     padding: 20,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  title: { fontSize: 18, fontWeight: 'bold' },
+  title: { fontSize: 18, fontWeight: '700' },
   closeBtn: { padding: 4 },
   content: { padding: 24 },
   section: { marginBottom: 24 },
@@ -617,12 +617,11 @@ const styles = StyleSheet.create({
   capHint: { fontSize: 12, marginTop: 6, lineHeight: 17 },
   keywordInputRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   addKeywordBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 10,
+    width: 44,
+    height: 44,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1,
   },
   addKeywordText: { fontSize: 22, fontWeight: '400' },
   chipsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 16 },
@@ -633,17 +632,16 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     paddingHorizontal: 12,
     borderRadius: 8,
-    borderWidth: 1,
   },
   chipText: { fontSize: 14, fontWeight: '500' },
   chipX: { padding: 2 },
-  labelBold: { fontWeight: 'bold', fontSize: 15, marginBottom: 16 },
+  labelBold: { fontWeight: '700', fontSize: 15, marginBottom: 16 },
   colorGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   colorBtn: {
     height: 48,
     flexBasis: '45%',
     flexGrow: 1,
-    borderRadius: 12,
+    borderRadius: 8,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -658,29 +656,27 @@ const styles = StyleSheet.create({
   },
   advancedHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   advancedTextCol: { flex: 1, gap: 4, paddingRight: 16 },
-  advancedTitle: { fontWeight: 'bold', fontSize: 15 },
+  advancedTitle: { fontWeight: '700', fontSize: 15 },
   advancedDesc: { fontSize: 14 },
   togglesList: { gap: 16, marginTop: 20 },
   toggleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12 },
   toggleLabel: { flex: 1, minWidth: 0, fontWeight: '500', fontSize: 16 },
   toggleContainer: {
     flexDirection: 'row',
-    borderRadius: 10,
+    borderRadius: 8,
     padding: 4,
     width: 148,
-    borderWidth: 1,
   },
-  toggleBtn: { flex: 1, paddingVertical: 6, alignItems: 'center', borderRadius: 8 },
+  toggleBtn: { flex: 1, paddingVertical: 6, alignItems: 'center', borderRadius: 6 },
   footer: { padding: 20, borderTopWidth: StyleSheet.hairlineWidth },
-  saveBtn: { width: '100%', padding: 16, borderRadius: 12, alignItems: 'center' },
-  saveText: { fontSize: 15, fontWeight: 'bold' },
+  saveBtn: { width: '100%', padding: 16, borderRadius: 8, alignItems: 'center' },
+  saveText: { fontSize: 15, fontWeight: '700' },
   deleteBtn: {
     width: '100%',
     padding: 14,
     marginTop: 12,
-    borderRadius: 12,
-    borderWidth: 1,
+    borderRadius: 8,
     alignItems: 'center',
   },
-  deleteText: { fontSize: 15, fontWeight: 'bold' },
+  deleteText: { fontSize: 15, fontWeight: '700' },
 });

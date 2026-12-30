@@ -131,7 +131,6 @@ export const CalendarPicker: React.FC<CalendarPickerProps> = ({
         styles.container,
         {
           backgroundColor: colors.cardBg,
-          borderColor: colors.border,
         },
         style,
       ]}
@@ -222,8 +221,6 @@ export const CalendarPicker: React.FC<CalendarPickerProps> = ({
                   !isSelected &&
                     isToday && {
                       backgroundColor: colors.brandSoft,
-                      borderWidth: 1,
-                      borderColor: colors.brand,
                     },
                   isDisabled && { opacity: 0.35 },
                   !isSelected && !isDisabled && pressed && { backgroundColor: colors.surface },
@@ -251,7 +248,6 @@ export const CalendarPicker: React.FC<CalendarPickerProps> = ({
 const styles = StyleSheet.create({
   container: {
     borderRadius: 16,
-    borderWidth: 1,
     padding: 12,
   },
   header: {
@@ -263,7 +259,7 @@ const styles = StyleSheet.create({
   navBtn: {
     width: 32,
     height: 32,
-    borderRadius: 10,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -283,7 +279,6 @@ const styles = StyleSheet.create({
   weekdayText: {
     fontSize: 11,
     fontWeight: '600',
-    textTransform: 'uppercase',
   },
   grid: {
     flexDirection: 'row',
@@ -301,12 +296,13 @@ const styles = StyleSheet.create({
     height: '100%',
     maxWidth: 38,
     maxHeight: 38,
-    borderRadius: 999,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
   dayText: {
     fontSize: 14,
     fontWeight: '500',
+    fontVariant: ['tabular-nums'],
   },
 });
