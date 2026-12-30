@@ -233,4 +233,108 @@ describe('SheetingSQLiteDB withTransactionAsync event emission', () => {
       subTx.unsubscribe();
     }
   });
+
+  it('preserves recurring_indefinite = NULL while coercing 0 and 1 to booleans', async () => {
+    await db.exec(
+      'INSERT INTO transactions (id, amount, type, date, recurring_indefinite, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, NULL)',
+      ['tx-indef-null', 10, 'expense', '2026-12-27', null, '2026-12-27T12:00:00.000Z'],
+    );
+    await db.exec(
+      'INSERT INTO transactions (id, amount, type, date, recurring_indefinite, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, NULL)',
+      ['tx-indef-false', 20, 'expense', '2026-12-27', 0, '2026-12-27T12:00:00.000Z'],
+    );
+    await db.exec(
+      'INSERT INTO transactions (id, amount, type, date, recurring_indefinite, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, NULL)',
+      ['tx-indef-true', 30, 'expense', '2026-12-27', 1, '2026-12-27T12:00:00.000Z'],
+    );
+
+    const rows = await db.query<{ id: string; recurringIndefinite: boolean | null }>(
+      'SELECT id, recurring_indefinite FROM transactions WHERE deleted_at IS NULL',
+    );
+    const byId = new Map(rows.map((r) => [r.id, r.recurringIndefinite]));
+    expect(byId.get('tx-indef-null')).toBeNull();
+    expect(byId.get('tx-indef-false')).toBe(false);
+    expect(byId.get('tx-indef-true')).toBe(true);
+  });
+
+  it('merges changed tables and emits once for concurrent Promise.all([txA, txB])', async () => {
+    const globalListener = vi.fn();
+    const txListener = vi.fn();
+    const tagsListener = vi.fn();
+    const subGlobal = dbEvents.subscribe(globalListener);
+    const subTx = dbEvents.subscribe(txListener, ['transactions']);
+    const subTags = dbEvents.subscribe(tagsListener, ['tags']);
+
+    try {
+      await Promise.all([
+        db.withTransactionAsync(async () => {
+          await db.exec(
+            'INSERT INTO transactions (id, amount, type, date, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, NULL)',
+            ['tx-conc-a', 15, 'expense', '2026-12-27', '2026-12-27T12:00:00.000Z'],
+          );
+          await Promise.resolve();
+        }),
+        db.withTransactionAsync(async () => {
+          await db.exec(
+            'INSERT INTO tags (id, name, color, updated_at, deleted_at) VALUES (?, ?, ?, ?, NULL)',
+            ['tag-conc-b', 'Concurrent', '#457753', '2026-12-27T12:00:00.000Z'],
+          );
+          await Promise.resolve();
+        }),
+      ]);
+
+      expect(globalListener).toHaveBeenCalledTimes(1);
+      const emitted = globalListener.mock.calls[0][0] as ReadonlySet<string> | undefined;
+      expect(emitted).toBeInstanceOf(Set);
+      expect(Array.from(emitted ?? []).sort()).toEqual(['tags', 'transactions']);
+      expect(txListener).toHaveBeenCalledTimes(1);
+      expect(tagsListener).toHaveBeenCalledTimes(1);
+    } finally {
+      subGlobal.unsubscribe();
+      subTx.unsubscribe();
+      subTags.unsubscribe();
+    }
+  });
+
+  it('still emits committed tables when concurrent txA succeeds and txB throws', async () => {
+    const globalListener = vi.fn();
+    const txListener = vi.fn();
+    const subGlobal = dbEvents.subscribe(globalListener);
+    const subTx = dbEvents.subscribe(txListener, ['transactions']);
+
+    let releaseB!: () => void;
+    const waitForB = new Promise<void>((resolve) => {
+      releaseB = resolve;
+    });
+
+    try {
+      const txA = db.withTransactionAsync(async () => {
+        await db.exec(
+          'INSERT INTO transactions (id, amount, type, date, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, NULL)',
+          ['tx-conc-ok', 55, 'expense', '2026-12-27', '2026-12-27T12:00:00.000Z'],
+        );
+      });
+
+      const txB = db.withTransactionAsync(async () => {
+        await waitForB;
+        throw new Error('concurrent boom');
+      });
+
+      await txA;
+      // txB is still open, so activeTxDepth > 0 and event is deferred
+      expect(globalListener).not.toHaveBeenCalled();
+
+      releaseB();
+      await expect(txB).rejects.toThrow('concurrent boom');
+
+      expect(globalListener).toHaveBeenCalledTimes(1);
+      const emitted = globalListener.mock.calls[0][0] as ReadonlySet<string> | undefined;
+      expect(emitted).toBeInstanceOf(Set);
+      expect(Array.from(emitted ?? [])).toEqual(['transactions']);
+      expect(txListener).toHaveBeenCalledTimes(1);
+    } finally {
+      subGlobal.unsubscribe();
+      subTx.unsubscribe();
+    }
+  });
 });

@@ -206,14 +206,16 @@ describe('COLOR_SCHEMES WCAG 2.1 AA contrast', () => {
           }
         });
 
-        it('danger error banner tint passes >= 4.5:1 on cardBg', () => {
+        it('danger error banner tint passes >= 4.5:1 on cardBg and bg', () => {
           const danger = mode === 'light' ? scheme.status.red : scheme.status.redDark;
-          const tintedBg = compositeOver(hexWithAlpha(danger, ERROR_BANNER_ALPHA), tokens.cardBg);
-          const ratio = contrastRatio(danger, tintedBg);
-          expect(
-            ratio,
-            `${scheme.id}.${mode} danger (${danger}) on 0x14 tint over cardBg = ${ratio.toFixed(2)}`,
-          ).toBeGreaterThanOrEqual(WCAG_AA_MIN);
+          for (const bgKey of ['cardBg', 'bg'] as const) {
+            const tintedBg = compositeOver(hexWithAlpha(danger, ERROR_BANNER_ALPHA), tokens[bgKey]);
+            const ratio = contrastRatio(danger, tintedBg);
+            expect(
+              ratio,
+              `${scheme.id}.${mode} danger (${danger}) on 0x14 tint over ${bgKey} = ${ratio.toFixed(2)}`,
+            ).toBeGreaterThanOrEqual(WCAG_AA_MIN);
+          }
         });
 
         // Self-tinted 0.13 (light) / 0.18 (dark) green/red/pink/purple pills drop below 4.5:1 on

@@ -8,6 +8,7 @@ import {
   extractTelegramImportPreview,
   isTelegramSchemaMissingError,
   parseAiReceiptResponse,
+  parseFlexibleAmount,
   parsePairingCommand,
   parseQuickTextPurchase,
   parseTelegramCallbackData,
@@ -291,5 +292,17 @@ describe('buildInstallmentPayloads & prompt/confirmation helpers', () => {
         ],
       }),
     ).toEqual([{ amount: 25.5, description: 'Padaria', date: '2026-12-09', type: 'daily' }]);
+  });
+});
+
+describe('parseFlexibleAmount', () => {
+  it('handles sub-cent decimals without misreading them as thousands and preserves valid thousands separators', () => {
+    expect(parseFlexibleAmount('0.004')).toBeNull();
+    expect(parseFlexibleAmount('0,004')).toBeNull();
+    expect(parseFlexibleAmount('1000,004')).toBe(1000);
+    expect(parseFlexibleAmount('01,004')).toBe(1);
+    expect(parseFlexibleAmount('10,004')).toBe(10004);
+    expect(parseFlexibleAmount('1.250')).toBe(1250);
+    expect(parseFlexibleAmount('1.234.567')).toBe(1234567);
   });
 });

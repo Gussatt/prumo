@@ -354,7 +354,7 @@ function validateStrictDateKey(
     return { ok: false, error: `Invalid calendar date "${candidate}" (expected YYYY-MM-DD)` };
   }
   const canonicalKey = toDateKey(parsed);
-  if (!canonicalKey || canonicalKey !== candidate || parsed.getFullYear() > 9990) {
+  if (!canonicalKey || canonicalKey !== candidate || parsed.getFullYear() < 100 || parsed.getFullYear() > 9990) {
     return { ok: false, error: `Invalid calendar date "${candidate}" (expected YYYY-MM-DD)` };
   }
   const dateIso = toLocalNoonIso(parsed);

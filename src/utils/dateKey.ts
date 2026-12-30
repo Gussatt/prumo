@@ -56,6 +56,14 @@ export function toDateKey(date: Date): string {
   return `${ys}-${ms}-${ds}`;
 }
 
+function makeLocalNoon(y: number, monthIndex: number, d: number): Date {
+  const dt = new Date(y, monthIndex, d, 12, 0, 0, 0);
+  if (y >= 0 && y < 100) {
+    dt.setFullYear(y, monthIndex, d);
+  }
+  return dt;
+}
+
 /**
  * Parse a YYYY-MM-DD string into a local Date at noon (12:00:00) to avoid DST edge cases.
  * Returns Invalid Date (`new Date(NaN)`) on invalid format or impossible calendar dates.
@@ -70,7 +78,7 @@ export function parseDateKey(dateKey: string): Date {
   if (!isValidYmd(y, m, d)) {
     return new Date(NaN);
   }
-  return new Date(y, m - 1, d, 12, 0, 0, 0);
+  return makeLocalNoon(y, m - 1, d);
 }
 
 /**
@@ -83,7 +91,7 @@ export function toLocalNoonDate(value: Date | string): Date {
     if (Number.isNaN(value.getTime())) {
       return new Date(NaN);
     }
-    return new Date(value.getFullYear(), value.getMonth(), value.getDate(), 12, 0, 0, 0);
+    return makeLocalNoon(value.getFullYear(), value.getMonth(), value.getDate());
   }
   if (typeof value !== 'string') {
     return new Date(NaN);
@@ -91,14 +99,10 @@ export function toLocalNoonDate(value: Date | string): Date {
   const fastKey = fastLeadingDateKey(value);
   if (fastKey !== null) {
     if (!fastKey) return new Date(NaN);
-    return new Date(
+    return makeLocalNoon(
       Number(fastKey.slice(0, 4)),
       Number(fastKey.slice(5, 7)) - 1,
       Number(fastKey.slice(8, 10)),
-      12,
-      0,
-      0,
-      0,
     );
   }
   const match = LEADING_DATE_KEY_REGEX.exec(value.trim());
@@ -109,7 +113,7 @@ export function toLocalNoonDate(value: Date | string): Date {
   if (Number.isNaN(parsed.getTime())) {
     return new Date(NaN);
   }
-  return new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate(), 12, 0, 0, 0);
+  return makeLocalNoon(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
 }
 
 /**

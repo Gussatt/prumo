@@ -94,13 +94,12 @@ export function parseFlexibleAmount(raw: unknown): number | null {
     const decimals = cleaned.length - lastComma - 1;
     const intPart = cleaned.slice(0, lastComma);
     normalized =
-      decimals === 3 && intPart !== '0' && intPart !== '-0'
+      decimals === 3 && /^-?[1-9]\d{0,2}(?:,\d{3})+$/.test(cleaned) && intPart !== '0' && intPart !== '-0'
         ? cleaned.replace(/,/g, '')
         : cleaned.replace(',', '.');
   } else if (lastDot > -1) {
-    const decimals = cleaned.length - lastDot - 1;
-    // Handle Brazilian thousands separator like "1.250" vs decimal "25.50"
-    if (decimals === 3 && cleaned.split('.').length >= 2) {
+    // Handle Brazilian thousands separator like "1.250" vs decimal "25.50" or "0.004"
+    if (/^-?[1-9]\d{0,2}(?:\.\d{3})+$/.test(cleaned)) {
       normalized = cleaned.replace(/\./g, '');
     }
   }

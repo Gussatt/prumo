@@ -56,4 +56,27 @@ describe('dateKey', () => {
     expect(toLocalDateString('invalid')).toBe('');
     expect(toLocalNoonIso('invalid')).toBe('');
   });
+
+  it('preserves years 0000-0099 without JavaScript 1900-1999 century shift', () => {
+    const y50 = parseDateKey('0050-03-15');
+    expect(y50.getFullYear()).toBe(50);
+    expect(y50.getMonth()).toBe(2);
+    expect(y50.getDate()).toBe(15);
+    expect(y50.getHours()).toBe(12);
+    expect(toDateKey(y50)).toBe('0050-03-15');
+    expect(toDateKey(toLocalNoonDate(y50))).toBe('0050-03-15');
+
+    const y0Leap = parseDateKey('0000-02-29');
+    expect(y0Leap.getFullYear()).toBe(0);
+    expect(y0Leap.getMonth()).toBe(1);
+    expect(y0Leap.getDate()).toBe(29);
+    expect(toDateKey(y0Leap)).toBe('0000-02-29');
+
+    const y99 = toLocalNoonDate('0099-12-31T00:00:00.000Z');
+    expect(y99.getFullYear()).toBe(99);
+    expect(y99.getMonth()).toBe(11);
+    expect(y99.getDate()).toBe(31);
+    expect(y99.getHours()).toBe(12);
+    expect(toDateKey(y99)).toBe('0099-12-31');
+  });
 });

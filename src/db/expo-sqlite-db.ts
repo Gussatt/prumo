@@ -173,8 +173,9 @@ class SheetingSQLiteDB {
   private db: SQLite.SQLiteDatabase | null = null;
   private webFallback: WebStorageSQLFallback | null = null;
   private initPromise: Promise<void> | null = null;
-  private suppressEvents = false;
+  private activeTxDepth = 0;
   private pendingChangedTables: Set<string> | null = null;
+  private hasCommittedInBatch = false;
   private webLockFallback = false;
 
   private async ensureSyncColumns(table: string) {
@@ -353,6 +354,9 @@ class SheetingSQLiteDB {
       const fixedRow: Record<string, unknown> = { ...row };
       for (const field of BOOLEAN_FIELDS) {
         if (field in fixedRow) {
+          if (field === 'recurringIndefinite' && fixedRow[field] == null) {
+            continue;
+          }
           fixedRow[field] = !!fixedRow[field];
         }
       }
@@ -373,7 +377,7 @@ class SheetingSQLiteDB {
     }
 
     const mutatedTable = extractMutatedTable(sqliteQuery);
-    if (!this.suppressEvents) {
+    if (this.activeTxDepth === 0) {
       dbEvents.next(mutatedTable ? [mutatedTable] : undefined);
     } else if (this.pendingChangedTables) {
       if (mutatedTable) {
@@ -388,32 +392,33 @@ class SheetingSQLiteDB {
   async withTransactionAsync(task: () => Promise<void>): Promise<void> {
     await this.init();
     if (!this.db && !this.webFallback) return;
-    if (this.suppressEvents) {
-      if (this.db) {
-        await this.db.withTransactionAsync(task);
-      } else if (this.webFallback) {
-        await this.webFallback.withTransaction(task);
-      }
-      return;
+    this.activeTxDepth += 1;
+    if (this.activeTxDepth === 1) {
+      this.pendingChangedTables = new Set<string>();
+      this.hasCommittedInBatch = false;
     }
-    this.suppressEvents = true;
-    this.pendingChangedTables = new Set<string>();
-    let changedTables: Set<string> | null;
     try {
       if (this.db) {
         await this.db.withTransactionAsync(task);
       } else if (this.webFallback) {
         await this.webFallback.withTransaction(task);
       }
-      changedTables = this.pendingChangedTables;
+      this.hasCommittedInBatch = true;
     } finally {
-      this.suppressEvents = false;
-      this.pendingChangedTables = null;
-    }
-    if (changedTables === null) {
-      dbEvents.next(undefined);
-    } else if (changedTables.size > 0) {
-      dbEvents.next(changedTables);
+      this.activeTxDepth -= 1;
+      if (this.activeTxDepth === 0) {
+        const shouldEmit = this.hasCommittedInBatch;
+        const changedTables = this.pendingChangedTables;
+        this.pendingChangedTables = null;
+        this.hasCommittedInBatch = false;
+        if (shouldEmit) {
+          if (changedTables === null) {
+            dbEvents.next(undefined);
+          } else if (changedTables.size > 0) {
+            dbEvents.next(changedTables);
+          }
+        }
+      }
     }
   }
 

@@ -85,6 +85,17 @@ interface JsonRpcResponse {
   };
 }
 
+interface QuickTextRecurringCue {
+  frequency: RecurringFrequency;
+  indefinite: boolean;
+  count: number | null;
+}
+
+interface QuickTextSplitCue {
+  mode: 'equal';
+  peopleCount: number;
+}
+
 interface ExtractedItem {
   amount: number;
   description: string;
@@ -93,6 +104,8 @@ interface ExtractedItem {
   suggestedTagName: string | null;
   suggestedCardName: string | null;
   installments: number | null;
+  recurring?: QuickTextRecurringCue | null;
+  split?: QuickTextSplitCue | null;
 }
 
 const VALID_TYPES = new Set<TransactionType>(['income', 'expense', 'daily', 'savings', 'credit']);
@@ -128,6 +141,7 @@ const MAX_INSTALLMENTS = 48;
 const MAX_STATEMENT_ITEMS = 200;
 const MAX_RECEIPT_ITEMS = 25;
 const MAX_QUERY_LIMIT = 100;
+const MIN_SPLIT_PEOPLE = 2;
 const MAX_SPLIT_PEOPLE = 50;
 const MAX_RECURRING_COUNT = 360;
 const MAX_JSON_RPC_BATCH = 20;
@@ -584,6 +598,107 @@ function extractQuickTextDateRemote(
   return { cleanedText: raw, dateYmd: todayYmd };
 }
 
+const RECURRING_PATTERNS: {
+  re: RegExp;
+  frequency: RecurringFrequency;
+}[] = [
+  { re: /(?:^|\s)(?:todo\s+(?:o\s+)?dia|di[aá]rio|diariamente|daily)(?=\s|$)/i, frequency: 'daily' },
+  { re: /(?:^|\s)(?:toda\s+(?:a\s+)?semana|semanal|weekly)(?=\s|$)/i, frequency: 'weekly' },
+  { re: /(?:^|\s)(?:todo\s+(?:o\s+)?m[eê]s|mensal|monthly)(?=\s|$)/i, frequency: 'monthly' },
+  { re: /(?:^|\s)(?:todo\s+(?:o\s+)?ano|anual|yearly|annual)(?=\s|$)/i, frequency: 'yearly' },
+];
+
+const RECURRING_COUNT_RE = /(?:^|\s)(\d{1,3})x(?=\s|$)/i;
+const SPLIT_KEYWORD_RE =
+  /(?:^|\s)(?:dividir(?:\s+(?:em|por))?|div\.?|split(?:\s+(?:by|into))?)\s+([+-]?\d+(?:[.,]\d+)?|NaN|Infinity)(?=\s|$)/i;
+const SPLIT_SLASH_RE = /(?:^|\s)\/(\d{1,2})(?=\s|$)/i;
+
+function extractQuickTextCuesRemote(
+  raw: string,
+  todayYmd: string,
+): {
+  cleanedText: string;
+  dateYmd: string;
+  recurring: QuickTextRecurringCue | null;
+  split: QuickTextSplitCue | null;
+} {
+  let working = raw;
+  let recurring: QuickTextRecurringCue | null = null;
+  let split: QuickTextSplitCue | null = null;
+
+  for (const { re, frequency } of RECURRING_PATTERNS) {
+    let match = re.exec(working);
+    if (match) {
+      while (match) {
+        working = `${working.slice(0, match.index)} ${working.slice(match.index + match[0].length)}`;
+        match = re.exec(working);
+      }
+
+      let count: number | null = null;
+      let indefinite = true;
+
+      const countMatch = RECURRING_COUNT_RE.exec(working);
+      if (countMatch) {
+        const parsedCount = Number.parseInt(countMatch[1], 10);
+        if (Number.isFinite(parsedCount) && parsedCount >= 2 && parsedCount <= MAX_RECURRING_COUNT) {
+          count = parsedCount;
+          indefinite = false;
+          working = `${working.slice(0, countMatch.index)} ${working.slice(
+            countMatch.index + countMatch[0].length,
+          )}`;
+        }
+      }
+
+      recurring = { frequency, indefinite, count };
+      break;
+    }
+  }
+
+  const dateExtracted = extractQuickTextDateRemote(working, todayYmd);
+  working = dateExtracted.cleanedText;
+
+  const keywordSplitMatch = SPLIT_KEYWORD_RE.exec(working);
+  if (keywordSplitMatch) {
+    const rawCount = keywordSplitMatch[1];
+    // Always strip the explicit split keyword cue so out-of-range/invalid counts never become the amount
+    working = `${working.slice(0, keywordSplitMatch.index)} ${working.slice(
+      keywordSplitMatch.index + keywordSplitMatch[0].length,
+    )}`;
+    if (/^\d+$/.test(rawCount)) {
+      const peopleCount = Number.parseInt(rawCount, 10);
+      if (
+        Number.isFinite(peopleCount) &&
+        peopleCount >= MIN_SPLIT_PEOPLE &&
+        peopleCount <= MAX_SPLIT_PEOPLE
+      ) {
+        split = { mode: 'equal', peopleCount };
+      }
+    }
+  } else {
+    const slashSplitMatch = SPLIT_SLASH_RE.exec(working);
+    if (slashSplitMatch) {
+      const peopleCount = Number.parseInt(slashSplitMatch[1], 10);
+      if (
+        Number.isFinite(peopleCount) &&
+        peopleCount >= MIN_SPLIT_PEOPLE &&
+        peopleCount <= MAX_SPLIT_PEOPLE
+      ) {
+        split = { mode: 'equal', peopleCount };
+        working = `${working.slice(0, slashSplitMatch.index)} ${working.slice(
+          slashSplitMatch.index + slashSplitMatch[0].length,
+        )}`;
+      }
+    }
+  }
+
+  return {
+    cleanedText: working.replace(/\s+/g, ' ').trim(),
+    dateYmd: dateExtracted.dateYmd,
+    recurring,
+    split,
+  };
+}
+
 function parseQuickTextPurchase(
   text: string,
   fallback: { todayYmd: string; defaultType: TransactionType },
@@ -591,8 +706,9 @@ function parseQuickTextPurchase(
   const trimmed = text.trim().normalize('NFC');
   if (!trimmed || trimmed.startsWith('/')) return null;
 
-  const dateInfo = extractQuickTextDateRemote(trimmed, fallback.todayYmd);
-  let working = dateInfo.cleanedText.replace(
+  const cues = extractQuickTextCuesRemote(trimmed, fallback.todayYmd);
+  if (!cues.cleanedText) return null;
+  let working = cues.cleanedText.replace(
     /(^|\s)(R\$\s*)?(0\.\d{3,})(?=\s|$)/gi,
     (_full, ws: string, prefix: string | undefined, num: string) => {
       const value = Number(num);
@@ -666,11 +782,13 @@ function parseQuickTextPurchase(
   return {
     amount,
     description,
-    dateYmd: dateInfo.dateYmd,
+    dateYmd: cues.dateYmd,
     type: explicitType ?? (installments && installments >= 2 ? 'credit' : fallback.defaultType),
     suggestedTagName: null,
     suggestedCardName: null,
     installments,
+    recurring: cues.recurring,
+    split: cues.split,
   };
 }
 
@@ -3659,13 +3777,6 @@ async function handleToolCall(
       const parsedPayload: Record<string, unknown>[] = [];
 
       for (const parsed of parsedItems) {
-        if (parsed.installments && parsed.installments >= MIN_INSTALLMENTS && Math.round(parsed.amount * 100) < parsed.installments) {
-          return toolResult(
-            { error: `amount is too small to split into ${parsed.installments} installments of at least 0.01` },
-            true,
-          );
-        }
-
         const resolved = resolveTagAndCard(
           {
             description: parsed.description,
@@ -3679,19 +3790,175 @@ async function handleToolCall(
         const tagId = coerceNullableUuid(resolved.tagId);
         const cardId = resolved.resolvedType === 'credit' ? coerceNullableUuid(resolved.cardId) : null;
 
-        parsedPayload.push({
-          amount: parsed.amount,
-          description: parsed.description,
-          date: parsed.dateYmd,
-          type: resolved.resolvedType,
-          installments: parsed.installments,
-          tag_id: tagId,
-          tag_name: resolved.tagName,
-          card_id: cardId,
-          card_name: resolved.cardName,
-        });
+        if (parsed.recurring) {
+          const recurringCount = parsed.recurring.indefinite ? null : parsed.recurring.count;
+          parsedPayload.push({
+            amount: parsed.amount,
+            description: parsed.description,
+            date: parsed.dateYmd,
+            type: resolved.resolvedType,
+            installments: null,
+            recurring: {
+              frequency: parsed.recurring.frequency,
+              indefinite: parsed.recurring.indefinite,
+              count: recurringCount,
+            },
+            split: null,
+            tag_id: tagId,
+            tag_name: resolved.tagName,
+            card_id: cardId,
+            card_name: resolved.cardName,
+          });
 
-        if (parsed.installments && parsed.installments >= MIN_INSTALLMENTS) {
+          const id = crypto.randomUUID();
+          createdIds.push(id);
+          rows.push({
+            id,
+            user_id: auth.userId,
+            amount: parsed.amount,
+            type: resolved.resolvedType,
+            date: `${parsed.dateYmd}T12:00:00.000Z`,
+            description: parsed.description,
+            tag_id: tagId,
+            card_id: cardId,
+            is_recurring: true,
+            recurring_frequency: parsed.recurring.frequency,
+            recurring_indefinite: parsed.recurring.indefinite,
+            recurring_count: recurringCount,
+            installment_group_id: null,
+            installment_index: null,
+            installment_total: null,
+            updated_at: nowIso,
+            deleted_at: null,
+          });
+        } else if (parsed.split) {
+          const totalCents = Math.round(parsed.amount * 100);
+          const people = parsed.split.peopleCount;
+          const baseCents = Math.floor(totalCents / people);
+          const remainder = totalCents - baseCents * people;
+          const userShareCents = baseCents + remainder;
+          if (userShareCents <= 0) {
+            return toolResult({ error: 'Split share must be at least 0.01' }, true);
+          }
+
+          const userShare = userShareCents / 100;
+          const othersTotal = (totalCents - userShareCents) / 100;
+          const splitNote = `[div. 1/${people} de ${formatBrl(parsed.amount)}]`;
+          const maxBase = Math.max(1, MAX_DESCRIPTION_LENGTH - splitNote.length - 1);
+          const splitDescription = `${parsed.description.slice(0, maxBase).trim()} ${splitNote}`.trim();
+
+          const hasSplitInstallments = Boolean(
+            parsed.installments && parsed.installments >= MIN_INSTALLMENTS,
+          );
+          if (hasSplitInstallments && userShareCents < parsed.installments!) {
+            return toolResult(
+              {
+                error: `amount is too small to split into ${parsed.installments} installments of at least 0.01`,
+              },
+              true,
+            );
+          }
+
+          parsedPayload.push({
+            amount: userShare,
+            total_amount: parsed.amount,
+            description: splitDescription,
+            date: parsed.dateYmd,
+            type: resolved.resolvedType,
+            installments: hasSplitInstallments ? parsed.installments : null,
+            recurring: null,
+            split: {
+              mode: parsed.split.mode,
+              people_count: people,
+              total_amount: parsed.amount,
+              user_share: userShare,
+              others_total: othersTotal,
+              note: splitNote,
+            },
+            tag_id: tagId,
+            tag_name: resolved.tagName,
+            card_id: cardId,
+            card_name: resolved.cardName,
+          });
+
+          if (hasSplitInstallments) {
+            const groupId = crypto.randomUUID();
+            const parts = buildInstallments({
+              totalAmount: userShare,
+              installments: parsed.installments!,
+              amountMode: 'total',
+              startDateYmd: parsed.dateYmd,
+              description: splitDescription,
+              groupId,
+            });
+            for (const p of parts) {
+              const id = crypto.randomUUID();
+              createdIds.push(id);
+              rows.push({
+                id,
+                user_id: auth.userId,
+                amount: p.amount,
+                type: resolved.resolvedType,
+                date: `${p.dateYmd}T12:00:00.000Z`,
+                description: p.description,
+                tag_id: tagId,
+                card_id: cardId,
+                is_recurring: false,
+                recurring_frequency: null,
+                recurring_indefinite: true,
+                recurring_count: null,
+                installment_group_id: p.installmentGroupId,
+                installment_index: p.installmentIndex,
+                installment_total: p.installmentTotal,
+                updated_at: nowIso,
+                deleted_at: null,
+              });
+            }
+          } else {
+            const id = crypto.randomUUID();
+            createdIds.push(id);
+            rows.push({
+              id,
+              user_id: auth.userId,
+              amount: userShare,
+              type: resolved.resolvedType,
+              date: `${parsed.dateYmd}T12:00:00.000Z`,
+              description: splitDescription,
+              tag_id: tagId,
+              card_id: cardId,
+              is_recurring: false,
+              recurring_frequency: null,
+              recurring_indefinite: true,
+              recurring_count: null,
+              installment_group_id: null,
+              installment_index: null,
+              installment_total: null,
+              updated_at: nowIso,
+              deleted_at: null,
+            });
+          }
+        } else if (parsed.installments && parsed.installments >= MIN_INSTALLMENTS) {
+          if (Math.round(parsed.amount * 100) < parsed.installments) {
+            return toolResult(
+              { error: `amount is too small to split into ${parsed.installments} installments of at least 0.01` },
+              true,
+            );
+          }
+
+          parsedPayload.push({
+            amount: parsed.amount,
+            description: parsed.description,
+            date: parsed.dateYmd,
+            type: resolved.resolvedType,
+            installments: parsed.installments,
+            recurring: null,
+            split: null,
+            tag_id: tagId,
+            tag_name: resolved.tagName,
+            card_id: cardId,
+            card_name: resolved.cardName,
+          });
+
           const groupId = crypto.randomUUID();
           const parts = buildInstallments({
             totalAmount: parsed.amount,
@@ -3725,6 +3992,20 @@ async function handleToolCall(
             });
           }
         } else {
+          parsedPayload.push({
+            amount: parsed.amount,
+            description: parsed.description,
+            date: parsed.dateYmd,
+            type: resolved.resolvedType,
+            installments: parsed.installments,
+            recurring: null,
+            split: null,
+            tag_id: tagId,
+            tag_name: resolved.tagName,
+            card_id: cardId,
+            card_name: resolved.cardName,
+          });
+
           const id = crypto.randomUUID();
           createdIds.push(id);
           rows.push({
@@ -3749,12 +4030,19 @@ async function handleToolCall(
         }
       }
 
+      const firstItem = parsedItems[0];
       const mode =
         parsedItems.length > 1
           ? 'compound'
-          : parsedItems[0].installments && parsedItems[0].installments >= MIN_INSTALLMENTS
-            ? 'installment'
-            : 'single';
+          : firstItem.recurring
+            ? 'recurring'
+            : firstItem.split
+              ? firstItem.installments && firstItem.installments >= MIN_INSTALLMENTS
+                ? 'split_installment'
+                : 'split'
+              : firstItem.installments && firstItem.installments >= MIN_INSTALLMENTS
+                ? 'installment'
+                : 'single';
 
       if (isDryRun) {
         return toolResult({

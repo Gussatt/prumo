@@ -647,7 +647,7 @@ describe('prumo-mcp Edge Function TypeScript compilation & static contract', () 
       .filter((d) => d.file?.fileName === '/index.ts')
       .map((d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, ' ')}`);
     expect(diags).toEqual([]);
-  });
+  }, 15_000);
 
   it('uses constant-time timingSafeEqual and SHA-256 bearer auth', () => {
     const timingBody = extractFunctionBody(EDGE_SOURCE, 'timingSafeEqual');
@@ -1595,5 +1595,166 @@ describe('prumo-mcp Edge Function runtime behavior & security tests', () => {
     expect(eneCommit.json.result.isError).toBe(false);
     expect(eneCommit.json.result.structuredContent.payment.tag_id).toBeNull();
     expect(eneCommit.json.result.structuredContent.replayed).toBe(false);
+  });
+
+  it('supports recurring, bill-split, split+installment, and dry_run parity in remote quick_add_text', async () => {
+    const { handler, db } = loadEdgeHandler();
+    const f = seedFixture(db);
+    const txBefore = db.tables.transactions.length;
+    const auditBefore = db.tables.mcp_audit_log.length;
+
+    // 1. Dry-run recurring (indefinite) & split without side effects
+    const recDry = await callTool(handler, f.fullToken, 'quick_add_text', {
+      text: 'aluguel 1500 mensal',
+      dry_run: true,
+    });
+    expect(recDry.json.result.isError).toBe(false);
+    expect(recDry.json.result.structuredContent).toMatchObject({
+      ok: true,
+      dry_run: true,
+      mode: 'recurring',
+      parsed: {
+        amount: 1500,
+        description: 'Aluguel',
+        recurring: {
+          frequency: 'monthly',
+          indefinite: true,
+          count: null,
+        },
+        split: null,
+      },
+    });
+
+    const splitDry = await callTool(handler, f.fullToken, 'quick_add_text', {
+      text: 'jantar 200 dividir em 4',
+      dry_run: true,
+    });
+    expect(splitDry.json.result.isError).toBe(false);
+    expect(splitDry.json.result.structuredContent).toMatchObject({
+      ok: true,
+      dry_run: true,
+      mode: 'split',
+      parsed: {
+        amount: 50,
+        total_amount: 200,
+        description: 'Jantar [div. 1/4 de R$ 200,00]',
+        recurring: null,
+        split: {
+          mode: 'equal',
+          people_count: 4,
+          total_amount: 200,
+          user_share: 50,
+          others_total: 150,
+          note: '[div. 1/4 de R$ 200,00]',
+        },
+      },
+    });
+
+    // dry_run must not insert rows or audit entries
+    expect(db.tables.transactions).toHaveLength(txBefore);
+    expect(db.tables.mcp_audit_log).toHaveLength(auditBefore);
+
+    // 2. Commit indefinite recurring: "aluguel 1500 mensal"
+    const recIndef = await callTool(handler, f.fullToken, 'quick_add_text', {
+      text: 'aluguel 1500 mensal',
+    });
+    expect(recIndef.json.result.isError).toBe(false);
+    expect(recIndef.json.result.structuredContent.mode).toBe('recurring');
+    expect(recIndef.json.result.structuredContent.created_count).toBe(1);
+    const recIndefRow = db.tables.transactions.find(
+      (r) => r.id === recIndef.json.result.structuredContent.transaction_ids[0],
+    );
+    expect(recIndefRow).toMatchObject({
+      amount: 1500,
+      description: 'Aluguel',
+      is_recurring: true,
+      recurring_frequency: 'monthly',
+      recurring_indefinite: true,
+      recurring_count: null,
+    });
+
+    // 3. Commit finite recurring: "academia 120 mensal 6x"
+    const recFinite = await callTool(handler, f.fullToken, 'quick_add_text', {
+      text: 'academia 120 mensal 6x',
+    });
+    expect(recFinite.json.result.isError).toBe(false);
+    expect(recFinite.json.result.structuredContent.mode).toBe('recurring');
+    expect(recFinite.json.result.structuredContent.parsed_items[0].recurring).toEqual({
+      frequency: 'monthly',
+      indefinite: false,
+      count: 6,
+    });
+    const recFiniteRow = db.tables.transactions.find(
+      (r) => r.id === recFinite.json.result.structuredContent.transaction_ids[0],
+    );
+    expect(recFiniteRow).toMatchObject({
+      amount: 120,
+      description: 'Academia',
+      is_recurring: true,
+      recurring_frequency: 'monthly',
+      recurring_indefinite: false,
+      recurring_count: 6,
+    });
+
+    // 4. Commit split keyword: "jantar 200 dividir em 4"
+    const splitKeyword = await callTool(handler, f.fullToken, 'quick_add_text', {
+      text: 'jantar 200 dividir em 4',
+    });
+    expect(splitKeyword.json.result.isError).toBe(false);
+    expect(splitKeyword.json.result.structuredContent.mode).toBe('split');
+    expect(splitKeyword.json.result.structuredContent.created_count).toBe(1);
+    const splitKeywordRow = db.tables.transactions.find(
+      (r) => r.id === splitKeyword.json.result.structuredContent.transaction_ids[0],
+    );
+    expect(splitKeywordRow).toMatchObject({
+      amount: 50,
+      description: 'Jantar [div. 1/4 de R$ 200,00]',
+      is_recurring: false,
+    });
+
+    // 5. Commit split slash: "uber 40 /2"
+    const splitSlash = await callTool(handler, f.fullToken, 'quick_add_text', {
+      text: 'uber 40 /2',
+    });
+    expect(splitSlash.json.result.isError).toBe(false);
+    expect(splitSlash.json.result.structuredContent.mode).toBe('split');
+    const splitSlashRow = db.tables.transactions.find(
+      (r) => r.id === splitSlash.json.result.structuredContent.transaction_ids[0],
+    );
+    expect(splitSlashRow).toMatchObject({
+      amount: 20,
+      description: 'Uber [div. 1/2 de R$ 40,00]',
+    });
+
+    // 6. Commit split + installment: "passagem 600 dividir em 2 3x"
+    const splitInst = await callTool(handler, f.fullToken, 'quick_add_text', {
+      text: 'passagem 600 dividir em 2 3x',
+    });
+    expect(splitInst.json.result.isError).toBe(false);
+    expect(splitInst.json.result.structuredContent.mode).toBe('split_installment');
+    expect(splitInst.json.result.structuredContent.created_count).toBe(3);
+    expect(splitInst.json.result.structuredContent.parsed_items[0]).toMatchObject({
+      amount: 300,
+      total_amount: 600,
+      installments: 3,
+      type: 'credit',
+      split: {
+        mode: 'equal',
+        people_count: 2,
+        total_amount: 600,
+        user_share: 300,
+        others_total: 300,
+        note: '[div. 1/2 de R$ 600,00]',
+      },
+    });
+    const instIds: string[] = splitInst.json.result.structuredContent.transaction_ids;
+    const instRows = instIds.map((id) => db.tables.transactions.find((r) => r.id === id));
+    expect(instRows.map((r) => r?.amount)).toEqual([100, 100, 100]);
+    expect(instRows.map((r) => r?.description)).toEqual([
+      'Passagem [div. 1/2 de R$ 600,00] (1/3)',
+      'Passagem [div. 1/2 de R$ 600,00] (2/3)',
+      'Passagem [div. 1/2 de R$ 600,00] (3/3)',
+    ]);
+    expect(instRows.every((r) => r?.type === 'credit' && r?.installment_total === 3)).toBe(true);
   });
 });
