@@ -480,8 +480,10 @@ export default function TransactionsPage() {
               styles.selectToggleBtn,
               {
                 backgroundColor: isSelectMode ? colors.brandSoft : 'transparent',
-                borderColor: isSelectMode ? colors.brand : colors.border,
                 opacity: pressed ? 0.75 : 1,
+                ...(isSelectMode
+                  ? { borderWidth: StyleSheet.hairlineWidth, borderColor: colors.brand }
+                  : undefined),
               },
             ]}
             hitSlop={8}
@@ -517,7 +519,7 @@ export default function TransactionsPage() {
           onPress={() => setIsFilterOpen(true)}
           accessibilityRole="button"
           accessibilityLabel={`${t('filter.title')}: ${typeLabel(filter)}`}
-          style={[styles.filterChip, { borderColor: colors.border, backgroundColor: colors.cardBg }]}
+          style={[styles.filterChip, { backgroundColor: colors.surface }]}
         >
           <View style={styles.filterChipLeft}>
             {filter === 'all' ? (
@@ -542,7 +544,7 @@ export default function TransactionsPage() {
           <View
             style={[
               styles.selectionBanner,
-              { backgroundColor: colors.cardBg, borderColor: colors.border },
+              { backgroundColor: colors.surface },
             ]}
           >
             <View style={styles.selectionBannerTop}>
@@ -568,8 +570,7 @@ export default function TransactionsPage() {
                     style={({ pressed }) => [
                       styles.selectionChipBtn,
                       {
-                        backgroundColor: allVisibleSelected ? colors.surface : colors.brandSoft,
-                        borderColor: allVisibleSelected ? colors.border : colors.brand,
+                        backgroundColor: allVisibleSelected ? colors.cardBg : colors.brandSoft,
                         opacity: pressed ? 0.75 : 1,
                       },
                     ]}
@@ -594,8 +595,7 @@ export default function TransactionsPage() {
                     style={({ pressed }) => [
                       styles.selectionChipBtn,
                       {
-                        backgroundColor: colors.surface,
-                        borderColor: colors.border,
+                        backgroundColor: colors.cardBg,
                         opacity: pressed ? 0.75 : 1,
                       },
                     ]}
@@ -612,7 +612,7 @@ export default function TransactionsPage() {
               <View
                 style={[
                   styles.inlineHintRow,
-                  { backgroundColor: colors.brandSoft, borderColor: colors.border },
+                  { backgroundColor: colors.brandSoft },
                 ]}
               >
                 <Info size={14} color={colors.brandText} />
@@ -681,7 +681,10 @@ export default function TransactionsPage() {
               accessibilityLabel={t('batch_tx.action_tag')}
             >
               <TagIcon size={18} color={colors.textPrimary} />
-              <Text style={[styles.floatingActionLabel, { color: colors.textPrimary }]}>
+              <Text
+                numberOfLines={1}
+                style={[styles.floatingActionLabel, { color: colors.textPrimary }]}
+              >
                 {t('batch_tx.action_tag')}
               </Text>
             </Pressable>
@@ -700,7 +703,10 @@ export default function TransactionsPage() {
               accessibilityLabel={t('batch_tx.action_type')}
             >
               <Layers size={18} color={colors.textPrimary} />
-              <Text style={[styles.floatingActionLabel, { color: colors.textPrimary }]}>
+              <Text
+                numberOfLines={1}
+                style={[styles.floatingActionLabel, { color: colors.textPrimary }]}
+              >
                 {t('batch_tx.action_type')}
               </Text>
             </Pressable>
@@ -722,7 +728,10 @@ export default function TransactionsPage() {
               accessibilityLabel={t('batch_tx.action_date')}
             >
               <Calendar size={18} color={colors.textPrimary} />
-              <Text style={[styles.floatingActionLabel, { color: colors.textPrimary }]}>
+              <Text
+                numberOfLines={1}
+                style={[styles.floatingActionLabel, { color: colors.textPrimary }]}
+              >
                 {t('batch_tx.action_date')}
               </Text>
             </Pressable>
@@ -741,7 +750,10 @@ export default function TransactionsPage() {
               accessibilityLabel={t('batch_tx.action_delete')}
             >
               <Trash2 size={18} color={dangerColor} />
-              <Text style={[styles.floatingActionLabel, { color: dangerColor }]}>
+              <Text
+                numberOfLines={1}
+                style={[styles.floatingActionLabel, { color: dangerColor }]}
+              >
                 {t('batch_tx.action_delete')}
               </Text>
             </Pressable>
@@ -914,8 +926,7 @@ export default function TransactionsPage() {
                   style={({ pressed }) => [
                     styles.presetChip,
                     {
-                      backgroundColor: isSelectedPreset ? colors.brand : colors.cardBg,
-                      borderColor: isSelectedPreset ? colors.brand : colors.border,
+                      backgroundColor: isSelectedPreset ? colors.brand : colors.surface,
                       opacity: pressed ? 0.8 : 1,
                     },
                   ]}
@@ -946,7 +957,7 @@ export default function TransactionsPage() {
               }}
               style={[
                 styles.stepperBtn,
-                { backgroundColor: colors.surface, borderColor: colors.border },
+                { backgroundColor: colors.surface },
               ]}
               hitSlop={6}
               accessibilityRole="button"
@@ -973,11 +984,10 @@ export default function TransactionsPage() {
                 styles.tabularNums,
                 {
                   color: colors.textPrimary,
-                  backgroundColor: colors.cardBg,
-                  borderColor:
-                    shiftDaysInput.trim() !== '' && parsedShiftDelta === null
-                      ? dangerColor
-                      : colors.border,
+                  backgroundColor: colors.surface,
+                  ...(shiftDaysInput.trim() !== '' && parsedShiftDelta === null
+                    ? { borderWidth: StyleSheet.hairlineWidth, borderColor: dangerColor }
+                    : undefined),
                 },
               ]}
             />
@@ -990,7 +1000,7 @@ export default function TransactionsPage() {
               }}
               style={[
                 styles.stepperBtn,
-                { backgroundColor: colors.surface, borderColor: colors.border },
+                { backgroundColor: colors.surface },
               ]}
               hitSlop={6}
               accessibilityRole="button"
@@ -1019,8 +1029,6 @@ export default function TransactionsPage() {
               {
                 backgroundColor:
                   parsedShiftDelta !== null && !actionsDisabled ? colors.brand : colors.surface,
-                borderColor: colors.border,
-                borderWidth: parsedShiftDelta !== null && !actionsDisabled ? 0 : 1,
                 opacity: pressed ? 0.85 : 1,
               },
             ]}
@@ -1079,8 +1087,7 @@ const styles = StyleSheet.create({
   selectToggleBtn: {
     width: 34,
     height: 34,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1098,8 +1105,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingVertical: 12,
     paddingHorizontal: 18,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 8,
     width: '100%',
   },
   filterChipLeft: {
@@ -1133,8 +1139,7 @@ const styles = StyleSheet.create({
   selectionBanner: {
     paddingHorizontal: 14,
     paddingVertical: 10,
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 16,
     width: '100%',
     gap: 8,
   },
@@ -1167,7 +1172,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
     justifyContent: 'center',
   },
   selectionChipText: {
@@ -1181,7 +1185,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
   },
   inlineHintText: {
     flex: 1,
@@ -1214,6 +1217,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
     flex: 1,
+    minWidth: 0,
     marginRight: 12,
   },
   checkbox: {
@@ -1229,6 +1233,7 @@ const styles = StyleSheet.create({
     flexDirection: 'column',
     gap: 4,
     flex: 1,
+    minWidth: 0,
   },
   txTitle: {
     fontSize: 16,
@@ -1257,6 +1262,7 @@ const styles = StyleSheet.create({
     flexDirection: 'column',
     alignItems: 'flex-end',
     gap: 2,
+    flexShrink: 0,
   },
   txAmount: {
     fontSize: 16,
@@ -1279,19 +1285,19 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     borderRadius: 16,
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
     paddingVertical: 8,
     paddingHorizontal: 6,
   },
   floatingBarWeb: {
-    boxShadow: '0 10px 28px rgba(0, 0, 0, 0.16)',
+    boxShadow: '0 4px 16px rgba(0, 0, 0, 0.08)',
   },
   floatingBarNative: {
     shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.18,
-    shadowRadius: 14,
-    elevation: 10,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 10,
+    elevation: 4,
   },
   floatingActionBtn: {
     flex: 1,
@@ -1358,8 +1364,7 @@ const styles = StyleSheet.create({
     minHeight: 36,
     paddingHorizontal: 12,
     paddingVertical: 7,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 8,
     justifyContent: 'center',
   },
   presetChipText: {
@@ -1379,16 +1384,14 @@ const styles = StyleSheet.create({
   stepperBtn: {
     width: 42,
     height: 42,
-    borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
   shiftInput: {
     flex: 1,
     height: 42,
-    borderRadius: 12,
-    borderWidth: 1,
+    borderRadius: 8,
     paddingHorizontal: 14,
     fontSize: 16,
     fontWeight: '700',
@@ -1401,7 +1404,7 @@ const styles = StyleSheet.create({
   applyShiftBtn: {
     marginTop: 4,
     height: 46,
-    borderRadius: 12,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },

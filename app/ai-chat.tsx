@@ -730,32 +730,15 @@ export default function AiChatScreen() {
                     </View>
                   ) : null}
 
-                  {draft.type === 'credit' && draft.cardName ? (
-                    <View style={[styles.metaChip, { backgroundColor: colors.surface }]}>
-                      <Text style={[styles.metaChipText, { color: colors.textSecondary }]}>
-                        {draft.cardName}
-                      </Text>
-                    </View>
-                  ) : null}
-
-                  {draft.installments && draft.installments >= 2 ? (
-                    <View style={[styles.metaChip, { backgroundColor: colors.surface }]}>
-                      <Text style={[styles.metaChipText, { color: colors.textSecondary }]}>
-                        {`${draft.installments}x`}
-                      </Text>
-                    </View>
-                  ) : null}
-
-                  {draft.isRecurring ? (
-                    <View style={[styles.metaChip, { backgroundColor: colors.surface }]}>
-                      <Text style={[styles.metaChipText, { color: colors.textSecondary }]}>
-                        {t('tx.recurring_badge')}
-                      </Text>
-                    </View>
-                  ) : null}
-
                   <Text style={[styles.draftDateText, { color: colors.textMuted }]}>
-                    {formatDraftDate(draft.date, language)}
+                    {[
+                      draft.type === 'credit' && draft.cardName ? draft.cardName : null,
+                      draft.installments && draft.installments >= 2 ? `${draft.installments}x` : null,
+                      draft.isRecurring ? t('tx.recurring_badge') : null,
+                      formatDraftDate(draft.date, language),
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
                   </Text>
                 </View>
               </View>
@@ -790,7 +773,6 @@ export default function AiChatScreen() {
                 styles.secondaryActionBtn,
                 {
                   backgroundColor: hovered ? colors.bg : colors.surface,
-                  borderColor: colors.border,
                   opacity: isBusy ? 0.55 : pressed ? 0.78 : 1,
                 },
               ]}
@@ -998,7 +980,12 @@ export default function AiChatScreen() {
             })}
           </View>
 
-          <View style={[styles.simOutputRow, { backgroundColor: colors.surface }]}>
+          <View
+            style={[
+              styles.simOutputRow,
+              { borderTopColor: colors.border, borderTopWidth: StyleSheet.hairlineWidth },
+            ]}
+          >
             <View style={styles.metricCol}>
               <Text style={[styles.metricLabel, { color: colors.textMuted }]}>
                 {t('aiChat.simulate_remaining_today')}
@@ -1304,7 +1291,6 @@ export default function AiChatScreen() {
                 styles.secondaryActionBtn,
                 {
                   backgroundColor: hovered ? colors.bg : colors.surface,
-                  borderColor: colors.border,
                   opacity: isBusy ? 0.55 : pressed ? 0.78 : 1,
                 },
               ]}
@@ -1370,7 +1356,6 @@ export default function AiChatScreen() {
                       styles.altBillChip,
                       {
                         backgroundColor: isSelected ? colors.brandSoft : colors.surface,
-                        borderColor: isSelected ? colors.brandText : colors.border,
                         opacity: isSaved ? 0.5 : pressed ? 0.78 : 1,
                       },
                     ]}
@@ -1934,7 +1919,6 @@ export default function AiChatScreen() {
                   styles.modalBtnFlex,
                   {
                     backgroundColor: colors.surface,
-                    borderColor: colors.border,
                     opacity: isSavingSettings ? 0.55 : pressed ? 0.78 : 1,
                   },
                 ]}
@@ -2076,6 +2060,7 @@ const styles = StyleSheet.create({
   starterChipText: {
     fontSize: 14,
     fontWeight: '500',
+    flexShrink: 1,
   },
   listContent: {
     maxWidth: 720,
@@ -2221,6 +2206,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '500',
     fontVariant: ['tabular-nums'],
+    flexShrink: 1,
   },
   totalRow: {
     paddingTop: 10,
@@ -2261,7 +2247,6 @@ const styles = StyleSheet.create({
     flex: 1,
     minHeight: 44,
     borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 16,
     paddingVertical: 10,
     flexDirection: 'row',
@@ -2338,8 +2323,8 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   simOutputRow: {
-    borderRadius: 8,
-    padding: 12,
+    paddingTop: 10,
+    marginTop: 2,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
@@ -2439,7 +2424,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 8,
     borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
     justifyContent: 'center',
     maxWidth: '100%',
   },
@@ -2538,15 +2522,18 @@ const styles = StyleSheet.create({
   },
   modalFooterRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 10,
     marginTop: 22,
   },
   modalBtnFlex: {
-    flex: 1,
+    flexGrow: 1,
+    flexBasis: 110,
     paddingHorizontal: 12,
   },
   modalBtnFlexPrimary: {
-    flex: 1.4,
+    flexGrow: 1.4,
+    flexBasis: 140,
     paddingHorizontal: 12,
   },
 });

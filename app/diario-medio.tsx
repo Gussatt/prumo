@@ -6,7 +6,6 @@ import {
   Pressable,
   ScrollView,
   LayoutAnimation,
-  useWindowDimensions,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { ArrowLeft, ChevronLeft, ChevronRight, ChevronDown } from 'lucide-react-native';
@@ -26,8 +25,6 @@ import { WeekdaySpendingChart } from '../src/components/Charts/WeekdaySpendingCh
 
 export default function DiarioMedioScreen() {
   const router = useRouter();
-  const { width } = useWindowDimensions();
-  const isDesktop = width >= 900;
   const { colors } = useAppTheme();
   const { language, t } = useLanguage();
   const { formatMoney } = usePrivacy();
@@ -104,16 +101,11 @@ export default function DiarioMedioScreen() {
         </View>
       </View>
 
-      <ScrollView
-        contentContainerStyle={[
-          styles.content,
-          isDesktop && { maxWidth: 640, width: '100%', alignSelf: 'center' },
-        ]}
-      >
+      <ScrollView contentContainerStyle={styles.content}>
         <View
           style={[
             styles.yearSelector,
-            { backgroundColor: colors.surface, borderColor: colors.border },
+            { backgroundColor: colors.surface },
           ]}
         >
           <Pressable
@@ -216,36 +208,41 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     padding: 16,
-    borderBottomWidth: 1,
-    maxWidth: 640,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    maxWidth: 680,
     width: '100%',
     alignSelf: 'center',
   },
   headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 16 },
   iconBtn: { padding: 4 },
-  title: { fontSize: 22, fontWeight: 'bold' },
-  content: { padding: 20, paddingBottom: 60, maxWidth: 760, width: '100%', alignSelf: 'center' },
+  title: { fontSize: 22, fontWeight: '700' },
+  content: { padding: 20, paddingBottom: 60, maxWidth: 680, width: '100%', alignSelf: 'center' },
   yearSelector: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
     paddingVertical: 12,
-    borderRadius: 12,
-    borderWidth: 1,
+    borderRadius: 8,
     marginBottom: 16,
   },
-  yearText: { fontSize: 18, fontWeight: 'bold' },
+  yearText: { fontSize: 18, fontWeight: '700', fontVariant: ['tabular-nums'] },
   summaryCard: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 12,
     padding: 16,
     borderRadius: 16,
     marginBottom: 20,
   },
-  summaryLabel: { fontSize: 14, fontWeight: '600' },
-  summaryValue: { fontSize: 22, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  summaryLabel: { fontSize: 14, fontWeight: '600', flex: 1 },
+  summaryValue: {
+    fontSize: 22,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 0,
+  },
   explanationSection: { borderBottomWidth: StyleSheet.hairlineWidth, marginBottom: 20 },
   explanationHeader: {
     flexDirection: 'row',
@@ -265,5 +262,5 @@ const styles = StyleSheet.create({
   listMonth: { fontSize: 16, fontWeight: '700' },
   listRight: { alignItems: 'flex-end', gap: 2 },
   listAvg: { fontSize: 16, fontWeight: '700', fontVariant: ['tabular-nums'] },
-  listDetail: { fontSize: 13 },
+  listDetail: { fontSize: 13, fontVariant: ['tabular-nums'] },
 });

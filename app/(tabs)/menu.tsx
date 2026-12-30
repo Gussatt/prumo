@@ -142,7 +142,9 @@ const SettingItem = ({
             {label}
           </Text>
           {value ? (
-            <Text style={{ fontSize: 13, color: colors.textSecondary, marginTop: 2 }}>{value}</Text>
+            <Text style={{ fontSize: 13, color: colors.textSecondary, marginTop: 2, fontVariant: ['tabular-nums'] }}>
+              {value}
+            </Text>
           ) : null}
         </View>
       </View>
@@ -573,12 +575,18 @@ export default function MenuScreen() {
                 <User color={colors.bg} size={26} />
               </View>
             )}
-            <View style={{ flexDirection: 'column', flex: 1 }}>
-              <Text style={{ fontWeight: 'bold', fontSize: 18, color: colors.textPrimary }}>
+            <View style={{ flexDirection: 'column', flex: 1, minWidth: 0 }}>
+              <Text
+                numberOfLines={1}
+                style={{ fontWeight: '700', fontSize: 18, color: colors.textPrimary }}
+              >
                 {userName}
               </Text>
               {userEmail ? (
-                <Text style={{ fontSize: 13, color: colors.textSecondary, marginTop: 2 }}>
+                <Text
+                  numberOfLines={1}
+                  style={{ fontSize: 13, color: colors.textSecondary, marginTop: 2 }}
+                >
                   {userEmail}
                 </Text>
               ) : (
@@ -930,8 +938,7 @@ export default function MenuScreen() {
                     styles.jsonTextarea,
                     {
                       color: colors.textPrimary,
-                      backgroundColor: colors.bg,
-                      borderColor: colors.border,
+                      backgroundColor: colors.surface,
                     },
                   ]}
                 />
@@ -941,7 +948,7 @@ export default function MenuScreen() {
                 <View
                   style={[
                     styles.errorBanner,
-                    { backgroundColor: colors.cardBg, borderColor: dangerColor },
+                    { backgroundColor: colors.surface },
                   ]}
                 >
                   <AlertTriangle size={16} color={dangerColor} />
@@ -985,11 +992,21 @@ export default function MenuScreen() {
                     ]}
                   >
                     <View style={styles.summaryHeaderRow}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={[styles.summaryTitle, { color: colors.textPrimary }]}>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.summaryTitle, { color: colors.textPrimary }]}
+                        >
                           {selectedFileName || t('backup.preview_title')}
                         </Text>
-                        <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }}>
+                        <Text
+                          style={{
+                            fontSize: 12,
+                            color: colors.textSecondary,
+                            marginTop: 2,
+                            fontVariant: ['tabular-nums'],
+                          }}
+                        >
                           {t('backup.exported_at')}: {exportedLabel}
                         </Text>
                       </View>
@@ -1047,9 +1064,10 @@ export default function MenuScreen() {
                           style={[
                             styles.modeCard,
                             {
-                              borderWidth: 1,
-                              borderColor: selected ? activeAccent : 'transparent',
                               backgroundColor: selected ? colors.cardBg : colors.surface,
+                              ...(selected
+                                ? { borderWidth: StyleSheet.hairlineWidth, borderColor: activeAccent }
+                                : undefined),
                             },
                           ]}
                         >
@@ -1105,7 +1123,7 @@ export default function MenuScreen() {
                     <View
                       style={[
                         styles.errorBanner,
-                        { backgroundColor: colors.cardBg, borderColor: dangerColor },
+                        { backgroundColor: colors.surface },
                       ]}
                     >
                       <AlertTriangle size={16} color={dangerColor} />
@@ -1121,7 +1139,7 @@ export default function MenuScreen() {
                       disabled={isRestoring}
                       style={[
                         styles.cancelImportBtn,
-                        { borderColor: colors.border, backgroundColor: colors.bg },
+                        { backgroundColor: colors.surface },
                       ]}
                     >
                       <Text style={{ fontSize: 15, fontWeight: '600', color: colors.textPrimary }}>
@@ -1196,7 +1214,7 @@ const styles = StyleSheet.create({
     width: '100%',
     alignSelf: 'center',
   },
-  headerTitle: { fontSize: 24, fontWeight: 'bold' },
+  headerTitle: { fontSize: 24, fontWeight: '700' },
   profileCard: {
     borderRadius: 16,
     padding: 18,
@@ -1221,7 +1239,7 @@ const styles = StyleSheet.create({
     marginLeft: 4,
   },
   sectionCard: {
-    borderRadius: 18,
+    borderRadius: 16,
     overflow: 'hidden',
   },
   settingRow: {
@@ -1247,7 +1265,7 @@ const styles = StyleSheet.create({
     minWidth: 24,
     height: 22,
     paddingHorizontal: 7,
-    borderRadius: 11,
+    borderRadius: 6,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1259,7 +1277,7 @@ const styles = StyleSheet.create({
   privacyFooter: {
     marginTop: 20,
     padding: 14,
-    borderRadius: 14,
+    borderRadius: 16,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1274,12 +1292,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 24,
   },
-  sheetTitle: { fontSize: 20, fontWeight: 'bold' },
+  sheetTitle: { fontSize: 20, fontWeight: '700' },
   inputLabel: { fontSize: 13, marginBottom: 6 },
   input: { fontSize: 16, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
-  saveBtn: { marginTop: 28, padding: 16, borderRadius: 12, alignItems: 'center' },
-  saveBtnText: { fontSize: 17, fontWeight: 'bold' },
-  importSub: { fontSize: 14, lineHeight: 20, marginBottom: 16, marginTop: -12 },
+  saveBtn: { marginTop: 28, padding: 16, borderRadius: 8, alignItems: 'center' },
+  saveBtnText: { fontSize: 17, fontWeight: '700' },
+  importSub: { fontSize: 14, lineHeight: 20, marginBottom: 16 },
   filePickerBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1287,15 +1305,14 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingVertical: 14,
     paddingHorizontal: 16,
-    borderRadius: 12,
+    borderRadius: 8,
     borderWidth: 1.5,
     borderStyle: 'dashed',
   },
   filePickerBtnText: { fontSize: 15, fontWeight: '700' },
   jsonTextarea: {
     minHeight: 110,
-    borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: 8,
     padding: 12,
     fontSize: 13,
     textAlignVertical: 'top',
@@ -1305,12 +1322,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     padding: 12,
-    borderRadius: 10,
-    borderWidth: 1,
+    borderRadius: 8,
   },
   errorBannerText: { fontSize: 13, flex: 1 },
   summaryBox: {
-    borderRadius: 14,
+    borderRadius: 16,
     padding: 14,
     gap: 12,
   },
@@ -1341,7 +1357,7 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     gap: 12,
     padding: 14,
-    borderRadius: 12,
+    borderRadius: 8,
   },
   modeRadio: {
     width: 20,
@@ -1360,15 +1376,14 @@ const styles = StyleSheet.create({
   cancelImportBtn: {
     flex: 1,
     paddingVertical: 14,
-    borderRadius: 12,
-    borderWidth: 1,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
   confirmImportBtn: {
     flex: 1.4,
     paddingVertical: 14,
-    borderRadius: 12,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
