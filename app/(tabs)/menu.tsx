@@ -40,6 +40,7 @@ import {
   Palette,
   Bot,
   CalendarRange,
+  MessageCircle,
   Repeat,
 } from 'lucide-react-native';
 import { ThemeSchemePicker } from '../../src/components/ui/ThemeSchemePicker';
@@ -670,6 +671,12 @@ export default function MenuScreen() {
                   : 'Manage cards and due dates'
               }
               onClick={() => router.push('/credit-cards')}
+            />
+            <SettingItem
+              icon={MessageCircle}
+              label={t('aiChat.menu_label')}
+              value={t('aiChat.menu_sub')}
+              onClick={() => router.push('/ai-chat')}
             />
             <SettingItem
               icon={Bot}

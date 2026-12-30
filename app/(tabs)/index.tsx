@@ -23,7 +23,7 @@ import { UpcomingBillsStrip } from '../../src/components/Ledger/UpcomingBillsStr
 import { FilterSheet, type FilterType } from '../../src/components/Ledger/FilterSheet';
 import { OnboardingModal } from '../../src/components/Onboarding/OnboardingModal';
 import { OnboardingNudgeBanner } from '../../src/components/Onboarding/OnboardingNudgeBanner';
-import { ChevronLeft, ChevronRight, ChevronDown, Eye, EyeOff, Rows2, Rows3, Search } from 'lucide-react-native';
+import { ChevronLeft, ChevronRight, ChevronDown, Eye, EyeOff, MessageCircle, Rows2, Rows3, Search } from 'lucide-react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FadeSlideIn } from '../../src/components/ui/Motion';
@@ -483,7 +483,11 @@ export default function LedgerScreen() {
       <View
         style={[
           styles.header,
-          { backgroundColor: colors.bg, borderBottomColor: colors.border },
+          {
+            backgroundColor: colors.bg,
+            borderBottomColor: colors.border,
+            paddingHorizontal: width < 360 ? 10 : 14,
+          },
         ]}
       >
         <Pressable
@@ -496,14 +500,14 @@ export default function LedgerScreen() {
           <TodayCalendarIcon />
         </Pressable>
 
-        <View style={styles.monthSelector}>
+        <View style={[styles.monthSelector, { gap: width < 360 ? 4 : 8, flexShrink: 1 }]}>
           <Pressable
             onPress={() => changeMonth(-1)}
             hitSlop={10}
             accessibilityRole="button"
             accessibilityLabel={t('calendar.prev_month')}
           >
-            <ChevronLeft size={24} color={colors.textPrimary} />
+            <ChevronLeft size={width < 360 ? 20 : 24} color={colors.textPrimary} />
           </Pressable>
           <View style={{ overflow: 'hidden' }}>
             <FadeSlideIn
@@ -513,7 +517,17 @@ export default function LedgerScreen() {
               variant="scroll"
               duration={220}
             >
-              <Text style={[styles.monthText, { color: colors.textPrimary }]}>
+              <Text
+                numberOfLines={1}
+                style={[
+                  styles.monthText,
+                  {
+                    color: colors.textPrimary,
+                    fontSize: width < 360 ? 18 : 20,
+                    minWidth: width < 360 ? 64 : 78,
+                  },
+                ]}
+              >
                 {formatMonthShort(currentDate, language)}
               </Text>
             </FadeSlideIn>
@@ -524,11 +538,11 @@ export default function LedgerScreen() {
             accessibilityRole="button"
             accessibilityLabel={t('calendar.next_month')}
           >
-            <ChevronRight size={24} color={colors.textPrimary} />
+            <ChevronRight size={width < 360 ? 20 : 24} color={colors.textPrimary} />
           </Pressable>
         </View>
 
-        <View style={styles.headerRightActions}>
+        <View style={[styles.headerRightActions, { gap: width < 360 ? 2 : 4 }]}>
           <Pressable
             onPress={togglePrivacy}
             hitSlop={6}
@@ -561,6 +575,17 @@ export default function LedgerScreen() {
             accessibilityLabel={t('search.trigger')}
           >
             <Search size={19} color={colors.textPrimary} />
+          </Pressable>
+          <Pressable
+            onPress={() => router.push('/ai-chat')}
+            style={({ pressed }) => [
+              styles.headerAiBtn,
+              { opacity: pressed ? 0.65 : 1 },
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel={t('aiChat.open_a11y')}
+          >
+            <MessageCircle size={19} color={colors.textPrimary} strokeWidth={2} />
           </Pressable>
           <Pressable
             onPress={() => router.push('/horizonte')}
@@ -763,6 +788,13 @@ const styles = StyleSheet.create({
   headerIconBtn: {
     width: 32,
     height: 32,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerAiBtn: {
+    width: 44,
+    height: 44,
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',

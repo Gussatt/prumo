@@ -1,0 +1,2447 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  FlatList,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  useWindowDimensions,
+  type PressableStateCallbackType,
+} from 'react-native';
+import { format } from 'date-fns';
+import * as Crypto from 'expo-crypto';
+import { useRouter } from 'expo-router';
+import {
+  ArrowLeft,
+  Check,
+  MessageCircle,
+  RotateCcw,
+  Send,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ResponsiveModal } from '../src/components/ui/ResponsiveModal';
+import { showToast } from '../src/components/ui/ToastHost';
+import { useAuth } from '../src/context/AuthContext';
+import { useFinanceData } from '../src/context/FinanceDataContext';
+import { useLanguage } from '../src/context/LanguageContext';
+import { usePrivacy } from '../src/context/PrivacyContext';
+import type { Language } from '../src/context/translations';
+import { db, nowIso, useConfigValue } from '../src/db/db';
+import {
+  createQuickTransaction,
+  softDeleteActiveTransactions,
+} from '../src/hooks/useTransaction';
+import {
+  DEFAULT_AI_PROVIDER_CONFIG,
+  getDefaultModelForProvider,
+  loadAiProviderConfig,
+  saveAiProviderConfig,
+  sendAiChatMessage,
+  validateCustomEndpointUrl,
+  type AiChatHistoryItem,
+  type AiConnectionMode,
+  type AiProviderConfig,
+  type AiProviderId,
+} from '../src/services/aiProvider';
+import { useAppTheme, type AppColors } from '../src/styles/theme';
+import type {
+  AiAssistantContext,
+  AiAssistantReply,
+  AiTransactionDraft,
+  AiTransactionType,
+  BillPaymentCandidate,
+  SafeToSpendSummary,
+  SpendingBreakdownSummary,
+} from '../src/utils/aiFinanceAssistant';
+import {
+  compositeHex,
+  ensureBadgeTextTone,
+} from '../src/utils/color';
+import { parseDateKey, toDateKey, toLocalNoonIso } from '../src/utils/dateKey';
+import { formatMonthShort, getDateLocale, MASKED_CURRENCY } from '../src/utils/format';
+import { interpolate } from '../src/utils/interpolate';
+import { parseTagBudgetsConfig, TAG_BUDGETS_CONFIG_KEY } from '../src/utils/tagBudgets';
+
+type WebPressableState = PressableStateCallbackType & { hovered?: boolean };
+
+type SaveStatus = 'idle' | 'saved' | 'undone';
+
+interface CardSaveState {
+  status: SaveStatus;
+  savedIds: string[];
+}
+
+interface SimPresetSelection {
+  key: '0' | '50' | '100' | 'max' | 'custom';
+  amount: number;
+}
+
+interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  reply?: AiAssistantReply;
+  fallbackNotice?: string;
+  fallbackReason?: string;
+}
+
+const MASK_CURRENCY_IN_TEXT_RE =
+  /-?R\$\s*\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|-?R\$\s*\d+(?:[.,]\d+)?/g;
+
+function maskMoneyInProse(text: string, hideBalances: boolean): string {
+  if (!hideBalances) return text;
+  return text.replace(MASK_CURRENCY_IN_TEXT_RE, MASKED_CURRENCY);
+}
+
+function formatDraftDate(dateYmd: string, language: Language): string {
+  const parsed = parseDateKey(dateYmd);
+  if (Number.isNaN(parsed.getTime())) return dateYmd;
+  if (language === 'pt') {
+    return format(parsed, 'dd/MM/yyyy');
+  }
+  return format(parsed, 'MMM d, yyyy', { locale: getDateLocale(language) });
+}
+
+function formatShortDueDate(dateYmd: string, language: Language): string {
+  const parsed = parseDateKey(dateYmd);
+  if (Number.isNaN(parsed.getTime())) return dateYmd;
+  if (language === 'pt') {
+    return format(parsed, 'dd/MM');
+  }
+  return format(parsed, 'MMM d', { locale: getDateLocale(language) });
+}
+
+function getTypeAccent(type: AiTransactionType, colors: AppColors, isDark: boolean): string {
+  switch (type) {
+    case 'income':
+      return isDark ? colors.greenDark : colors.green;
+    case 'expense':
+      return isDark ? colors.redDark : colors.red;
+    case 'daily':
+      return isDark ? colors.pinkDark : colors.pink;
+    case 'savings':
+      return isDark ? colors.lightGreenDark : colors.lightGreen;
+    case 'credit':
+      return isDark ? colors.purpleDark : colors.purple;
+  }
+}
+
+async function persistDraftsToDb(
+  drafts: readonly AiTransactionDraft[],
+  userId: string | null,
+): Promise<string[]> {
+  const createdIds: string[] = [];
+  try {
+    for (const draft of drafts) {
+      if (draft.isRecurring) {
+        const parsedDate = parseDateKey(draft.date);
+        if (Number.isNaN(parsedDate.getTime())) {
+          throw new Error('Invalid draft date');
+        }
+        const amount = Number(draft.amount);
+        if (!Number.isFinite(amount) || amount <= 0) {
+          throw new Error('Invalid draft amount');
+        }
+        const newId = Crypto.randomUUID();
+        const now = nowIso();
+        const dateIso = toLocalNoonIso(parsedDate);
+        const cardId = draft.type === 'credit' ? (draft.cardId || null) : null;
+        await db.exec(
+          `INSERT INTO transactions (
+             id, user_id, amount, type, date, description, tag_id, card_id, is_recurring,
+             recurring_frequency, recurring_indefinite, recurring_count,
+             installment_group_id, installment_index, installment_total,
+             updated_at, deleted_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, NULL, NULL, NULL, NULL, ?, NULL)`,
+          [
+            newId,
+            userId,
+            amount,
+            draft.type,
+            dateIso,
+            draft.description.trim(),
+            draft.tagId || null,
+            cardId,
+            draft.recurringFrequency ?? 'monthly',
+            now,
+          ],
+        );
+        createdIds.push(newId);
+      } else {
+        const ids = await createQuickTransaction({
+          amount: draft.amount,
+          description: draft.description,
+          dateYmd: draft.date,
+          type: draft.type,
+          tagId: draft.tagId,
+          cardId: draft.cardId,
+          installments: draft.installments,
+        });
+        createdIds.push(...ids);
+      }
+    }
+    return createdIds;
+  } catch (err) {
+    if (createdIds.length > 0) {
+      await softDeleteActiveTransactions(createdIds).catch(() => {});
+    }
+    throw err;
+  }
+}
+
+export default function AiChatScreen() {
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const { colors, isDark } = useAppTheme();
+  const { language, t } = useLanguage();
+  const { hideBalances, formatMoney } = usePrivacy();
+  const { user, syncNow } = useAuth();
+  const {
+    saldosTransactions,
+    tags,
+    tagKeywords,
+    creditCards,
+    budgetCategories,
+    dailyAllowance,
+  } = useFinanceData();
+
+  const rawTagBudgets = useConfigValue(TAG_BUDGETS_CONFIG_KEY, '{}');
+  const tagBudgetsByTagId = useMemo(
+    () => parseTagBudgetsConfig(rawTagBudgets),
+    [rawTagBudgets],
+  );
+
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [inputText, setInputText] = useState('');
+  const [isSending, setIsSending] = useState(false);
+  const [saveStateByMsgId, setSaveStateByMsgId] = useState<Record<string, CardSaveState>>({});
+  const [busyMsgIds, setBusyMsgIds] = useState<Record<string, boolean>>({});
+  const [simSelectionByMsgId, setSimSelectionByMsgId] = useState<
+    Record<string, SimPresetSelection>
+  >({});
+  const [selectedBillIdByMsgId, setSelectedBillIdByMsgId] = useState<Record<string, string>>({});
+
+  const [providerConfig, setProviderConfig] = useState<AiProviderConfig>(
+    DEFAULT_AI_PROVIDER_CONFIG,
+  );
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [draftMode, setDraftMode] = useState<AiConnectionMode>(DEFAULT_AI_PROVIDER_CONFIG.mode);
+  const [draftProvider, setDraftProvider] = useState<AiProviderId>(
+    DEFAULT_AI_PROVIDER_CONFIG.provider,
+  );
+  const [draftModel, setDraftModel] = useState(DEFAULT_AI_PROVIDER_CONFIG.model);
+  const [draftApiKey, setDraftApiKey] = useState('');
+  const [draftCustomEndpoint, setDraftCustomEndpoint] = useState('');
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [isSavingSettings, setIsSavingSettings] = useState(false);
+
+  const mountedRef = useRef(true);
+  const sendInFlightRef = useRef(false);
+  const actionBusyRef = useRef<Set<string>>(new Set());
+  const listRef = useRef<FlatList<ChatMessage>>(null);
+  const prevMsgCountRef = useRef(0);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (scrollTimerRef.current !== null) {
+        clearTimeout(scrollTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadAiProviderConfig()
+      .then((cfg) => {
+        if (!cancelled && mountedRef.current) {
+          setProviderConfig(cfg);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const isCompact = width < 360;
+  const successColor = isDark ? colors.greenDark : colors.green;
+  const dangerColor = isDark ? colors.redDark : colors.red;
+  const warningColor = isDark ? colors.pinkDark : colors.pink;
+
+  const assistantContext = useMemo<AiAssistantContext>(
+    () => ({
+      transactions: saldosTransactions,
+      tags,
+      tagKeywords,
+      creditCards,
+      budgetCategories,
+      tagBudgetsByTagId,
+      dailyTarget: dailyAllowance > 0 ? dailyAllowance : undefined,
+      todayYmd: toDateKey(new Date()),
+      language,
+    }),
+    [
+      saldosTransactions,
+      tags,
+      tagKeywords,
+      creditCards,
+      budgetCategories,
+      tagBudgetsByTagId,
+      dailyAllowance,
+      language,
+    ],
+  );
+
+  const starterPrompts = useMemo(
+    () => [
+      t('aiChat.starter_safe_to_spend'),
+      t('aiChat.starter_breakdown'),
+      t('aiChat.starter_bill'),
+      t('aiChat.starter_compound'),
+    ],
+    [t],
+  );
+
+  const activeProviderLabel = useMemo(() => {
+    if (providerConfig.mode === 'offline' || providerConfig.provider === 'offline') {
+      return t('aiChat.badge_offline');
+    }
+    const providerTitle =
+      providerConfig.provider === 'google'
+        ? 'Gemini'
+        : providerConfig.provider === 'openai'
+          ? 'OpenAI'
+          : providerConfig.provider === 'anthropic'
+            ? 'Anthropic'
+            : 'Custom';
+    const modeLabel =
+      providerConfig.mode === 'cloud_proxy' ? t('aiChat.badge_cloud') : t('aiChat.badge_direct');
+    return `${providerTitle} · ${modeLabel}`;
+  }, [providerConfig, t]);
+
+  const handleBack = useCallback(() => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/');
+    }
+  }, [router]);
+
+  const openSettingsModal = useCallback(() => {
+    setDraftMode(providerConfig.mode);
+    setDraftProvider(providerConfig.provider);
+    setDraftModel(providerConfig.model);
+    setDraftApiKey(providerConfig.apiKey);
+    setDraftCustomEndpoint(providerConfig.customEndpoint);
+    setSettingsError(null);
+    setIsSettingsOpen(true);
+  }, [providerConfig]);
+
+  const handleSelectDraftMode = useCallback(
+    (nextMode: AiConnectionMode) => {
+      setDraftMode(nextMode);
+      setSettingsError(null);
+      if (nextMode === 'offline') {
+        setDraftProvider('offline');
+        setDraftModel(getDefaultModelForProvider('offline'));
+      } else if (draftProvider === 'offline') {
+        setDraftProvider('google');
+        setDraftModel(getDefaultModelForProvider('google'));
+      }
+    },
+    [draftProvider],
+  );
+
+  const handleSelectDraftProvider = useCallback(
+    (nextProvider: AiProviderId) => {
+      setDraftProvider(nextProvider);
+      setSettingsError(null);
+      setDraftModel(getDefaultModelForProvider(nextProvider));
+      if (nextProvider === 'offline') {
+        setDraftMode('offline');
+      } else if (draftMode === 'offline') {
+        setDraftMode('direct');
+      }
+    },
+    [draftMode],
+  );
+
+  const handleSaveSettings = useCallback(async () => {
+    if (isSavingSettings) return;
+    const isOffline = draftMode === 'offline' || draftProvider === 'offline';
+    if (!isOffline && draftMode === 'direct' && draftProvider === 'custom') {
+      const check = validateCustomEndpointUrl(draftCustomEndpoint);
+      if (!check.valid) {
+        setSettingsError(t('aiChat.invalid_custom_url'));
+        return;
+      }
+    }
+
+    setIsSavingSettings(true);
+    setSettingsError(null);
+    try {
+      const effectiveProvider: AiProviderId = isOffline ? 'offline' : draftProvider;
+      const saved = await saveAiProviderConfig({
+        mode: isOffline ? 'offline' : draftMode,
+        provider: effectiveProvider,
+        model: draftModel.trim() || getDefaultModelForProvider(effectiveProvider),
+        apiKey: draftApiKey.trim(),
+        customEndpoint: effectiveProvider === 'custom' ? draftCustomEndpoint.trim() : '',
+      });
+      if (!mountedRef.current) return;
+      setProviderConfig(saved);
+      setIsSettingsOpen(false);
+      showToast({ message: t('aiChat.settings_saved_toast') });
+    } catch {
+      if (!mountedRef.current) return;
+      setSettingsError(t('aiChat.settings_save_error'));
+    } finally {
+      if (mountedRef.current) {
+        setIsSavingSettings(false);
+      }
+    }
+  }, [
+    isSavingSettings,
+    draftMode,
+    draftProvider,
+    draftModel,
+    draftApiKey,
+    draftCustomEndpoint,
+    t,
+  ]);
+
+  const handleClearApiKey = useCallback(async () => {
+    if (isSavingSettings) return;
+    setIsSavingSettings(true);
+    setSettingsError(null);
+    try {
+      const saved = await saveAiProviderConfig({ apiKey: '' });
+      if (!mountedRef.current) return;
+      setProviderConfig(saved);
+      setDraftApiKey('');
+      showToast({ message: t('aiChat.key_cleared_toast') });
+    } catch {
+      if (!mountedRef.current) return;
+      setSettingsError(t('aiChat.settings_save_error'));
+    } finally {
+      if (mountedRef.current) {
+        setIsSavingSettings(false);
+      }
+    }
+  }, [isSavingSettings, t]);
+
+  const handleClearChat = useCallback(() => {
+    setMessages([]);
+    setSaveStateByMsgId({});
+    setSimSelectionByMsgId({});
+    setSelectedBillIdByMsgId({});
+    prevMsgCountRef.current = 0;
+  }, []);
+
+  const handleSendMessage = useCallback(
+    async (overrideText?: string) => {
+      const raw = overrideText !== undefined ? overrideText : inputText;
+      const trimmed = raw.trim();
+      if (!trimmed || sendInFlightRef.current) return;
+
+      sendInFlightRef.current = true;
+      setIsSending(true);
+      if (overrideText === undefined) {
+        setInputText('');
+      }
+
+      const userMsg: ChatMessage = {
+        id: `user-${Crypto.randomUUID()}`,
+        role: 'user',
+        text: trimmed,
+      };
+
+      const historySnapshot: AiChatHistoryItem[] = messages.slice(-10).map((m) => ({
+        role: m.role,
+        content: m.text,
+      }));
+
+      setMessages((prev) => [...prev, userMsg]);
+
+      try {
+        const result = await sendAiChatMessage({
+          message: trimmed,
+          history: historySnapshot,
+          context: assistantContext,
+        });
+        if (!mountedRef.current) return;
+
+        const assistantMsg: ChatMessage = {
+          id: `assistant-${Crypto.randomUUID()}`,
+          role: 'assistant',
+          text: result.reply.message,
+          reply: result.reply,
+          fallbackNotice: result.usedFallback ? result.fallbackNotice : undefined,
+          fallbackReason: result.usedFallback ? result.fallbackReason : undefined,
+        };
+        setMessages((prev) => [...prev, assistantMsg]);
+      } catch {
+        if (!mountedRef.current) return;
+        const errMsg: ChatMessage = {
+          id: `assistant-${Crypto.randomUUID()}`,
+          role: 'assistant',
+          text: t('aiChat.save_error'),
+        };
+        setMessages((prev) => [...prev, errMsg]);
+      } finally {
+        sendInFlightRef.current = false;
+        if (mountedRef.current) {
+          setIsSending(false);
+        }
+      }
+    },
+    [inputText, messages, assistantContext, t],
+  );
+
+  const handleSaveDrafts = useCallback(
+    async (msgId: string, drafts: readonly AiTransactionDraft[]) => {
+      if (drafts.length === 0 || actionBusyRef.current.has(msgId)) return;
+      actionBusyRef.current.add(msgId);
+      setBusyMsgIds((prev) => ({ ...prev, [msgId]: true }));
+
+      try {
+        const createdIds = await persistDraftsToDb(drafts, user?.id ?? null);
+        if (!mountedRef.current) return;
+        setSaveStateByMsgId((prev) => ({
+          ...prev,
+          [msgId]: { status: 'saved', savedIds: createdIds },
+        }));
+        if (user) {
+          void syncNow();
+        }
+        showToast({ message: t('aiChat.saved_toast') });
+      } catch {
+        if (!mountedRef.current) return;
+        showToast({ message: t('aiChat.save_error') });
+      } finally {
+        actionBusyRef.current.delete(msgId);
+        if (mountedRef.current) {
+          setBusyMsgIds((prev) => ({ ...prev, [msgId]: false }));
+        }
+      }
+    },
+    [user, syncNow, t],
+  );
+
+  const handleUndoSaved = useCallback(
+    async (msgId: string) => {
+      const current = saveStateByMsgId[msgId];
+      if (!current || current.status !== 'saved' || current.savedIds.length === 0) return;
+      if (actionBusyRef.current.has(msgId)) return;
+
+      actionBusyRef.current.add(msgId);
+      setBusyMsgIds((prev) => ({ ...prev, [msgId]: true }));
+
+      try {
+        await softDeleteActiveTransactions(current.savedIds);
+        if (!mountedRef.current) return;
+        setSaveStateByMsgId((prev) => ({
+          ...prev,
+          [msgId]: { status: 'undone', savedIds: [] },
+        }));
+        if (user) {
+          void syncNow();
+        }
+        showToast({ message: t('aiChat.undone_toast') });
+      } catch {
+        if (!mountedRef.current) return;
+        showToast({ message: t('aiChat.undo_error') });
+      } finally {
+        actionBusyRef.current.delete(msgId);
+        if (mountedRef.current) {
+          setBusyMsgIds((prev) => ({ ...prev, [msgId]: false }));
+        }
+      }
+    },
+    [saveStateByMsgId, user, syncNow, t],
+  );
+
+  const handleContentSizeChange = useCallback(() => {
+    if (messages.length > prevMsgCountRef.current) {
+      prevMsgCountRef.current = messages.length;
+      if (scrollTimerRef.current !== null) {
+        clearTimeout(scrollTimerRef.current);
+      }
+      scrollTimerRef.current = setTimeout(() => {
+        listRef.current?.scrollToEnd({ animated: true });
+      }, 60);
+    }
+  }, [messages.length]);
+
+  const tagById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const tg of tags) {
+      if (tg && tg.deletedAt == null) {
+        map.set(tg.id, tg.color);
+      }
+    }
+    return map;
+  }, [tags]);
+
+  const renderDraftsCard = (msgId: string, drafts: readonly AiTransactionDraft[]) => {
+    const saveState = saveStateByMsgId[msgId] ?? { status: 'idle', savedIds: [] };
+    const isBusy = Boolean(busyMsgIds[msgId]);
+    const isSaved = saveState.status === 'saved';
+    const totalAmount = drafts.reduce((sum, d) => sum + d.amount, 0);
+
+    const savedBg = compositeHex(successColor, colors.cardBg, 0.14);
+    const savedFg = ensureBadgeTextTone(successColor, savedBg, isDark);
+
+    return (
+      <View style={[styles.richCard, { backgroundColor: colors.cardBg }]}>
+        <View style={styles.cardHeaderRow}>
+          <Text style={[styles.cardSectionTitle, { color: colors.textSecondary }]}>
+            {drafts.length === 1
+              ? t('aiChat.draft_card_title')
+              : interpolate(t('aiChat.draft_card_title_many'), { count: drafts.length })}
+          </Text>
+          {saveState.status === 'saved' && (
+            <View style={[styles.statusChip, { backgroundColor: savedBg }]}>
+              <Check size={12} color={savedFg} strokeWidth={2.5} />
+              <Text style={[styles.statusChipText, { color: savedFg }]}>
+                {t('aiChat.saved_badge')}
+              </Text>
+            </View>
+          )}
+          {saveState.status === 'undone' && (
+            <View style={[styles.statusChip, { backgroundColor: colors.surface }]}>
+              <Text style={[styles.statusChipText, { color: colors.textSecondary }]}>
+                {t('aiChat.undone_badge')}
+              </Text>
+            </View>
+          )}
+        </View>
+
+        <View style={styles.draftList}>
+          {drafts.map((draft, idx) => {
+            const typeAccent = getTypeAccent(draft.type, colors, isDark);
+            const typeChipBg = compositeHex(typeAccent, colors.cardBg, 0.14);
+            const typeChipFg = ensureBadgeTextTone(typeAccent, typeChipBg, isDark);
+            const tagColor = draft.tagId ? tagById.get(draft.tagId) : undefined;
+            const tagChipBg = tagColor
+              ? compositeHex(tagColor, colors.cardBg, 0.16)
+              : colors.surface;
+            const tagChipFg = tagColor
+              ? ensureBadgeTextTone(tagColor, tagChipBg, isDark)
+              : colors.textSecondary;
+
+            return (
+              <View
+                key={draft.id}
+                style={[
+                  styles.draftRow,
+                  idx > 0 && {
+                    borderTopWidth: StyleSheet.hairlineWidth,
+                    borderTopColor: colors.border,
+                    paddingTop: 10,
+                  },
+                ]}
+              >
+                <View style={styles.draftTopLine}>
+                  <Text
+                    style={[styles.draftDesc, { color: colors.textPrimary }]}
+                    numberOfLines={2}
+                  >
+                    {draft.description}
+                  </Text>
+                  <Text style={[styles.draftAmount, { color: colors.textPrimary }]}>
+                    {formatMoney(draft.amount, language)}
+                  </Text>
+                </View>
+
+                <View style={styles.chipWrapRow}>
+                  <View style={[styles.metaChip, { backgroundColor: typeChipBg }]}>
+                    <Text style={[styles.metaChipText, { color: typeChipFg }]}>
+                      {t(`type.${draft.type}`)}
+                    </Text>
+                  </View>
+
+                  {draft.tagName ? (
+                    <View style={[styles.metaChip, { backgroundColor: tagChipBg }]}>
+                      <Text style={[styles.metaChipText, { color: tagChipFg }]}>
+                        {draft.tagName}
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  {draft.cardName ? (
+                    <View style={[styles.metaChip, { backgroundColor: colors.surface }]}>
+                      <Text style={[styles.metaChipText, { color: colors.textSecondary }]}>
+                        {draft.cardName}
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  {draft.installments && draft.installments >= 2 ? (
+                    <View style={[styles.metaChip, { backgroundColor: colors.surface }]}>
+                      <Text style={[styles.metaChipText, { color: colors.textSecondary }]}>
+                        {`${draft.installments}x`}
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  {draft.isRecurring ? (
+                    <View style={[styles.metaChip, { backgroundColor: colors.surface }]}>
+                      <Text style={[styles.metaChipText, { color: colors.textSecondary }]}>
+                        {t('tx.recurring_badge')}
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  <Text style={[styles.draftDateText, { color: colors.textMuted }]}>
+                    {formatDraftDate(draft.date, language)}
+                  </Text>
+                </View>
+              </View>
+            );
+          })}
+        </View>
+
+        {drafts.length > 1 && (
+          <View
+            style={[
+              styles.totalRow,
+              { borderTopColor: colors.border, borderTopWidth: StyleSheet.hairlineWidth },
+            ]}
+          >
+            <Text style={[styles.totalLabel, { color: colors.textSecondary }]}>
+              {t('aiChat.draft_total')}
+            </Text>
+            <Text style={[styles.totalAmount, { color: colors.textPrimary }]}>
+              {formatMoney(totalAmount, language)}
+            </Text>
+          </View>
+        )}
+
+        <View style={styles.cardActionRow}>
+          {isSaved ? (
+            <Pressable
+              onPress={() => void handleUndoSaved(msgId)}
+              disabled={isBusy}
+              accessibilityRole="button"
+              accessibilityLabel={t('aiChat.undo')}
+              style={({ pressed, hovered }: WebPressableState) => [
+                styles.secondaryActionBtn,
+                {
+                  backgroundColor: hovered ? colors.bg : colors.surface,
+                  borderColor: colors.border,
+                  opacity: isBusy ? 0.55 : pressed ? 0.78 : 1,
+                },
+              ]}
+            >
+              {isBusy ? (
+                <ActivityIndicator size="small" color={colors.textPrimary} />
+              ) : (
+                <RotateCcw size={15} color={colors.textPrimary} />
+              )}
+              <Text style={[styles.secondaryActionBtnText, { color: colors.textPrimary }]}>
+                {isBusy ? t('aiChat.undoing') : t('aiChat.undo')}
+              </Text>
+            </Pressable>
+          ) : (
+            <Pressable
+              onPress={() => void handleSaveDrafts(msgId, drafts)}
+              disabled={isBusy}
+              accessibilityRole="button"
+              accessibilityLabel={
+                drafts.length === 1
+                  ? t('aiChat.save_draft')
+                  : interpolate(t('aiChat.save_draft_many'), { count: drafts.length })
+              }
+              style={({ pressed }: WebPressableState) => [
+                styles.primaryActionBtn,
+                {
+                  backgroundColor: colors.brand,
+                  opacity: isBusy ? 0.65 : pressed ? 0.85 : 1,
+                },
+              ]}
+            >
+              {isBusy ? (
+                <ActivityIndicator size="small" color={colors.brandOn} />
+              ) : (
+                <Check size={16} color={colors.brandOn} strokeWidth={2.4} />
+              )}
+              <Text style={[styles.primaryActionBtnText, { color: colors.brandOn }]}>
+                {isBusy
+                  ? t('aiChat.saving')
+                  : drafts.length === 1
+                    ? t('aiChat.save_draft')
+                    : interpolate(t('aiChat.save_draft_many'), { count: drafts.length })}
+              </Text>
+            </Pressable>
+          )}
+        </View>
+      </View>
+    );
+  };
+
+  const renderSafeToSpendCard = (msg: ChatMessage, summary: SafeToSpendSummary) => {
+    const initialSpend = msg.reply?.simulation?.spendToday ?? 0;
+    const activeSelection: SimPresetSelection = simSelectionByMsgId[msg.id] ?? {
+      key:
+        initialSpend === 0
+          ? '0'
+          : initialSpend === 50
+            ? '50'
+            : initialSpend === 100
+              ? '100'
+              : 'custom',
+      amount: initialSpend,
+    };
+    const sim = summary.simulateTomorrowAfterSpend(activeSelection.amount);
+
+    const statusAccent =
+      summary.status === 'over'
+        ? dangerColor
+        : summary.status === 'tight'
+          ? warningColor
+          : successColor;
+    const statusBg = compositeHex(statusAccent, colors.cardBg, 0.14);
+    const statusFg = ensureBadgeTextTone(statusAccent, statusBg, isDark);
+    const statusLabel =
+      summary.status === 'over'
+        ? t('aiChat.safe_status_over')
+        : summary.status === 'tight'
+          ? t('aiChat.safe_status_tight')
+          : t('aiChat.safe_status_comfortable');
+
+    const presets: { key: SimPresetSelection['key']; label: string; amount: number }[] = [
+      { key: '0', label: 'R$ 0', amount: 0 },
+      { key: '50', label: 'R$ 50', amount: 50 },
+      { key: '100', label: 'R$ 100', amount: 100 },
+      { key: 'max', label: t('aiChat.simulate_max'), amount: summary.safeToSpendToday },
+    ];
+
+    return (
+      <View style={[styles.richCard, { backgroundColor: colors.cardBg }]}>
+        <View style={styles.cardHeaderRow}>
+          <Text style={[styles.cardSectionTitle, { color: colors.textSecondary }]}>
+            {t('aiChat.safe_today_label')}
+          </Text>
+          <View style={[styles.statusChip, { backgroundColor: statusBg }]}>
+            <Text style={[styles.statusChipText, { color: statusFg }]}>{statusLabel}</Text>
+          </View>
+        </View>
+
+        <Text style={[styles.heroAmount, { color: colors.textPrimary }]}>
+          {formatMoney(summary.safeToSpendToday, language)}
+        </Text>
+        <Text style={[styles.cardSubMeta, { color: colors.textSecondary }]}>
+          {interpolate(t('aiChat.safe_spent_of'), {
+            spent: formatMoney(summary.spentToday, language),
+            target: formatMoney(summary.dailyTarget, language),
+          })}
+        </Text>
+
+        <View
+          style={[
+            styles.metricSplitRow,
+            { borderTopColor: colors.border, borderTopWidth: StyleSheet.hairlineWidth },
+          ]}
+        >
+          <View style={styles.metricCol}>
+            <Text style={[styles.metricLabel, { color: colors.textMuted }]}>
+              {t('aiChat.safe_tomorrow_label')}
+            </Text>
+            <Text style={[styles.metricValue, { color: colors.textPrimary }]}>
+              {formatMoney(summary.safeToSpendTomorrow, language)}
+            </Text>
+          </View>
+          <View
+            style={[styles.metricDividerV, { backgroundColor: colors.border }]}
+          />
+          <View style={styles.metricCol}>
+            <Text style={[styles.metricLabel, { color: colors.textMuted }]}>
+              {t('aiChat.safe_bills_label')}
+              {summary.upcomingBillsCount > 0 ? ` (${summary.upcomingBillsCount})` : ''}
+            </Text>
+            <Text style={[styles.metricValue, { color: colors.textPrimary }]}>
+              {formatMoney(summary.upcomingBillsRemainingTotal, language)}
+            </Text>
+          </View>
+        </View>
+
+        <View
+          style={[
+            styles.simBox,
+            { borderTopColor: colors.border, borderTopWidth: StyleSheet.hairlineWidth },
+          ]}
+        >
+          <Text style={[styles.simTitle, { color: colors.textSecondary }]}>
+            {t('aiChat.simulate_title')}
+          </Text>
+
+          <View style={styles.chipWrapRow}>
+            {presets.map((preset) => {
+              const selected = activeSelection.key === preset.key;
+              return (
+                <Pressable
+                  key={preset.key}
+                  onPress={() =>
+                    setSimSelectionByMsgId((prev) => ({
+                      ...prev,
+                      [msg.id]: { key: preset.key, amount: preset.amount },
+                    }))
+                  }
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  accessibilityLabel={`${t('aiChat.simulate_title')}: ${preset.label}`}
+                  style={({ pressed, hovered }: WebPressableState) => [
+                    styles.simChip,
+                    {
+                      backgroundColor: selected
+                        ? colors.brand
+                        : hovered
+                          ? colors.bg
+                          : colors.surface,
+                      opacity: pressed ? 0.8 : 1,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.simChipText,
+                      { color: selected ? colors.brandOn : colors.textPrimary },
+                    ]}
+                  >
+                    {preset.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <View style={[styles.simOutputRow, { backgroundColor: colors.surface }]}>
+            <View style={styles.metricCol}>
+              <Text style={[styles.metricLabel, { color: colors.textMuted }]}>
+                {t('aiChat.simulate_remaining_today')}
+              </Text>
+              <Text style={[styles.metricValue, { color: colors.textPrimary }]}>
+                {formatMoney(sim.remainingToday, language)}
+              </Text>
+            </View>
+            <View style={[styles.metricDividerV, { backgroundColor: colors.border }]} />
+            <View style={styles.metricCol}>
+              <Text style={[styles.metricLabel, { color: colors.textMuted }]}>
+                {t('aiChat.simulate_tomorrow')}
+              </Text>
+              <Text style={[styles.metricValue, { color: colors.textPrimary }]}>
+                {formatMoney(sim.tomorrowAllowance, language)}
+              </Text>
+            </View>
+          </View>
+        </View>
+      </View>
+    );
+  };
+
+  const renderSpendingBreakdownCard = (breakdown: SpendingBreakdownSummary) => {
+    const monthDate = parseDateKey(`${breakdown.monthKey}-01`);
+    const monthLabel = Number.isNaN(monthDate.getTime())
+      ? breakdown.monthKey
+      : formatMonthShort(monthDate, language);
+
+    const deltaAccent =
+      breakdown.deltaPercent !== null && breakdown.deltaPercent > 0 ? dangerColor : successColor;
+    const deltaBg = compositeHex(deltaAccent, colors.cardBg, 0.14);
+    const deltaFg = ensureBadgeTextTone(deltaAccent, deltaBg, isDark);
+
+    return (
+      <View style={[styles.richCard, { backgroundColor: colors.cardBg }]}>
+        <View style={styles.cardHeaderRow}>
+          <Text style={[styles.cardSectionTitle, { color: colors.textSecondary }]}>
+            {`${t('aiChat.breakdown_title')} · ${monthLabel}`}
+          </Text>
+          {breakdown.deltaPercent !== null ? (
+            <View style={[styles.statusChip, { backgroundColor: deltaBg }]}>
+              <Text style={[styles.statusChipText, { color: deltaFg }]}>
+                {interpolate(t('aiChat.breakdown_vs_prev'), {
+                  delta: `${breakdown.deltaPercent >= 0 ? '+' : ''}${breakdown.deltaPercent}%`,
+                })}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+
+        <Text style={[styles.heroAmount, { color: colors.textPrimary }]}>
+          {formatMoney(breakdown.totalSpent, language)}
+        </Text>
+        {breakdown.previousMonthSpent > 0 ? (
+          <Text style={[styles.cardSubMeta, { color: colors.textSecondary }]}>
+            {interpolate(t('aiChat.breakdown_prev_total'), {
+              amount: formatMoney(breakdown.previousMonthSpent, language),
+            })}
+          </Text>
+        ) : null}
+
+        {breakdown.totalSpent <= 0 ? (
+          <Text style={[styles.cardSubMeta, { color: colors.textMuted, marginTop: 10 }]}>
+            {t('aiChat.breakdown_empty')}
+          </Text>
+        ) : (
+          <>
+            {breakdown.topTags.length > 0 && (
+              <View
+                style={[
+                  styles.breakdownSection,
+                  { borderTopColor: colors.border, borderTopWidth: StyleSheet.hairlineWidth },
+                ]}
+              >
+                <Text style={[styles.subSectionLabel, { color: colors.textSecondary }]}>
+                  {t('aiChat.breakdown_top_tags')}
+                </Text>
+                {breakdown.topTags.map((tag) => {
+                  const barColor = tag.overBudget
+                    ? dangerColor
+                    : tag.color || colors.brand;
+                  const fillPercent =
+                    tag.budgetPercent !== null
+                      ? Math.min(100, Math.max(2, tag.budgetPercent))
+                      : Math.min(100, Math.max(2, tag.sharePercent));
+                  const overBg = compositeHex(dangerColor, colors.cardBg, 0.14);
+                  const overFg = ensureBadgeTextTone(dangerColor, overBg, isDark);
+
+                  return (
+                    <View
+                      key={tag.tagId ?? `untagged-${tag.name}`}
+                      style={styles.tagBarRow}
+                    >
+                      <View style={styles.tagBarTop}>
+                        <View style={styles.tagNameWrap}>
+                          <View style={[styles.tagDot, { backgroundColor: barColor }]} />
+                          <Text
+                            style={[styles.tagNameText, { color: colors.textPrimary }]}
+                            numberOfLines={1}
+                          >
+                            {tag.name}
+                          </Text>
+                          {tag.overBudget ? (
+                            <View style={[styles.metaChip, { backgroundColor: overBg }]}>
+                              <Text style={[styles.metaChipText, { color: overFg }]}>
+                                {t('aiChat.breakdown_over_budget')}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+                        <Text style={[styles.tagAmountText, { color: colors.textPrimary }]}>
+                          {`${formatMoney(tag.amount, language)} · ${tag.sharePercent}%`}
+                        </Text>
+                      </View>
+
+                      <View style={[styles.progressTrack, { backgroundColor: colors.surface }]}>
+                        <View
+                          style={[
+                            styles.progressFill,
+                            { width: `${fillPercent}%`, backgroundColor: barColor },
+                          ]}
+                        />
+                      </View>
+
+                      {tag.budgetLimit !== null && tag.budgetPercent !== null ? (
+                        <Text
+                          style={[
+                            styles.budgetSubText,
+                            { color: tag.overBudget ? overFg : colors.textMuted },
+                          ]}
+                        >
+                          {interpolate(t('aiChat.breakdown_budget_progress'), {
+                            spent: formatMoney(tag.amount, language),
+                            limit: formatMoney(tag.budgetLimit, language),
+                            percent: tag.budgetPercent,
+                          })}
+                        </Text>
+                      ) : null}
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+
+            {breakdown.topMerchants.length > 0 && (
+              <View
+                style={[
+                  styles.breakdownSection,
+                  { borderTopColor: colors.border, borderTopWidth: StyleSheet.hairlineWidth },
+                ]}
+              >
+                <Text style={[styles.subSectionLabel, { color: colors.textSecondary }]}>
+                  {t('aiChat.breakdown_top_merchants')}
+                </Text>
+                {breakdown.topMerchants.map((merchant) => (
+                  <View key={merchant.name} style={styles.merchantRow}>
+                    <Text
+                      style={[styles.merchantName, { color: colors.textPrimary }]}
+                      numberOfLines={1}
+                    >
+                      {merchant.name}
+                    </Text>
+                    <Text style={[styles.merchantMeta, { color: colors.textMuted }]}>
+                      {`${merchant.count}x`}
+                    </Text>
+                    <Text style={[styles.merchantAmount, { color: colors.textPrimary }]}>
+                      {formatMoney(merchant.amount, language)}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            )}
+          </>
+        )}
+      </View>
+    );
+  };
+
+  const renderBillMatchCard = (
+    msgId: string,
+    candidates: readonly BillPaymentCandidate[],
+    bestMatch: BillPaymentCandidate | null,
+  ) => {
+    if (candidates.length === 0) return null;
+
+    const selectedId = selectedBillIdByMsgId[msgId];
+    const activeCandidate =
+      candidates.find((c) => c.id === selectedId) ?? bestMatch ?? candidates[0];
+    if (!activeCandidate) return null;
+
+    const saveState = saveStateByMsgId[msgId] ?? { status: 'idle', savedIds: [] };
+    const isBusy = Boolean(busyMsgIds[msgId]);
+    const isSaved = saveState.status === 'saved';
+
+    const savedBg = compositeHex(successColor, colors.cardBg, 0.14);
+    const savedFg = ensureBadgeTextTone(successColor, savedBg, isDark);
+
+    const overdueBg = compositeHex(dangerColor, colors.cardBg, 0.14);
+    const overdueFg = ensureBadgeTextTone(dangerColor, overdueBg, isDark);
+
+    const dueStr = formatShortDueDate(activeCandidate.dueDateKey, language);
+    const dueLabel = activeCandidate.overdue
+      ? interpolate(t('aiChat.bill_overdue'), { date: dueStr })
+      : activeCandidate.daysUntil === 0
+        ? t('aiChat.bill_due_today')
+        : interpolate(t('aiChat.bill_due'), { date: dueStr });
+
+    const kindLabel = t(`upcoming.kind_${activeCandidate.kind}`);
+
+    return (
+      <View style={[styles.richCard, { backgroundColor: colors.cardBg }]}>
+        <View style={styles.cardHeaderRow}>
+          <Text style={[styles.cardSectionTitle, { color: colors.textSecondary }]}>
+            {t('aiChat.bill_title')}
+          </Text>
+          {saveState.status === 'saved' ? (
+            <View style={[styles.statusChip, { backgroundColor: savedBg }]}>
+              <Check size={12} color={savedFg} strokeWidth={2.5} />
+              <Text style={[styles.statusChipText, { color: savedFg }]}>
+                {t('aiChat.saved_badge')}
+              </Text>
+            </View>
+          ) : saveState.status === 'undone' ? (
+            <View style={[styles.statusChip, { backgroundColor: colors.surface }]}>
+              <Text style={[styles.statusChipText, { color: colors.textSecondary }]}>
+                {t('aiChat.undone_badge')}
+              </Text>
+            </View>
+          ) : (
+            <View style={[styles.statusChip, { backgroundColor: colors.surface }]}>
+              <Text style={[styles.statusChipText, { color: colors.textSecondary }]}>
+                {kindLabel}
+              </Text>
+            </View>
+          )}
+        </View>
+
+        <View style={styles.draftTopLine}>
+          <Text style={[styles.billTitle, { color: colors.textPrimary }]} numberOfLines={2}>
+            {activeCandidate.title}
+          </Text>
+          <Text style={[styles.heroAmountCompact, { color: colors.textPrimary }]}>
+            {formatMoney(activeCandidate.amount, language)}
+          </Text>
+        </View>
+
+        <View style={styles.chipWrapRow}>
+          <View
+            style={[
+              styles.metaChip,
+              { backgroundColor: activeCandidate.overdue ? overdueBg : colors.surface },
+            ]}
+          >
+            <Text
+              style={[
+                styles.metaChipText,
+                { color: activeCandidate.overdue ? overdueFg : colors.textSecondary },
+              ]}
+            >
+              {dueLabel}
+            </Text>
+          </View>
+          {activeCandidate.draft.tagName ? (
+            <View style={[styles.metaChip, { backgroundColor: colors.surface }]}>
+              <Text style={[styles.metaChipText, { color: colors.textSecondary }]}>
+                {activeCandidate.draft.tagName}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+
+        {activeCandidate.amount <= 0 ? (
+          <Text style={[styles.cardSubMeta, { color: colors.textMuted, marginTop: 10 }]}>
+            {t('aiChat.bill_no_amount')}
+          </Text>
+        ) : null}
+
+        <View style={styles.cardActionRow}>
+          {isSaved ? (
+            <Pressable
+              onPress={() => void handleUndoSaved(msgId)}
+              disabled={isBusy}
+              accessibilityRole="button"
+              accessibilityLabel={t('aiChat.undo')}
+              style={({ pressed, hovered }: WebPressableState) => [
+                styles.secondaryActionBtn,
+                {
+                  backgroundColor: hovered ? colors.bg : colors.surface,
+                  borderColor: colors.border,
+                  opacity: isBusy ? 0.55 : pressed ? 0.78 : 1,
+                },
+              ]}
+            >
+              {isBusy ? (
+                <ActivityIndicator size="small" color={colors.textPrimary} />
+              ) : (
+                <RotateCcw size={15} color={colors.textPrimary} />
+              )}
+              <Text style={[styles.secondaryActionBtnText, { color: colors.textPrimary }]}>
+                {isBusy ? t('aiChat.undoing') : t('aiChat.undo')}
+              </Text>
+            </Pressable>
+          ) : (
+            <Pressable
+              onPress={() => void handleSaveDrafts(msgId, [activeCandidate.draft])}
+              disabled={isBusy || activeCandidate.amount <= 0}
+              accessibilityRole="button"
+              accessibilityLabel={t('aiChat.bill_confirm_btn')}
+              style={({ pressed }: WebPressableState) => [
+                styles.primaryActionBtn,
+                {
+                  backgroundColor: colors.brand,
+                  opacity: isBusy || activeCandidate.amount <= 0 ? 0.55 : pressed ? 0.85 : 1,
+                },
+              ]}
+            >
+              {isBusy ? (
+                <ActivityIndicator size="small" color={colors.brandOn} />
+              ) : (
+                <Check size={16} color={colors.brandOn} strokeWidth={2.4} />
+              )}
+              <Text style={[styles.primaryActionBtnText, { color: colors.brandOn }]}>
+                {isBusy ? t('aiChat.saving') : t('aiChat.bill_confirm_btn')}
+              </Text>
+            </Pressable>
+          )}
+        </View>
+
+        {candidates.length > 1 && (
+          <View
+            style={[
+              styles.altBillsWrap,
+              { borderTopColor: colors.border, borderTopWidth: StyleSheet.hairlineWidth },
+            ]}
+          >
+            <Text style={[styles.subSectionLabel, { color: colors.textMuted }]}>
+              {t('aiChat.bill_alternatives')}
+            </Text>
+            <View style={styles.chipWrapRow}>
+              {candidates.map((cand) => {
+                const isSelected = cand.id === activeCandidate.id;
+                return (
+                  <Pressable
+                    key={cand.id}
+                    disabled={isSaved || isBusy}
+                    onPress={() =>
+                      setSelectedBillIdByMsgId((prev) => ({ ...prev, [msgId]: cand.id }))
+                    }
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: isSelected }}
+                    style={({ pressed }: WebPressableState) => [
+                      styles.altBillChip,
+                      {
+                        backgroundColor: isSelected ? colors.brandSoft : colors.surface,
+                        borderColor: isSelected ? colors.brandText : colors.border,
+                        opacity: isSaved ? 0.5 : pressed ? 0.78 : 1,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.altBillChipText,
+                        { color: isSelected ? colors.brandText : colors.textPrimary },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {`${cand.title} · ${formatMoney(cand.amount, language)}`}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        )}
+      </View>
+    );
+  };
+
+  const renderMessage = useCallback(
+    ({ item }: { item: ChatMessage }) => {
+      if (item.role === 'user') {
+        return (
+          <View style={styles.userMsgWrap}>
+            <View style={[styles.userBubble, { backgroundColor: colors.surface }]}>
+              <Text style={[styles.userBubbleText, { color: colors.textPrimary }]}>
+                {item.text}
+              </Text>
+            </View>
+          </View>
+        );
+      }
+
+      const reply = item.reply;
+      const showPurchaseDrafts =
+        reply && reply.intent === 'add_purchase' && reply.drafts.length > 0;
+      const showBillCard =
+        reply &&
+        reply.intent === 'confirm_bill_paid' &&
+        reply.billMatch &&
+        reply.billMatch.candidates.length > 0;
+      const showConfigAction =
+        item.fallbackReason === 'missing_api_key' || item.fallbackReason === 'missing_session';
+
+      return (
+        <View style={styles.assistantMsgWrap}>
+          <View style={[styles.assistantBubble, { backgroundColor: colors.cardBg }]}>
+            <Text style={[styles.assistantBubbleText, { color: colors.textPrimary }]}>
+              {maskMoneyInProse(item.text, hideBalances)}
+            </Text>
+
+            {item.fallbackNotice && item.fallbackReason !== 'offline_mode' ? (
+              <View
+                style={[
+                  styles.noticeRow,
+                  { borderTopColor: colors.border, borderTopWidth: StyleSheet.hairlineWidth },
+                ]}
+              >
+                <Text style={[styles.noticeText, { color: colors.textMuted }]}>
+                  {item.fallbackNotice}
+                </Text>
+                {showConfigAction ? (
+                  <Pressable
+                    onPress={openSettingsModal}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('aiChat.open_settings')}
+                    hitSlop={8}
+                    style={styles.inlineLinkBtn}
+                  >
+                    <Text style={[styles.inlineLinkText, { color: colors.brandText }]}>
+                      {t('aiChat.open_settings')}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+
+          {showPurchaseDrafts && renderDraftsCard(item.id, reply.drafts)}
+          {reply?.safeToSpend ? renderSafeToSpendCard(item, reply.safeToSpend) : null}
+          {reply?.spendingBreakdown
+            ? renderSpendingBreakdownCard(reply.spendingBreakdown)
+            : null}
+          {showBillCard && reply.billMatch
+            ? renderBillMatchCard(
+                item.id,
+                reply.billMatch.candidates,
+                reply.billMatch.bestMatch,
+              )
+            : null}
+        </View>
+      );
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      colors,
+      isDark,
+      language,
+      hideBalances,
+      formatMoney,
+      saveStateByMsgId,
+      busyMsgIds,
+      simSelectionByMsgId,
+      selectedBillIdByMsgId,
+      tagById,
+      openSettingsModal,
+      t,
+    ],
+  );
+
+  const isOfflineMode = draftMode === 'offline' || draftProvider === 'offline';
+
+  return (
+    <View style={[styles.root, { backgroundColor: colors.bg, paddingTop: insets.top }]}>
+      {/* Header */}
+      <View style={[styles.headerOuter, { borderBottomColor: colors.border }]}>
+        <View
+          style={[
+            styles.headerInner,
+            { paddingHorizontal: isCompact ? 10 : 14 },
+          ]}
+        >
+          <Pressable
+            onPress={handleBack}
+            accessibilityRole="button"
+            accessibilityLabel={t('aiChat.back')}
+            style={({ pressed, hovered }: WebPressableState) => [
+              styles.headerIconBtn,
+              {
+                backgroundColor: hovered ? colors.surface : 'transparent',
+                opacity: pressed ? 0.65 : 1,
+              },
+            ]}
+          >
+            <ArrowLeft size={21} color={colors.textPrimary} />
+          </Pressable>
+
+          <View style={styles.headerTitleCol}>
+            <Text
+              style={[styles.headerTitle, { color: colors.textPrimary }]}
+              numberOfLines={1}
+            >
+              {t('aiChat.title')}
+            </Text>
+            <Pressable
+              onPress={openSettingsModal}
+              accessibilityRole="button"
+              accessibilityLabel={t('aiChat.settings_a11y')}
+              hitSlop={6}
+            >
+              <Text
+                style={[styles.headerSubtitle, { color: colors.textMuted }]}
+                numberOfLines={1}
+              >
+                {activeProviderLabel}
+              </Text>
+            </Pressable>
+          </View>
+
+          <View style={styles.headerRight}>
+            {messages.length > 0 ? (
+              <Pressable
+                onPress={handleClearChat}
+                accessibilityRole="button"
+                accessibilityLabel={t('aiChat.clear_a11y')}
+                style={({ pressed, hovered }: WebPressableState) => [
+                  styles.headerIconBtn,
+                  {
+                    backgroundColor: hovered ? colors.surface : 'transparent',
+                    opacity: pressed ? 0.65 : 1,
+                  },
+                ]}
+              >
+                <RotateCcw size={18} color={colors.textSecondary} />
+              </Pressable>
+            ) : null}
+
+            <Pressable
+              onPress={openSettingsModal}
+              accessibilityRole="button"
+              accessibilityLabel={t('aiChat.settings_a11y')}
+              style={({ pressed, hovered }: WebPressableState) => [
+                styles.headerIconBtn,
+                {
+                  backgroundColor: hovered ? colors.surface : 'transparent',
+                  opacity: pressed ? 0.65 : 1,
+                },
+              ]}
+            >
+              <SlidersHorizontal size={19} color={colors.textPrimary} />
+            </Pressable>
+          </View>
+        </View>
+      </View>
+
+      {/* Main Chat Body + Composer */}
+      <KeyboardAvoidingView
+        style={styles.flex1}
+        behavior={
+          Platform.OS === 'ios'
+            ? 'padding'
+            : Platform.OS === 'android'
+              ? 'height'
+              : undefined
+        }
+      >
+        {messages.length === 0 ? (
+          <ScrollView
+            style={styles.flex1}
+            contentContainerStyle={styles.emptyScrollContent}
+            keyboardShouldPersistTaps="handled"
+          >
+            <View style={[styles.emptyCard, { backgroundColor: colors.cardBg }]}>
+              <View style={styles.emptyTitleRow}>
+                <MessageCircle size={20} color={colors.brandText} strokeWidth={2} />
+                <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
+                  {t('aiChat.empty_title')}
+                </Text>
+              </View>
+              <Text style={[styles.emptySubtitle, { color: colors.textSecondary }]}>
+                {t('aiChat.empty_subtitle')}
+              </Text>
+            </View>
+
+            <View style={styles.starterSection}>
+              <Text style={[styles.starterLabel, { color: colors.textMuted }]}>
+                {t('aiChat.starter_label')}
+              </Text>
+              <View style={styles.starterGrid}>
+                {starterPrompts.map((prompt) => (
+                  <Pressable
+                    key={prompt}
+                    disabled={isSending}
+                    onPress={() => void handleSendMessage(prompt)}
+                    accessibilityRole="button"
+                    accessibilityLabel={prompt}
+                    style={({ pressed, hovered }: WebPressableState) => [
+                      styles.starterChip,
+                      {
+                        backgroundColor: hovered ? colors.surface : colors.cardBg,
+                        opacity: isSending ? 0.5 : pressed ? 0.78 : 1,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.starterChipText, { color: colors.textPrimary }]}>
+                      {prompt}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
+          </ScrollView>
+        ) : (
+          <FlatList
+            ref={listRef}
+            data={messages}
+            keyExtractor={(item) => item.id}
+            renderItem={renderMessage}
+            style={styles.flex1}
+            contentContainerStyle={styles.listContent}
+            keyboardShouldPersistTaps="handled"
+            onContentSizeChange={handleContentSizeChange}
+            ListFooterComponent={
+              isSending ? (
+                <View style={styles.thinkingRow}>
+                  <ActivityIndicator size="small" color={colors.brandText} />
+                  <Text style={[styles.thinkingText, { color: colors.textMuted }]}>
+                    {t('aiChat.thinking')}
+                  </Text>
+                </View>
+              ) : null
+            }
+          />
+        )}
+
+        {/* Composer Bar */}
+        <View
+          style={[
+            styles.composerOuter,
+            {
+              backgroundColor: colors.bg,
+              borderTopColor: colors.border,
+              paddingBottom: Math.max(insets.bottom, 10),
+            },
+          ]}
+        >
+          <View style={styles.composerInner}>
+            <TextInput
+              value={inputText}
+              onChangeText={setInputText}
+              placeholder={t('aiChat.input_placeholder')}
+              placeholderTextColor={colors.textMuted}
+              returnKeyType="send"
+              onSubmitEditing={() => void handleSendMessage()}
+              blurOnSubmit={false}
+              accessibilityLabel={t('aiChat.input_placeholder')}
+              style={[
+                styles.composerInput,
+                {
+                  backgroundColor: colors.surface,
+                  color: colors.textPrimary,
+                },
+              ]}
+            />
+            <Pressable
+              onPress={() => void handleSendMessage()}
+              disabled={!inputText.trim() || isSending}
+              accessibilityRole="button"
+              accessibilityLabel={t('aiChat.send_a11y')}
+              style={({ pressed }: WebPressableState) => [
+                styles.sendBtn,
+                {
+                  backgroundColor: colors.brand,
+                  opacity: !inputText.trim() || isSending ? 0.45 : pressed ? 0.82 : 1,
+                },
+              ]}
+            >
+              <Send size={18} color={colors.brandOn} strokeWidth={2.2} />
+            </Pressable>
+          </View>
+        </View>
+      </KeyboardAvoidingView>
+
+      {/* AI Provider Settings Modal */}
+      <ResponsiveModal
+        visible={isSettingsOpen}
+        onClose={() => {
+          if (!isSavingSettings) setIsSettingsOpen(false);
+        }}
+        maxWidth={500}
+      >
+        <ScrollView
+          contentContainerStyle={styles.modalScroll}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={styles.modalHeader}>
+            <View style={styles.modalHeaderText}>
+              <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
+                {t('aiChat.settings_title')}
+              </Text>
+              <Text style={[styles.modalSubtitle, { color: colors.textSecondary }]}>
+                {t('aiChat.settings_subtitle')}
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => setIsSettingsOpen(false)}
+              disabled={isSavingSettings}
+              accessibilityRole="button"
+              accessibilityLabel={t('common.close')}
+              style={styles.headerIconBtn}
+            >
+              <X size={20} color={colors.textPrimary} />
+            </Pressable>
+          </View>
+
+          {/* Connection Mode Selector */}
+          <Text style={[styles.fieldLabel, { color: colors.textSecondary }]}>
+            {t('aiChat.mode_label')}
+          </Text>
+          <View style={styles.chipWrapRow}>
+            {(
+              [
+                { id: 'direct', label: t('aiChat.mode_direct') },
+                { id: 'cloud_proxy', label: t('aiChat.mode_cloud') },
+                { id: 'offline', label: t('aiChat.mode_offline') },
+              ] as const
+            ).map((opt) => {
+              const selected = draftMode === opt.id;
+              return (
+                <Pressable
+                  key={opt.id}
+                  onPress={() => handleSelectDraftMode(opt.id)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  style={({ pressed }: WebPressableState) => [
+                    styles.selectChip,
+                    {
+                      backgroundColor: selected ? colors.brand : colors.surface,
+                      opacity: pressed ? 0.8 : 1,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.selectChipText,
+                      { color: selected ? colors.brandOn : colors.textPrimary },
+                    ]}
+                  >
+                    {opt.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          {draftMode === 'cloud_proxy' && !user ? (
+            <Text style={[styles.helperHint, { color: colors.brandText }]}>
+              {t('aiChat.mode_cloud_signin_hint')}
+            </Text>
+          ) : null}
+
+          {/* Provider Selector */}
+          <Text style={[styles.fieldLabel, { color: colors.textSecondary, marginTop: 18 }]}>
+            {t('aiChat.provider_label')}
+          </Text>
+          <View style={styles.chipWrapRow}>
+            {(
+              [
+                { id: 'google', label: t('aiChat.provider_google') },
+                { id: 'openai', label: t('aiChat.provider_openai') },
+                { id: 'anthropic', label: t('aiChat.provider_anthropic') },
+                { id: 'custom', label: t('aiChat.provider_custom') },
+                { id: 'offline', label: t('aiChat.provider_offline') },
+              ] as const
+            ).map((opt) => {
+              const selected = draftProvider === opt.id;
+              return (
+                <Pressable
+                  key={opt.id}
+                  onPress={() => handleSelectDraftProvider(opt.id)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  style={({ pressed }: WebPressableState) => [
+                    styles.selectChip,
+                    {
+                      backgroundColor: selected ? colors.brand : colors.surface,
+                      opacity: pressed ? 0.8 : 1,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.selectChipText,
+                      { color: selected ? colors.brandOn : colors.textPrimary },
+                    ]}
+                  >
+                    {opt.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          {!isOfflineMode && (
+            <>
+              {/* Model Override */}
+              <Text style={[styles.fieldLabel, { color: colors.textSecondary, marginTop: 18 }]}>
+                {t('aiChat.model_label')}
+              </Text>
+              <TextInput
+                value={draftModel}
+                onChangeText={setDraftModel}
+                placeholder={getDefaultModelForProvider(draftProvider)}
+                placeholderTextColor={colors.textMuted}
+                autoCapitalize="none"
+                autoCorrect={false}
+                accessibilityLabel={t('aiChat.model_label')}
+                style={[
+                  styles.modalInput,
+                  {
+                    backgroundColor: colors.surface,
+                    color: colors.textPrimary,
+                  },
+                ]}
+              />
+
+              {/* Custom Base URL (only for custom provider) */}
+              {draftProvider === 'custom' && (
+                <>
+                  <Text
+                    style={[styles.fieldLabel, { color: colors.textSecondary, marginTop: 16 }]}
+                  >
+                    {t('aiChat.custom_url_label')}
+                  </Text>
+                  <TextInput
+                    value={draftCustomEndpoint}
+                    onChangeText={(val) => {
+                      setDraftCustomEndpoint(val);
+                      if (settingsError) setSettingsError(null);
+                    }}
+                    placeholder={t('aiChat.custom_url_placeholder')}
+                    placeholderTextColor={colors.textMuted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    keyboardType="url"
+                    accessibilityLabel={t('aiChat.custom_url_label')}
+                    style={[
+                      styles.modalInput,
+                      {
+                        backgroundColor: colors.surface,
+                        color: colors.textPrimary,
+                      },
+                    ]}
+                  />
+                </>
+              )}
+
+              {/* Masked API Key Input (Direct Mode) */}
+              {draftMode === 'direct' && (
+                <>
+                  <Text
+                    style={[styles.fieldLabel, { color: colors.textSecondary, marginTop: 16 }]}
+                  >
+                    {t('aiChat.api_key_label')}
+                  </Text>
+                  <TextInput
+                    value={draftApiKey}
+                    onChangeText={setDraftApiKey}
+                    placeholder={t('aiChat.api_key_placeholder')}
+                    placeholderTextColor={colors.textMuted}
+                    secureTextEntry
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    autoComplete="off"
+                    accessibilityLabel={t('aiChat.api_key_label')}
+                    style={[
+                      styles.modalInput,
+                      {
+                        backgroundColor: colors.surface,
+                        color: colors.textPrimary,
+                      },
+                    ]}
+                  />
+                  {Boolean(providerConfig.apiKey) && (
+                    <Text style={[styles.helperHint, { color: colors.textMuted }]}>
+                      {t('aiChat.api_key_saved_hint')}
+                    </Text>
+                  )}
+                </>
+              )}
+            </>
+          )}
+
+          {Boolean(settingsError) && (
+            <Text style={[styles.errorText, { color: dangerColor }]}>{settingsError}</Text>
+          )}
+
+          <View style={styles.modalFooterRow}>
+            {Boolean(providerConfig.apiKey || draftApiKey.trim()) && draftMode === 'direct' && !isOfflineMode ? (
+              <Pressable
+                onPress={() => void handleClearApiKey()}
+                disabled={isSavingSettings}
+                accessibilityRole="button"
+                accessibilityLabel={t('aiChat.clear_key')}
+                style={({ pressed }: WebPressableState) => [
+                  styles.secondaryActionBtn,
+                  styles.modalBtnFlex,
+                  {
+                    backgroundColor: colors.surface,
+                    borderColor: colors.border,
+                    opacity: isSavingSettings ? 0.55 : pressed ? 0.78 : 1,
+                  },
+                ]}
+              >
+                <Text style={[styles.secondaryActionBtnText, { color: colors.textPrimary }]}>
+                  {t('aiChat.clear_key')}
+                </Text>
+              </Pressable>
+            ) : null}
+
+            <Pressable
+              onPress={() => void handleSaveSettings()}
+              disabled={isSavingSettings}
+              accessibilityRole="button"
+              accessibilityLabel={t('common.save')}
+              style={({ pressed }: WebPressableState) => [
+                styles.primaryActionBtn,
+                styles.modalBtnFlexPrimary,
+                {
+                  backgroundColor: colors.brand,
+                  opacity: isSavingSettings ? 0.65 : pressed ? 0.85 : 1,
+                },
+              ]}
+            >
+              {isSavingSettings ? (
+                <ActivityIndicator size="small" color={colors.brandOn} />
+              ) : (
+                <Text style={[styles.primaryActionBtnText, { color: colors.brandOn }]}>
+                  {t('common.save')}
+                </Text>
+              )}
+            </Pressable>
+          </View>
+        </ScrollView>
+      </ResponsiveModal>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1 },
+  flex1: { flex: 1 },
+  headerOuter: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    width: '100%',
+  },
+  headerInner: {
+    maxWidth: 720,
+    width: '100%',
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+    gap: 8,
+  },
+  headerIconBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  headerTitleCol: {
+    flex: 1,
+    minWidth: 0,
+  },
+  headerTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  headerSubtitle: {
+    fontSize: 12,
+    fontWeight: '500',
+    marginTop: 1,
+  },
+  headerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    flexShrink: 0,
+  },
+  emptyScrollContent: {
+    maxWidth: 720,
+    width: '100%',
+    alignSelf: 'center',
+    paddingHorizontal: 16,
+    paddingTop: 24,
+    paddingBottom: 24,
+    gap: 20,
+  },
+  emptyCard: {
+    borderRadius: 16,
+    padding: 18,
+    gap: 8,
+  },
+  emptyTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  emptyTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    flexShrink: 1,
+  },
+  emptySubtitle: {
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  starterSection: {
+    gap: 10,
+  },
+  starterLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    paddingHorizontal: 4,
+  },
+  starterGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  starterChip: {
+    minHeight: 44,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 8,
+    justifyContent: 'center',
+    flexShrink: 1,
+    maxWidth: '100%',
+  },
+  starterChipText: {
+    fontSize: 14,
+    fontWeight: '500',
+  },
+  listContent: {
+    maxWidth: 720,
+    width: '100%',
+    alignSelf: 'center',
+    paddingHorizontal: 16,
+    paddingTop: 16,
+    paddingBottom: 16,
+    gap: 14,
+  },
+  userMsgWrap: {
+    alignItems: 'flex-end',
+  },
+  userBubble: {
+    maxWidth: '85%',
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  userBubbleText: {
+    fontSize: 15,
+    lineHeight: 21,
+    fontWeight: '500',
+  },
+  assistantMsgWrap: {
+    alignItems: 'stretch',
+    gap: 10,
+  },
+  assistantBubble: {
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 8,
+  },
+  assistantBubbleText: {
+    fontSize: 15,
+    lineHeight: 22,
+  },
+  noticeRow: {
+    paddingTop: 8,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  noticeText: {
+    fontSize: 12,
+    lineHeight: 17,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  inlineLinkBtn: {
+    minHeight: 32,
+    justifyContent: 'center',
+  },
+  inlineLinkText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  thinkingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 4,
+  },
+  thinkingText: {
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  richCard: {
+    borderRadius: 16,
+    padding: 16,
+    gap: 10,
+  },
+  cardHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  cardSectionTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  statusChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    flexShrink: 0,
+  },
+  statusChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  draftList: {
+    gap: 10,
+  },
+  draftRow: {
+    gap: 6,
+  },
+  draftTopLine: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  draftDesc: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  draftAmount: {
+    fontSize: 15,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 0,
+  },
+  chipWrapRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+  },
+  metaChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  metaChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  draftDateText: {
+    fontSize: 12,
+    fontWeight: '500',
+    fontVariant: ['tabular-nums'],
+  },
+  totalRow: {
+    paddingTop: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  totalLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  totalAmount: {
+    fontSize: 16,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  cardActionRow: {
+    marginTop: 2,
+    flexDirection: 'row',
+    gap: 8,
+  },
+  primaryActionBtn: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  primaryActionBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  secondaryActionBtn: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  secondaryActionBtnText: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  heroAmount: {
+    fontSize: 26,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  heroAmountCompact: {
+    fontSize: 18,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 0,
+  },
+  cardSubMeta: {
+    fontSize: 13,
+    lineHeight: 18,
+    fontVariant: ['tabular-nums'],
+  },
+  metricSplitRow: {
+    paddingTop: 12,
+    marginTop: 2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  metricCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  metricDividerV: {
+    width: StyleSheet.hairlineWidth,
+    alignSelf: 'stretch',
+  },
+  metricLabel: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  metricValue: {
+    fontSize: 15,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  simBox: {
+    paddingTop: 12,
+    marginTop: 2,
+    gap: 10,
+  },
+  simTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  simChip: {
+    minHeight: 44,
+    minWidth: 58,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  simChipText: {
+    fontSize: 13,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  simOutputRow: {
+    borderRadius: 8,
+    padding: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  breakdownSection: {
+    paddingTop: 12,
+    marginTop: 2,
+    gap: 10,
+  },
+  subSectionLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  tagBarRow: {
+    gap: 5,
+  },
+  tagBarTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  tagNameWrap: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  tagDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    flexShrink: 0,
+  },
+  tagNameText: {
+    fontSize: 14,
+    fontWeight: '600',
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  tagAmountText: {
+    fontSize: 13,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 0,
+  },
+  progressTrack: {
+    height: 6,
+    borderRadius: 4,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: 4,
+  },
+  budgetSubText: {
+    fontSize: 12,
+    fontVariant: ['tabular-nums'],
+  },
+  merchantRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  merchantName: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 14,
+    fontWeight: '500',
+  },
+  merchantMeta: {
+    fontSize: 12,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 0,
+  },
+  merchantAmount: {
+    fontSize: 14,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 0,
+  },
+  billTitle: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  altBillsWrap: {
+    paddingTop: 12,
+    marginTop: 2,
+    gap: 8,
+  },
+  altBillChip: {
+    minHeight: 44,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    justifyContent: 'center',
+    maxWidth: '100%',
+  },
+  altBillChipText: {
+    fontSize: 13,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  composerOuter: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: 10,
+    paddingHorizontal: 12,
+  },
+  composerInner: {
+    maxWidth: 720,
+    width: '100%',
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  composerInput: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 44,
+    maxHeight: 110,
+    borderRadius: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    fontSize: 15,
+  },
+  sendBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  modalScroll: {
+    padding: 20,
+    paddingBottom: 28,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 12,
+    marginBottom: 18,
+  },
+  modalHeaderText: {
+    flex: 1,
+    minWidth: 0,
+    gap: 4,
+  },
+  modalTitle: {
+    fontSize: 20,
+    fontWeight: '700',
+  },
+  modalSubtitle: {
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  fieldLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+    marginBottom: 8,
+  },
+  selectChip: {
+    minHeight: 44,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 8,
+    justifyContent: 'center',
+  },
+  selectChipText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  modalInput: {
+    minHeight: 44,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+  },
+  helperHint: {
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 8,
+  },
+  errorText: {
+    fontSize: 13,
+    fontWeight: '600',
+    marginTop: 12,
+  },
+  modalFooterRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 22,
+  },
+  modalBtnFlex: {
+    flex: 1,
+  },
+  modalBtnFlexPrimary: {
+    flex: 1.4,
+  },
+});
