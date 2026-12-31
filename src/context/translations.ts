@@ -1415,6 +1415,11 @@ export const translations = {
     'safe_spend.a11y_bar_deficit': 'Atenção: déficit previsto de {amount}, janela {window}. Toque para ver detalhes.',
     'safe_spend.a11y_obligation': '{title}, {kind} em {date}, {amount}',
     'safe_spend.a11y_obligation_today': '{title}, {kind} hoje, {amount}',
+    'aichat_fix_badge_offline_no_key': 'Local · Sem chave',
+    'aichat_fix_badge_offline_no_endpoint': 'Local · Sem endpoint',
+    'aichat_fix_bill_already_paid': 'Já marcada como paga',
+    'aichat_fix_bill_unconfirmed_toast': 'Confirmação desfeita',
+    'aichat_fix_bill_confirm_error': 'Não foi possível confirmar o pagamento.',
   },
   en: {
     // Tabs
@@ -2827,6 +2832,11 @@ export const translations = {
     'safe_spend.a11y_bar_deficit': 'Warning: projected deficit of {amount}, window {window}. Tap for breakdown.',
     'safe_spend.a11y_obligation': '{title}, {kind} on {date}, {amount}',
     'safe_spend.a11y_obligation_today': '{title}, {kind} today, {amount}',
+    'aichat_fix_badge_offline_no_key': 'Local · No key',
+    'aichat_fix_badge_offline_no_endpoint': 'Local · No endpoint',
+    'aichat_fix_bill_already_paid': 'Already marked paid',
+    'aichat_fix_bill_unconfirmed_toast': 'Confirmation undone',
+    'aichat_fix_bill_confirm_error': 'Could not confirm bill payment.',
   },
 } as const;
 

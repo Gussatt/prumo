@@ -261,6 +261,79 @@ describe('computeSafeToSpendToday & simulateTomorrowAfterSpend', () => {
     expect(summary.daysRemainingAfterToday).toBe(0);
     expect(summary.safeToSpendTomorrow).toBe(15);
   });
+
+  it('does not double-count recurring bills due today in both spentToday and upcomingBillsRemainingTotal', () => {
+    const txs: Transaction[] = [
+      {
+        id: 'tx-salary',
+        amount: 4000,
+        type: 'income',
+        date: '2026-12-01T12:00:00.000Z',
+        tagId: '',
+        isRecurring: false,
+        description: 'Salário',
+      },
+      {
+        id: 'tx-daily',
+        amount: 30,
+        type: 'daily',
+        date: '2026-12-15T12:00:00.000Z',
+        tagId: 'tag-transport',
+        isRecurring: false,
+        description: 'Uber',
+      },
+      {
+        id: 'tx-claro-today',
+        amount: 100,
+        type: 'expense',
+        date: '2026-11-15T12:00:00.000Z',
+        tagId: 'tag-bills',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        recurringIndefinite: true,
+        description: 'Claro Internet',
+      },
+    ];
+
+    // With explicit dailyTarget: unpaid bill due today belongs in Contas restantes, not Gasto hoje
+    const unpaidWithTarget = computeSafeToSpendToday(
+      makeContext({ transactions: txs, dailyTarget: 100, todayYmd: '2026-12-15' }),
+    );
+    expect(unpaidWithTarget.spentToday).toBe(30);
+    expect(unpaidWithTarget.upcomingBillsRemainingTotal).toBe(100);
+    expect(unpaidWithTarget.upcomingBillsCount).toBe(1);
+    expect(unpaidWithTarget.safeToSpendToday).toBe(70);
+
+    // Without explicit dailyTarget: derived daily target must not be inflated by adding back unpaid bill
+    const unpaidDerived = computeSafeToSpendToday(
+      makeContext({
+        transactions: txs,
+        budgetCategories: [],
+        dailyTarget: undefined,
+        todayYmd: '2026-12-15',
+      }),
+    );
+    expect(unpaidDerived.spentToday).toBe(30);
+    expect(unpaidDerived.upcomingBillsRemainingTotal).toBe(100);
+    // Nov 15 (-100) + Dec 1 (+4000) - Dec 15 daily (-30) - Dec 15 Claro (-100) = 3770
+    expect(unpaidDerived.projectedMonthEndBalance).toBe(3770);
+    // Pool = 3770 + 30 = 3800 over 17 days = 223.53/day
+    expect(unpaidDerived.dailyTarget).toBe(223.53);
+    expect(unpaidDerived.safeToSpendToday).toBe(193.53);
+
+    // Once confirmed paid via confirmed_bills_v1, it leaves Contas restantes and moves into Gasto hoje (conserved)
+    const confirmed = computeSafeToSpendToday(
+      makeContext({
+        transactions: txs,
+        dailyTarget: 100,
+        todayYmd: '2026-12-15',
+        confirmedBillKeys: { 'recurring:tx-claro-today:2026-12-15': '2026-12-15' },
+      }),
+    );
+    expect(confirmed.upcomingBillsRemainingTotal).toBe(0);
+    expect(confirmed.upcomingBillsCount).toBe(0);
+    expect(confirmed.spentToday).toBe(130);
+  });
 });
 
 describe('computeSpendingBreakdown', () => {
@@ -426,6 +499,121 @@ describe('matchBillPaymentIntent', () => {
     expect(matchCard.bestMatch?.amount).toBe(420);
     expect(matchCard.bestMatch?.draft.cardId).toBe('card-itau');
     expect(matchCard.bestMatch?.draft.type).toBe('expense');
+  });
+
+  it('applies amountOverride only to bestMatch without clobbering unrelated candidate amounts', () => {
+    const txs: Transaction[] = [
+      {
+        id: 'bill-rent',
+        amount: 1800,
+        type: 'expense',
+        date: '2026-11-10T12:00:00.000Z',
+        tagId: 'tag-bills',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        recurringIndefinite: true,
+        description: 'Aluguel',
+      },
+      {
+        id: 'bill-claro',
+        amount: 89.9,
+        type: 'expense',
+        date: '2026-11-18T12:00:00.000Z',
+        tagId: 'tag-bills',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        recurringIndefinite: true,
+        description: 'Claro Internet',
+      },
+      {
+        id: 'cc-itau',
+        amount: 420,
+        type: 'credit',
+        date: '2026-12-01T12:00:00.000Z',
+        tagId: '',
+        cardId: 'card-itau',
+        isRecurring: false,
+        description: 'Mercado',
+      },
+    ];
+
+    const matchRent = matchBillPaymentIntent(
+      'já paguei o aluguel 1850',
+      makeContext({ transactions: txs, todayYmd: '2026-12-15' }),
+    );
+    expect(matchRent.matched).toBe(true);
+    expect(matchRent.bestMatch?.title).toBe('Aluguel');
+    expect(matchRent.bestMatch?.amount).toBe(1850);
+    expect(matchRent.bestMatch?.draft.amount).toBe(1850);
+
+    const claroCand = matchRent.candidates.find((c) => c.title === 'Claro Internet');
+    const itauCand = matchRent.candidates.find((c) => c.title === 'Itaú');
+    expect(claroCand?.amount).toBe(89.9);
+    expect(claroCand?.draft.amount).toBe(89.9);
+    expect(itauCand?.amount).toBe(420);
+    expect(itauCand?.draft.amount).toBe(420);
+
+    // When no bill matches, amountOverride must not clobber any candidate
+    const unmatched = matchBillPaymentIntent(
+      'paguei 500',
+      makeContext({ transactions: txs, todayYmd: '2026-12-15' }),
+    );
+    expect(unmatched.matched).toBe(false);
+    expect(unmatched.bestMatch).toBeNull();
+    expect(unmatched.candidates.find((c) => c.title === 'Aluguel')?.amount).toBe(1800);
+    expect(unmatched.candidates.find((c) => c.title === 'Claro Internet')?.amount).toBe(89.9);
+    expect(unmatched.candidates.find((c) => c.title === 'Itaú')?.amount).toBe(420);
+  });
+
+  it('respects amountOverride on a matched card with zero open balance without altering other bills', () => {
+    const txs: Transaction[] = [
+      {
+        id: 'bill-claro',
+        amount: 89.9,
+        type: 'expense',
+        date: '2026-11-18T12:00:00.000Z',
+        tagId: 'tag-bills',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        recurringIndefinite: true,
+        description: 'Claro Internet',
+      },
+    ];
+
+    const res = matchBillPaymentIntent(
+      'paguei itau 500',
+      makeContext({ transactions: txs, todayYmd: '2026-12-15' }),
+    );
+    expect(res.matched).toBe(true);
+    expect(res.bestMatch?.title).toBe('Itaú');
+    expect(res.bestMatch?.amount).toBe(500);
+    expect(res.candidates.find((c) => c.title === 'Claro Internet')?.amount).toBe(89.9);
+  });
+
+  it('excludes already confirmed bills due today or overdue when confirmedBillKeys is supplied', () => {
+    const txs: Transaction[] = [
+      {
+        id: 'bill-rent',
+        amount: 1800,
+        type: 'expense',
+        date: '2026-11-10T12:00:00.000Z',
+        tagId: 'tag-bills',
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        recurringIndefinite: true,
+        description: 'Aluguel',
+      },
+    ];
+
+    const res = matchBillPaymentIntent(
+      'paguei o aluguel',
+      makeContext({
+        transactions: txs,
+        todayYmd: '2026-12-15',
+        confirmedBillKeys: { 'recurring:bill-rent:2026-12-10': '2026-12-12' },
+      }),
+    );
+    expect(res.candidates.some((c) => c.dueDateKey === '2026-12-10')).toBe(false);
   });
 });
 

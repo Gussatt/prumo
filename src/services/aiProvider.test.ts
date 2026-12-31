@@ -409,10 +409,12 @@ describe('sendAiChatMessage provider routing & fallback', () => {
         context: TEST_CONTEXT,
         config: { mode: 'direct', provider: 'google', apiKey: 'AIzaKey123456789012345' },
         fetchImpl: statusFetch as unknown as typeof fetch,
+        retryDelayMs: 0,
       });
       expect(res.usedFallback).toBe(true);
       expect(res.fallbackReason).toBe('http_error');
       expect(res.fallbackNotice).toContain(`HTTP ${status}`);
+      expect(statusFetch).toHaveBeenCalledTimes(status === 429 ? 2 : 1);
     }
 
     const timeoutFetch = vi.fn(async () => {
@@ -425,9 +427,11 @@ describe('sendAiChatMessage provider routing & fallback', () => {
       context: TEST_CONTEXT,
       config: { mode: 'direct', provider: 'google', apiKey: 'AIzaKey123456789012345' },
       fetchImpl: timeoutFetch as unknown as typeof fetch,
+      retryDelayMs: 0,
     });
     expect(timeoutRes.usedFallback).toBe(true);
     expect(timeoutRes.fallbackReason).toBe('timeout');
+    expect(timeoutFetch).toHaveBeenCalledTimes(1);
 
     const badJsonFetch = vi.fn(async () => new Response('<html>502</html>', { status: 200 }));
     const badJsonRes = await sendAiChatMessage({
@@ -435,9 +439,11 @@ describe('sendAiChatMessage provider routing & fallback', () => {
       context: TEST_CONTEXT,
       config: { mode: 'direct', provider: 'google', apiKey: 'AIzaKey123456789012345' },
       fetchImpl: badJsonFetch as unknown as typeof fetch,
+      retryDelayMs: 0,
     });
     expect(badJsonRes.usedFallback).toBe(true);
     expect(badJsonRes.fallbackReason).toBe('invalid_response');
+    expect(badJsonFetch).toHaveBeenCalledTimes(1);
 
     const headerRedacted = redactAiSecret(
       'x-goog-api-key: rawSecret999 x-api-key=otherSecret888 sk-proj-1234567890abcdef',
@@ -445,5 +451,112 @@ describe('sendAiChatMessage provider routing & fallback', () => {
     expect(headerRedacted).not.toContain('rawSecret999');
     expect(headerRedacted).not.toContain('otherSecret888');
     expect(headerRedacted).not.toContain('sk-proj-1234567890abcdef');
+  });
+
+  it('retries once after short backoff on transient HTTP 503/429 and succeeds on recovery', async () => {
+    for (const transientStatus of [503, 429]) {
+      let attempt = 0;
+      const flakyFetch = vi.fn(async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return new Response('temporary overload', { status: transientStatus });
+        }
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        intent: 'safe_to_spend',
+                        message: 'Recuperado na segunda tentativa.',
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      });
+
+      const res = await sendAiChatMessage({
+        message: 'quanto posso gastar hoje?',
+        context: TEST_CONTEXT,
+        config: { mode: 'direct', provider: 'google', apiKey: 'AIzaKey123456789012345' },
+        fetchImpl: flakyFetch as unknown as typeof fetch,
+        retryDelayMs: 0,
+      });
+
+      expect(res.usedFallback).toBe(false);
+      expect(res.reply.intent).toBe('safe_to_spend');
+      expect(flakyFetch).toHaveBeenCalledTimes(2);
+    }
+
+    // Persistent 503 retries exactly once (2 calls total) before falling back offline
+    const always503Fetch = vi.fn(async () => new Response('down', { status: 503 }));
+    const failRes = await sendAiChatMessage({
+      message: 'quanto posso gastar hoje?',
+      context: TEST_CONTEXT,
+      config: { mode: 'direct', provider: 'google', apiKey: 'AIzaKey123456789012345' },
+      fetchImpl: always503Fetch as unknown as typeof fetch,
+      retryDelayMs: 0,
+    });
+    expect(failRes.usedFallback).toBe(true);
+    expect(failRes.fallbackReason).toBe('http_error');
+    expect(failRes.fallbackNotice).toContain('HTTP 503');
+    expect(always503Fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses default backoff delay of 600ms on transient HTTP 503', async () => {
+    vi.useFakeTimers();
+    try {
+      let attempt = 0;
+      const flakyFetch = vi.fn(async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return new Response('unavailable', { status: 503 });
+        }
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        intent: 'safe_to_spend',
+                        message: 'OK após backoff.',
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      });
+
+      const promise = sendAiChatMessage({
+        message: 'quanto posso gastar hoje?',
+        context: TEST_CONTEXT,
+        config: { mode: 'direct', provider: 'google', apiKey: 'AIzaKey123456789012345' },
+        fetchImpl: flakyFetch as unknown as typeof fetch,
+      });
+
+      // Flush initial async storage load + first fetch
+      await vi.advanceTimersByTimeAsync(100);
+      expect(flakyFetch).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(600);
+      const res = await promise;
+      expect(res.usedFallback).toBe(false);
+      expect(flakyFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

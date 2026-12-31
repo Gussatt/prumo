@@ -14,7 +14,7 @@ import {
   useWindowDimensions,
   type PressableStateCallbackType,
 } from 'react-native';
-import { format } from 'date-fns';
+import { format, subDays } from 'date-fns';
 import * as Crypto from 'expo-crypto';
 import { useRouter } from 'expo-router';
 import {
@@ -34,7 +34,7 @@ import { useFinanceData } from '../src/context/FinanceDataContext';
 import { useLanguage } from '../src/context/LanguageContext';
 import { usePrivacy } from '../src/context/PrivacyContext';
 import type { Language } from '../src/context/translations';
-import { db, nowIso, useConfigValue } from '../src/db/db';
+import { db, nowIso, setConfigValue, useConfigValue } from '../src/db/db';
 import {
   createQuickTransaction,
   softDeleteActiveTransactions,
@@ -69,14 +69,42 @@ import { parseDateKey, toDateKey, toLocalNoonIso } from '../src/utils/dateKey';
 import { formatMonthShort, getDateLocale, MASKED_CURRENCY } from '../src/utils/format';
 import { interpolate } from '../src/utils/interpolate';
 import { parseTagBudgetsConfig, TAG_BUDGETS_CONFIG_KEY } from '../src/utils/tagBudgets';
+import {
+  CONFIRMED_BILLS_CONFIG_KEY,
+  makeBillConfirmationKey,
+  parseConfirmedBillsConfig,
+  serializeConfirmedBillsConfig,
+} from '../src/utils/upcomingBills';
 
 type WebPressableState = PressableStateCallbackType & { hovered?: boolean };
 
 type SaveStatus = 'idle' | 'saved' | 'undone';
 
+interface BillConfirmSnapshot {
+  key: string;
+  previousRaw: string;
+  writtenRaw: string;
+  hadKey: boolean;
+  previousValue?: string;
+}
+
 interface CardSaveState {
   status: SaveStatus;
   savedIds: string[];
+  billConfirm?: BillConfirmSnapshot;
+  alreadyConfirmed?: boolean;
+}
+
+function getBillCandidateConfirmationKey(candidate: BillPaymentCandidate): string {
+  return makeBillConfirmationKey({
+    kind: candidate.kind,
+    sourceId: candidate.kind === 'card_due' ? undefined : candidate.sourceBillId,
+    cardId:
+      candidate.kind === 'card_due'
+        ? (candidate.draft.cardId ?? candidate.sourceBillId)
+        : (candidate.draft.cardId ?? undefined),
+    dueDateKey: candidate.dueDateKey,
+  });
 }
 
 interface SimPresetSelection {
@@ -226,6 +254,27 @@ export default function AiChatScreen() {
     [rawTagBudgets],
   );
 
+  const rawConfirmedBills = useConfigValue(CONFIRMED_BILLS_CONFIG_KEY, '{}');
+  const confirmedBills = useMemo(
+    () => parseConfirmedBillsConfig(rawConfirmedBills),
+    [rawConfirmedBills],
+  );
+  const rawConfirmedBillsRef = useRef<string>(rawConfirmedBills);
+  const confirmedBillsRef = useRef<Record<string, string>>(confirmedBills);
+  const latestDbRawConfirmedBillsRef = useRef<string>(rawConfirmedBills);
+  const latestDbConfirmedBillsRef = useRef<Record<string, string>>(confirmedBills);
+  const pendingBillConfirmOpsRef = useRef(0);
+  const billConfirmQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  useEffect(() => {
+    latestDbRawConfirmedBillsRef.current = rawConfirmedBills;
+    latestDbConfirmedBillsRef.current = confirmedBills;
+    if (pendingBillConfirmOpsRef.current === 0) {
+      rawConfirmedBillsRef.current = rawConfirmedBills;
+      confirmedBillsRef.current = confirmedBills;
+    }
+  }, [rawConfirmedBills, confirmedBills]);
+
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputText, setInputText] = useState('');
   const [isSending, setIsSending] = useState(false);
@@ -235,6 +284,7 @@ export default function AiChatScreen() {
     Record<string, SimPresetSelection>
   >({});
   const [selectedBillIdByMsgId, setSelectedBillIdByMsgId] = useState<Record<string, string>>({});
+  const [saveToastClearance, setSaveToastClearance] = useState(false);
 
   const [providerConfig, setProviderConfig] = useState<AiProviderConfig>(
     DEFAULT_AI_PROVIDER_CONFIG,
@@ -255,8 +305,14 @@ export default function AiChatScreen() {
   const sendInFlightRef = useRef(false);
   const actionBusyRef = useRef<Set<string>>(new Set());
   const listRef = useRef<FlatList<ChatMessage>>(null);
+  const messagesRef = useRef<ChatMessage[]>(messages);
   const prevMsgCountRef = useRef(0);
   const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -264,6 +320,9 @@ export default function AiChatScreen() {
       mountedRef.current = false;
       if (scrollTimerRef.current !== null) {
         clearTimeout(scrollTimerRef.current);
+      }
+      if (saveToastTimerRef.current !== null) {
+        clearTimeout(saveToastTimerRef.current);
       }
     };
   }, []);
@@ -298,6 +357,7 @@ export default function AiChatScreen() {
       dailyTarget: dailyAllowance > 0 ? dailyAllowance : undefined,
       todayYmd: toDateKey(new Date()),
       language,
+      confirmedBillKeys: confirmedBills,
     }),
     [
       saldosTransactions,
@@ -308,6 +368,7 @@ export default function AiChatScreen() {
       tagBudgetsByTagId,
       dailyAllowance,
       language,
+      confirmedBills,
     ],
   );
 
@@ -324,6 +385,14 @@ export default function AiChatScreen() {
   const activeProviderLabel = useMemo(() => {
     if (providerConfig.mode === 'offline' || providerConfig.provider === 'offline') {
       return t('aiChat.badge_offline');
+    }
+    if (providerConfig.mode === 'direct') {
+      if (providerConfig.provider !== 'custom' && !providerConfig.apiKey.trim()) {
+        return t('aichat_fix_badge_offline_no_key');
+      }
+      if (providerConfig.provider === 'custom' && !providerConfig.customEndpoint.trim()) {
+        return t('aichat_fix_badge_offline_no_endpoint');
+      }
     }
     const providerTitle =
       providerConfig.provider === 'google'
@@ -473,6 +542,27 @@ export default function AiChatScreen() {
     }
   }, [isSavingSettings, draftProvider, providerConfig.provider, providerConfig.apiKey, t]);
 
+  const triggerSaveToastClearance = useCallback((msgId: string) => {
+    setSaveToastClearance(true);
+    if (saveToastTimerRef.current !== null) {
+      clearTimeout(saveToastTimerRef.current);
+    }
+    saveToastTimerRef.current = setTimeout(() => {
+      saveToastTimerRef.current = null;
+      if (mountedRef.current) {
+        setSaveToastClearance(false);
+      }
+    }, 5200);
+    if (messagesRef.current[messagesRef.current.length - 1]?.id === msgId) {
+      if (scrollTimerRef.current !== null) {
+        clearTimeout(scrollTimerRef.current);
+      }
+      scrollTimerRef.current = setTimeout(() => {
+        listRef.current?.scrollToEnd({ animated: true });
+      }, 60);
+    }
+  }, []);
+
   const handleClearChat = useCallback(() => {
     chatEpochRef.current += 1;
     sendInFlightRef.current = false;
@@ -482,6 +572,11 @@ export default function AiChatScreen() {
     setBusyMsgIds({});
     setSimSelectionByMsgId({});
     setSelectedBillIdByMsgId({});
+    setSaveToastClearance(false);
+    if (saveToastTimerRef.current !== null) {
+      clearTimeout(saveToastTimerRef.current);
+      saveToastTimerRef.current = null;
+    }
     prevMsgCountRef.current = 0;
   }, []);
 
@@ -575,6 +670,7 @@ export default function AiChatScreen() {
           [msgId]: { status: 'saved', savedIds: createdIds },
         }));
         showToast({ message: t('aiChat.saved_toast') });
+        triggerSaveToastClearance(msgId);
       } catch {
         if (!mountedRef.current || chatEpochRef.current !== requestEpoch) return;
         showToast({ message: t('aiChat.save_error') });
@@ -585,13 +681,119 @@ export default function AiChatScreen() {
         }
       }
     },
-    [saveStateByMsgId, user, syncNow, t],
+    [saveStateByMsgId, user, syncNow, t, triggerSaveToastClearance],
+  );
+
+  const handleConfirmBillPaid = useCallback(
+    async (msgId: string, candidate: BillPaymentCandidate) => {
+      if (
+        actionBusyRef.current.has(msgId) ||
+        saveStateByMsgId[msgId]?.status === 'saved'
+      ) {
+        return;
+      }
+
+      const key = getBillCandidateConfirmationKey(candidate);
+      const requestEpoch = chatEpochRef.current;
+      actionBusyRef.current.add(msgId);
+      setBusyMsgIds((prev) => ({ ...prev, [msgId]: true }));
+
+      try {
+        await new Promise<void>((resolve, reject) => {
+          pendingBillConfirmOpsRef.current += 1;
+          billConfirmQueueRef.current = billConfirmQueueRef.current
+            .then(async () => {
+              const previousRaw = rawConfirmedBillsRef.current;
+              const prevMap = confirmedBillsRef.current;
+              const hadKey = Object.prototype.hasOwnProperty.call(prevMap, key);
+              if (hadKey) {
+                if (mountedRef.current && chatEpochRef.current === requestEpoch) {
+                  setSaveStateByMsgId((prev) => ({
+                    ...prev,
+                    [msgId]: { status: 'saved', savedIds: [], alreadyConfirmed: true },
+                  }));
+                  showToast({ message: t('aichat_fix_bill_already_paid') });
+                  triggerSaveToastClearance(msgId);
+                }
+                resolve();
+                return;
+              }
+
+              const todayKey = toDateKey(new Date());
+              const nextMap: Record<string, string> = {
+                ...prevMap,
+                [key]: todayKey,
+              };
+              const ninetyDaysAgoKey = toDateKey(subDays(new Date(), 90));
+              const serialized = serializeConfirmedBillsConfig(nextMap, ninetyDaysAgoKey);
+              const persistedMap = parseConfirmedBillsConfig(serialized);
+
+              rawConfirmedBillsRef.current = serialized;
+              confirmedBillsRef.current = persistedMap;
+
+              try {
+                await setConfigValue(CONFIRMED_BILLS_CONFIG_KEY, serialized, user?.id);
+              } catch (writeErr) {
+                rawConfirmedBillsRef.current = previousRaw;
+                confirmedBillsRef.current = prevMap;
+                throw writeErr;
+              }
+
+              if (user) {
+                void Promise.resolve(syncNow()).catch(() => {});
+              }
+
+              if (mountedRef.current && chatEpochRef.current === requestEpoch) {
+                const billTitle = candidate.title || t('upcoming.untitled_bill');
+                setSaveStateByMsgId((prev) => ({
+                  ...prev,
+                  [msgId]: {
+                    status: 'saved',
+                    savedIds: [],
+                    billConfirm: {
+                      key,
+                      previousRaw,
+                      writtenRaw: serialized,
+                      hadKey: false,
+                    },
+                  },
+                }));
+                showToast({
+                  message: interpolate(t('upcoming.marked_paid_toast'), { title: billTitle }),
+                });
+                triggerSaveToastClearance(msgId);
+              }
+              resolve();
+            })
+            .catch((err) => {
+              reject(err);
+            })
+            .finally(() => {
+              pendingBillConfirmOpsRef.current = Math.max(
+                0,
+                pendingBillConfirmOpsRef.current - 1,
+              );
+            });
+        });
+      } catch {
+        if (!mountedRef.current || chatEpochRef.current !== requestEpoch) return;
+        showToast({ message: t('aichat_fix_bill_confirm_error') });
+      } finally {
+        actionBusyRef.current.delete(msgId);
+        if (mountedRef.current && chatEpochRef.current === requestEpoch) {
+          setBusyMsgIds((prev) => ({ ...prev, [msgId]: false }));
+        }
+      }
+    },
+    [saveStateByMsgId, user, syncNow, t, triggerSaveToastClearance],
   );
 
   const handleUndoSaved = useCallback(
     async (msgId: string) => {
       const current = saveStateByMsgId[msgId];
-      if (!current || current.status !== 'saved' || current.savedIds.length === 0) return;
+      if (!current || current.status !== 'saved') return;
+      if (current.alreadyConfirmed) return;
+      if (!current.billConfirm && current.savedIds.length === 0) return;
       if (actionBusyRef.current.has(msgId)) return;
 
       const requestEpoch = chatEpochRef.current;
@@ -599,6 +801,66 @@ export default function AiChatScreen() {
       setBusyMsgIds((prev) => ({ ...prev, [msgId]: true }));
 
       try {
+        if (current.billConfirm) {
+          const snap = current.billConfirm;
+          await new Promise<void>((resolve, reject) => {
+            pendingBillConfirmOpsRef.current += 1;
+            billConfirmQueueRef.current = billConfirmQueueRef.current
+              .then(async () => {
+                const rollbackRaw = rawConfirmedBillsRef.current;
+                const rollbackMap = confirmedBillsRef.current;
+                let undoSerialized: string;
+                if (rawConfirmedBillsRef.current === snap.writtenRaw) {
+                  undoSerialized = snap.previousRaw;
+                } else {
+                  const restoredMap: Record<string, string> = { ...confirmedBillsRef.current };
+                  if (snap.hadKey && snap.previousValue) {
+                    restoredMap[snap.key] = snap.previousValue;
+                  } else {
+                    delete restoredMap[snap.key];
+                  }
+                  undoSerialized = serializeConfirmedBillsConfig(restoredMap);
+                }
+
+                rawConfirmedBillsRef.current = undoSerialized;
+                confirmedBillsRef.current = parseConfirmedBillsConfig(undoSerialized);
+
+                try {
+                  await setConfigValue(CONFIRMED_BILLS_CONFIG_KEY, undoSerialized, user?.id);
+                } catch (writeErr) {
+                  rawConfirmedBillsRef.current = rollbackRaw;
+                  confirmedBillsRef.current = rollbackMap;
+                  throw writeErr;
+                }
+
+                if (user) {
+                  void Promise.resolve(syncNow()).catch(() => {});
+                }
+
+                if (mountedRef.current && chatEpochRef.current === requestEpoch) {
+                  setSaveStateByMsgId((prev) => ({
+                    ...prev,
+                    [msgId]: { status: 'undone', savedIds: [] },
+                  }));
+                  showToast({ message: t('aichat_fix_bill_unconfirmed_toast') });
+                }
+                resolve();
+              })
+              .catch((err) => {
+                rawConfirmedBillsRef.current = latestDbRawConfirmedBillsRef.current;
+                confirmedBillsRef.current = latestDbConfirmedBillsRef.current;
+                reject(err);
+              })
+              .finally(() => {
+                pendingBillConfirmOpsRef.current = Math.max(
+                  0,
+                  pendingBillConfirmOpsRef.current - 1,
+                );
+              });
+          });
+          return;
+        }
+
         const deletedIds = await softDeleteActiveTransactions(current.savedIds);
         if (deletedIds.length > 0 && user) {
           void syncNow();
@@ -1196,6 +1458,13 @@ export default function AiChatScreen() {
     const saveState = saveStateByMsgId[msgId] ?? { status: 'idle', savedIds: [] };
     const isBusy = Boolean(busyMsgIds[msgId]);
     const isSaved = saveState.status === 'saved';
+    const activeConfirmKey = getBillCandidateConfirmationKey(activeCandidate);
+    const isActiveAlreadyConfirmed =
+      Boolean(saveState.alreadyConfirmed) ||
+      (!isSaved &&
+        saveState.status !== 'undone' &&
+        Object.prototype.hasOwnProperty.call(confirmedBills, activeConfirmKey));
+    const otherCandidates = candidates.filter((cand) => cand.id !== activeCandidate.id);
 
     const savedBg = compositeHex(successColor, colors.cardBg, 0.14);
     const savedFg = ensureBadgeTextTone(successColor, savedBg, isDark);
@@ -1218,11 +1487,13 @@ export default function AiChatScreen() {
           <Text style={[styles.cardSectionTitle, { color: colors.textSecondary }]}>
             {t('aiChat.bill_title')}
           </Text>
-          {saveState.status === 'saved' ? (
+          {isSaved || isActiveAlreadyConfirmed ? (
             <View style={[styles.statusChip, { backgroundColor: savedBg }]}>
               <Check size={12} color={savedFg} strokeWidth={2.5} />
               <Text style={[styles.statusChipText, { color: savedFg }]}>
-                {t('aiChat.saved_badge')}
+                {isActiveAlreadyConfirmed
+                  ? t('aichat_fix_bill_already_paid')
+                  : t('aiChat.saved_badge')}
               </Text>
             </View>
           ) : saveState.status === 'undone' ? (
@@ -1281,7 +1552,14 @@ export default function AiChatScreen() {
         ) : null}
 
         <View style={styles.cardActionRow}>
-          {isSaved ? (
+          {isActiveAlreadyConfirmed ? (
+            <View style={[styles.secondaryActionBtn, { backgroundColor: savedBg }]}>
+              <Check size={15} color={savedFg} strokeWidth={2.4} />
+              <Text style={[styles.secondaryActionBtnText, { color: savedFg }]}>
+                {t('aichat_fix_bill_already_paid')}
+              </Text>
+            </View>
+          ) : isSaved ? (
             <Pressable
               onPress={() => void handleUndoSaved(msgId)}
               disabled={isBusy}
@@ -1306,7 +1584,7 @@ export default function AiChatScreen() {
             </Pressable>
           ) : (
             <Pressable
-              onPress={() => void handleSaveDrafts(msgId, [activeCandidate.draft])}
+              onPress={() => void handleConfirmBillPaid(msgId, activeCandidate)}
               disabled={isBusy || activeCandidate.amount <= 0}
               accessibilityRole="button"
               accessibilityLabel={t('aiChat.bill_confirm_btn')}
@@ -1330,7 +1608,7 @@ export default function AiChatScreen() {
           )}
         </View>
 
-        {candidates.length > 1 && (
+        {otherCandidates.length > 0 && (
           <View
             style={[
               styles.altBillsWrap,
@@ -1341,37 +1619,34 @@ export default function AiChatScreen() {
               {t('aiChat.bill_alternatives')}
             </Text>
             <View style={styles.chipWrapRow}>
-              {candidates.map((cand) => {
-                const isSelected = cand.id === activeCandidate.id;
-                return (
-                  <Pressable
-                    key={cand.id}
-                    disabled={isSaved || isBusy}
-                    onPress={() =>
-                      setSelectedBillIdByMsgId((prev) => ({ ...prev, [msgId]: cand.id }))
-                    }
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: isSelected }}
-                    style={({ pressed }: WebPressableState) => [
-                      styles.altBillChip,
-                      {
-                        backgroundColor: isSelected ? colors.brandSoft : colors.surface,
-                        opacity: isSaved ? 0.5 : pressed ? 0.78 : 1,
-                      },
+              {otherCandidates.map((cand) => (
+                <Pressable
+                  key={cand.id}
+                  disabled={isSaved || isBusy}
+                  onPress={() =>
+                    setSelectedBillIdByMsgId((prev) => ({ ...prev, [msgId]: cand.id }))
+                  }
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: false }}
+                  style={({ pressed }: WebPressableState) => [
+                    styles.altBillChip,
+                    {
+                      backgroundColor: colors.surface,
+                      opacity: isSaved ? 0.5 : pressed ? 0.78 : 1,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.altBillChipText,
+                      { color: colors.textPrimary },
                     ]}
+                    numberOfLines={1}
                   >
-                    <Text
-                      style={[
-                        styles.altBillChipText,
-                        { color: isSelected ? colors.brandText : colors.textPrimary },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {`${cand.title} · ${formatMoney(cand.amount, language)}`}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+                    {`${cand.title} · ${formatMoney(cand.amount, language)}`}
+                  </Text>
+                </Pressable>
+              ))}
             </View>
           </View>
         )}
@@ -1464,9 +1739,11 @@ export default function AiChatScreen() {
       busyMsgIds,
       simSelectionByMsgId,
       selectedBillIdByMsgId,
+      confirmedBills,
       tagById,
       openSettingsModal,
       handleSaveDrafts,
+      handleConfirmBillPaid,
       handleUndoSaved,
       t,
     ],
@@ -1622,7 +1899,10 @@ export default function AiChatScreen() {
             keyExtractor={(item) => item.id}
             renderItem={renderMessage}
             style={styles.flex1}
-            contentContainerStyle={styles.listContent}
+            contentContainerStyle={[
+              styles.listContent,
+              saveToastClearance && styles.listContentToastClearance,
+            ]}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="on-drag"
             onContentSizeChange={handleContentSizeChange}
@@ -1994,6 +2274,7 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     fontSize: 18,
+    lineHeight: 24,
     fontWeight: '700',
   },
   headerSubtitle: {
@@ -2070,6 +2351,9 @@ const styles = StyleSheet.create({
     paddingTop: 16,
     paddingBottom: 16,
     gap: 14,
+  },
+  listContentToastClearance: {
+    paddingBottom: 96,
   },
   userMsgWrap: {
     alignItems: 'flex-end',

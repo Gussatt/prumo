@@ -29,7 +29,7 @@ import {
   resolveTagAndCard,
   type ExtractedPurchaseItem,
 } from './telegramReceipt';
-import { aggregateUpcomingBills } from './upcomingBills';
+import { aggregateUpcomingBills, makeBillConfirmationKey } from './upcomingBills';
 
 export type AiLanguage = 'pt' | 'en';
 export type AiTransactionType = Transaction['type'];
@@ -45,6 +45,7 @@ export interface AiAssistantContext {
   startingBalance?: number;
   todayYmd?: string;
   language?: AiLanguage;
+  confirmedBillKeys?: Readonly<Record<string, string>> | ReadonlySet<string>;
 }
 
 export type AiAssistantIntent =
@@ -495,12 +496,43 @@ export function computeSafeToSpendToday(ctx: AiAssistantContext): SafeToSpendSum
   );
   const activeCards = getActiveCreditCards(ctx.creditCards);
 
-  // Today's actual spending (based on transaction date, before cycle shifting)
+  // Upcoming bills due from today through end of month (computed first to prevent
+  // double-counting bills due today in both spentToday and upcomingBillsRemainingTotal).
+  const upcomingSummary = aggregateUpcomingBills({
+    transactions: activeTxs,
+    creditCards: activeCards,
+    today: anchorDate,
+    windowDays: daysRemainingAfterToday,
+    confirmedBillKeys: ctx.confirmedBillKeys,
+  });
+  const upcomingBillsRemainingTotalCents = toPositiveCents(upcomingSummary.totalAmount);
+  const upcomingBillsCount = upcomingSummary.items.filter(
+    (item) => toPositiveCents(item.amount) > 0,
+  ).length;
+  const upcomingDueTodaySourceIds = new Set<string>();
+  for (const item of upcomingSummary.items) {
+    if (
+      item.dueDateKey === todayYmd &&
+      item.sourceId &&
+      toPositiveCents(item.amount) > 0 &&
+      (item.kind === 'recurring' || item.kind === 'installment')
+    ) {
+      upcomingDueTodaySourceIds.add(item.sourceId);
+    }
+  }
+
+  // Today's actual spending (based on transaction date, before cycle shifting),
+  // excluding unpaid recurring/installment bills due today that are already in Contas restantes.
   const todayExpanded = expandRecurringTransactions(activeTxs, anchorDate, anchorDate);
   let spentTodayCents = 0;
   for (const tx of todayExpanded) {
     if (!isSpendingOutflowType(tx.type)) continue;
     if (getDateKey(tx.date) !== todayYmd) continue;
+    if (
+      tx.sourceId && upcomingDueTodaySourceIds.has(tx.sourceId)
+    ) {
+      continue;
+    }
     spentTodayCents = safeAddCents(spentTodayCents, toPositiveCents(tx.amount));
   }
 
@@ -524,7 +556,9 @@ export function computeSafeToSpendToday(ctx: AiAssistantContext): SafeToSpendSum
     } else if (isCashOutflowType(tx.type)) {
       currentMonthOutflowCents = safeAddCents(currentMonthOutflowCents, cents);
       if (txKey === todayYmd && isSpendingOutflowType(tx.type)) {
-        spentTodayInMonthCents = safeAddCents(spentTodayInMonthCents, cents);
+        if (!(tx.sourceId && upcomingDueTodaySourceIds.has(tx.sourceId))) {
+          spentTodayInMonthCents = safeAddCents(spentTodayInMonthCents, cents);
+        }
       }
     }
   }
@@ -534,18 +568,6 @@ export function computeSafeToSpendToday(ctx: AiAssistantContext): SafeToSpendSum
   const projectedMonthEndBalanceCents = Number.isSafeInteger(rawProjectedCents)
     ? rawProjectedCents
     : 0;
-
-  // Upcoming bills due from today through end of month
-  const upcomingSummary = aggregateUpcomingBills({
-    transactions: activeTxs,
-    creditCards: activeCards,
-    today: anchorDate,
-    windowDays: daysRemainingAfterToday,
-  });
-  const upcomingBillsRemainingTotalCents = toPositiveCents(upcomingSummary.totalAmount);
-  const upcomingBillsCount = upcomingSummary.items.filter(
-    (item) => toPositiveCents(item.amount) > 0,
-  ).length;
 
   // Daily target: explicit ctx.dailyTarget > active budgetCategories > derived from month balance
   let explicitDailyTargetCents = 0;
@@ -895,6 +917,17 @@ function extractBillQueryAndAmount(text: string): {
   return { query: cleaned, amountOverride };
 }
 
+function isBillConfirmedKey(
+  key: string,
+  confirmed?: Readonly<Record<string, string>> | ReadonlySet<string>,
+): boolean {
+  if (!confirmed) return false;
+  if (confirmed instanceof Set) return confirmed.has(key);
+  if (!Object.prototype.hasOwnProperty.call(confirmed, key)) return false;
+  const val = (confirmed as Readonly<Record<string, string>>)[key];
+  return typeof val === 'string' ? val.trim().length > 0 : Boolean(val);
+}
+
 /**
  * Match a natural-language bill payment confirmation ("paguei a Claro agora")
  * against upcoming/overdue recurring bills, installments, and credit cards.
@@ -920,13 +953,16 @@ export function matchBillPaymentIntent(
       ? parseSafeAmount(explicitAmountOverride)
       : extracted.amountOverride;
 
-  // Look back 15 days (overdue) and forward 30 days (upcoming)
+  // Look back 15 days (including recently overdue card statements) and forward 30 days.
+  // Filter confirmed bills explicitly via makeBillConfirmationKey so overdue, due-today,
+  // and already-confirmed upcoming items are all excluded consistently.
   const lookbackStart = toLocalNoonDate(addDays(anchorDate, -15));
   const summary = aggregateUpcomingBills({
     transactions: activeTxs,
     creditCards: activeCards,
     today: lookbackStart,
     windowDays: 45,
+    confirmedBillKeys: ctx.confirmedBillKeys,
   });
 
   // Deduplicate recurring/card bills by source key, preferring closest due date to today
@@ -946,17 +982,26 @@ export function matchBillPaymentIntent(
   };
 
   for (const item of summary.items) {
+    const confirmKey = makeBillConfirmationKey({
+      kind: item.kind,
+      sourceId: item.kind === 'card_due' ? undefined : item.sourceId,
+      cardId: item.cardId,
+      dueDateKey: item.dueDateKey,
+    });
+    if (isBillConfirmedKey(confirmKey, ctx.confirmedBillKeys)) {
+      continue;
+    }
+
     const dueDate = parseDateKey(item.dueDateKey);
     const daysUntil = Number.isNaN(dueDate.getTime())
       ? item.daysUntil
       : differenceInCalendarDays(dueDate, anchorDate);
     const overdue = daysUntil < 0;
-    const resolvedAmount = amountOverride ?? item.amount;
     const title = item.title || item.cardName || '';
     if (!title) continue;
 
-    // For card_due with 0 rolled-up charges and no amountOverride, check open statement
-    let effectiveAmount = resolvedAmount;
+    // Keep each candidate's real amount; amountOverride is applied only to bestMatch below.
+    let effectiveAmount = item.amount;
     if (item.kind === 'card_due' && effectiveAmount <= 0 && item.cardId) {
       const card = activeCards.find((c) => c.id === item.cardId);
       if (card) {
@@ -1032,11 +1077,18 @@ export function matchBillPaymentIntent(
       transactions: activeTxs,
       today: anchorDate,
     });
-    const stmtAmount =
-      amountOverride ?? (stmt.closedStatement?.total || stmt.openStatement.total || 0);
+    const stmtAmount = stmt.closedStatement?.total || stmt.openStatement.total || 0;
     const score = query ? scoreBillMatch(query, normalizeText(card.name)) : 0;
     const dueDateKey = stmt.dueCountdown?.dateKey ?? todayYmd;
     const daysUntil = stmt.dueCountdown?.daysUntil ?? 0;
+    const cardConfirmKey = makeBillConfirmationKey({
+      kind: 'card_due',
+      cardId: card.id,
+      dueDateKey,
+    });
+    if (isBillConfirmedKey(cardConfirmKey, ctx.confirmedBillKeys)) {
+      continue;
+    }
 
     deduped.set(dedupKey, {
       id: `card_due__${card.id}`,
@@ -1074,13 +1126,32 @@ export function matchBillPaymentIntent(
     });
 
   const top = candidates[0] ?? null;
-  const matched = Boolean(top && top.score >= 50 && top.amount > 0);
+  const matched = Boolean(
+    top && top.score >= 50 && (top.amount > 0 || (amountOverride !== null && amountOverride > 0)),
+  );
+
+  // Apply explicit amountOverride strictly to the matched bestMatch candidate so
+  // unrelated alternative bill candidates keep their real amounts.
+  const sliced = candidates.slice(0, 5);
+  let bestMatch: BillPaymentCandidate | null = null;
+  if (matched && top) {
+    if (amountOverride !== null && amountOverride > 0) {
+      bestMatch = {
+        ...top,
+        amount: amountOverride,
+        draft: { ...top.draft, amount: amountOverride },
+      };
+      sliced[0] = bestMatch;
+    } else {
+      bestMatch = top;
+    }
+  }
 
   return {
     matched,
     query,
-    bestMatch: matched ? top : null,
-    candidates: candidates.slice(0, 5),
+    bestMatch,
+    candidates: sliced,
   };
 }
 
@@ -1500,9 +1571,9 @@ function formatBillMatchReply(
   if (match.matched && match.bestMatch) {
     const b = match.bestMatch;
     if (lang === 'en') {
-      return `Found "${b.title}" (${formatCurrency(b.amount, 'en')}, due ${b.dueDateKey}). Tap confirm below to record this payment.`;
+      return `Found "${b.title}" (${formatCurrency(b.amount, 'en')}, due ${b.dueDateKey}). Tap confirm below to mark it as paid.`;
     }
-    return `Encontrei "${b.title}" (${formatCurrency(b.amount, 'pt')}, vencimento ${b.dueDateKey}). Toque em confirmar abaixo para lançar o pagamento.`;
+    return `Encontrei "${b.title}" (${formatCurrency(b.amount, 'pt')}, vencimento ${b.dueDateKey}). Toque em confirmar abaixo para marcar como paga.`;
   }
 
   if (lang === 'en') {
@@ -1709,6 +1780,7 @@ export function buildAiChatSystemPrompt(ctx: AiAssistantContext): string {
     creditCards: activeCards,
     today: resolveAnchorDate(ctx.todayYmd),
     windowDays: 30,
+    confirmedBillKeys: ctx.confirmedBillKeys,
   });
 
   const tagNames =

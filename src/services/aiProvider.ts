@@ -11,6 +11,9 @@ import {
 
 export const AI_PROVIDER_STORAGE_KEY = '@prumo_ai_provider_v1';
 export const AI_REQUEST_TIMEOUT_MS = 25_000;
+export const AI_RETRY_DELAY_MS = 600;
+const MAX_RETRY_DELAY_MS = 5_000;
+const RETRYABLE_HTTP_STATUSES = new Set([429, 502, 503, 504]);
 
 export type AiProviderId = 'google' | 'openai' | 'anthropic' | 'custom' | 'offline';
 export type AiConnectionMode = 'direct' | 'cloud_proxy' | 'offline';
@@ -45,6 +48,7 @@ export interface SendAiChatMessageParams {
   config?: Partial<AiProviderConfig>;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  retryDelayMs?: number;
   accessToken?: string;
   supabaseUrl?: string;
   supabaseAnonKey?: string;
@@ -535,6 +539,32 @@ class HttpStatusError extends Error {
 
 class InvalidAiResponseError extends Error {}
 
+function isRetryableHttpError(err: unknown): boolean {
+  return err instanceof HttpStatusError && RETRYABLE_HTTP_STATUSES.has(err.status);
+}
+
+function waitMs(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function executeWithSingleRetry<T>(
+  operation: () => Promise<T>,
+  retryDelayMs: number,
+): Promise<T> {
+  try {
+    return await operation();
+  } catch (err) {
+    if (!isRetryableHttpError(err)) {
+      throw err;
+    }
+    await waitMs(retryDelayMs);
+    return await operation();
+  }
+}
+
 function buildFallbackResult(params: {
   message: string;
   context: AiAssistantContext;
@@ -753,42 +783,16 @@ export async function sendAiChatMessage(
   }
 
   const secrets = [apiKey];
+  const retryDelayMs =
+    typeof params.retryDelayMs === 'number' &&
+    Number.isFinite(params.retryDelayMs) &&
+    params.retryDelayMs >= 0
+      ? Math.min(MAX_RETRY_DELAY_MS, params.retryDelayMs)
+      : AI_RETRY_DELAY_MS;
 
   try {
-    let rawText: string;
-
-    if (provider === 'google') {
-      rawText = await callGoogleGemini({
-        model,
-        apiKey,
-        systemPrompt,
-        history,
-        message: params.message,
-        fetchImpl,
-        timeoutMs,
-      });
-    } else if (provider === 'openai') {
-      rawText = await callOpenAiCompatible({
-        endpoint: 'https://api.openai.com/v1/chat/completions',
-        model,
-        apiKey,
-        systemPrompt,
-        history,
-        message: params.message,
-        fetchImpl,
-        timeoutMs,
-      });
-    } else if (provider === 'anthropic') {
-      rawText = await callAnthropic({
-        model,
-        apiKey,
-        systemPrompt,
-        history,
-        message: params.message,
-        fetchImpl,
-        timeoutMs,
-      });
-    } else {
+    let customUrl: string | null = null;
+    if (provider === 'custom') {
       const check = validateCustomEndpointUrl(customEndpoint);
       if (!check.valid || !check.normalizedUrl) {
         return buildFallbackResult({
@@ -802,8 +806,46 @@ export async function sendAiChatMessage(
           secrets,
         });
       }
-      rawText = await callOpenAiCompatible({
-        endpoint: check.normalizedUrl,
+      customUrl = check.normalizedUrl;
+    }
+
+    const rawText = await executeWithSingleRetry(async () => {
+      if (provider === 'google') {
+        return callGoogleGemini({
+          model,
+          apiKey,
+          systemPrompt,
+          history,
+          message: params.message,
+          fetchImpl,
+          timeoutMs,
+        });
+      }
+      if (provider === 'openai') {
+        return callOpenAiCompatible({
+          endpoint: 'https://api.openai.com/v1/chat/completions',
+          model,
+          apiKey,
+          systemPrompt,
+          history,
+          message: params.message,
+          fetchImpl,
+          timeoutMs,
+        });
+      }
+      if (provider === 'anthropic') {
+        return callAnthropic({
+          model,
+          apiKey,
+          systemPrompt,
+          history,
+          message: params.message,
+          fetchImpl,
+          timeoutMs,
+        });
+      }
+      return callOpenAiCompatible({
+        endpoint: customUrl as string,
         model,
         apiKey,
         systemPrompt,
@@ -812,7 +854,7 @@ export async function sendAiChatMessage(
         fetchImpl,
         timeoutMs,
       });
-    }
+    }, retryDelayMs);
 
     const reply = parseAiChatStructuredResponse(rawText, params.context);
     return {
