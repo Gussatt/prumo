@@ -843,7 +843,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                               numberOfLines={1}
                               style={[styles.metaText, { color: colors.textSecondary }]}
                             >
-                              · {quickAddPreview.cardName}
+                              {quickAddPreview.cardName}
                             </Text>
                           ) : null}
                           {quickAddPreview.installments &&
@@ -867,7 +867,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                             </View>
                           ) : null}
                           <Text style={[styles.metaText, { color: colors.textMuted }]}>
-                            · {t('search.quick_add_today')}
+                            {t('search.quick_add_today')}
                           </Text>
                         </View>
                       </View>
@@ -989,7 +989,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                               numberOfLines={1}
                               style={[styles.metaText, { color: colors.textSecondary }]}
                             >
-                              · {hit.cardName}
+                              {hit.cardName}
                             </Text>
                           ) : null}
                         </View>

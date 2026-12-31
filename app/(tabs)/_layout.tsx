@@ -140,6 +140,7 @@ export default function TabLayout() {
   });
 
   const isDesktop = width >= DESKTOP_BREAKPOINT;
+  const isUltraNarrow = width < 360;
   const bottomPad = Math.max(insets.bottom, 8);
 
   const openQuickAdd = useCallback(() => {
@@ -600,7 +601,25 @@ export default function TabLayout() {
                 },
             tabBarActiveTintColor: colors.brandText,
             tabBarInactiveTintColor: colors.textMuted,
-            tabBarLabelStyle: { fontSize: 11.5, fontWeight: '700' },
+            tabBarLabelStyle: {
+              fontSize: isUltraNarrow ? 10 : 11.5,
+              fontWeight: '700',
+              letterSpacing: isUltraNarrow ? -0.2 : 0,
+            },
+            tabBarLabel: ({ color, children }) => (
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.8}
+                style={[
+                  styles.tabBarLabelText,
+                  isUltraNarrow && styles.tabBarLabelTextNarrow,
+                  { color },
+                ]}
+              >
+                {children}
+              </Text>
+            ),
           }}
         >
           <Tabs.Screen
@@ -823,6 +842,16 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     width: 48,
     height: 32,
+  },
+  tabBarLabelText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  tabBarLabelTextNarrow: {
+    fontSize: 10,
+    letterSpacing: -0.2,
+    marginHorizontal: -4,
   },
   topActiveBar: {
     position: 'absolute',

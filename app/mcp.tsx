@@ -14,9 +14,11 @@ import {
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { format } from 'date-fns';
+import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import {
   ArrowLeft,
   Check,
+  ChevronRight,
   Copy,
   KeyRound,
   Plug,
@@ -63,7 +65,7 @@ import {
   type McpTokenInfo,
   type McpTransactionType,
 } from '../src/services/mcpTokens';
-import { parseQuickTextPurchase, resolveTagAndCard } from '../src/utils/telegramReceipt';
+import { parseMcpQuickTextItems } from '../src/utils/mcpIngestion';
 import { parsePastedReceiptText } from '../src/utils/receiptTextParser';
 import {
   BankImportError,
@@ -202,6 +204,10 @@ export default function McpConnectScreen() {
   // Client setup state (works logged-in or logged-out)
   const [transportMode, setTransportMode] = useState<McpTransportMode>('remote_http');
   const [selectedClient, setSelectedClient] = useState<McpClientId>('claude_desktop');
+  const codeScrollRef = useRef<ScrollView>(null);
+  const [codeContainerWidth, setCodeContainerWidth] = useState(0);
+  const [codeContentWidth, setCodeContentWidth] = useState(0);
+  const [codeScrollX, setCodeScrollX] = useState(0);
 
   // Offline AI Parser Playground state
   const [playgroundMode, setPlaygroundMode] = useState<PlaygroundMode>('quick');
@@ -209,6 +215,10 @@ export default function McpConnectScreen() {
 
   const successColor = isDark ? colors.greenDark : colors.green;
   const dangerColor = isDark ? colors.redDark : colors.red;
+  const isCodeOverflowing =
+    codeContainerWidth > 0 && codeContentWidth > codeContainerWidth + 4;
+  const canScrollCodeRight =
+    isCodeOverflowing && codeScrollX + codeContainerWidth < codeContentWidth - 4;
 
   const endpointUrl = useMemo(
     () => buildMcpEndpointUrl(process.env.EXPO_PUBLIC_SUPABASE_URL),
@@ -493,20 +503,45 @@ export default function McpConnectScreen() {
     const todayYmd = toDateKey(new Date());
 
     if (playgroundMode === 'quick') {
-      const parsed = parseQuickTextPurchase(trimmed, { todayYmd, defaultType: 'daily' });
-      if (!parsed) return { kind: 'no_match' as const };
-      const resolved = resolveTagAndCard(parsed, { tags, tagKeywords, creditCards });
+      const parsedItems = parseMcpQuickTextItems(trimmed, {
+        todayYmd,
+        defaultType: 'daily',
+        tags,
+        tagKeywords,
+        creditCards,
+      });
+      if (parsedItems.length === 0) return { kind: 'no_match' as const };
+      if (parsedItems.length === 1) {
+        const first = parsedItems[0];
+        return {
+          kind: 'single' as const,
+          item: {
+            amount: first.amount,
+            description: first.description,
+            dateYmd: first.dateYmd,
+            type: first.type,
+            tagName: first.tagName,
+            cardName: first.cardName,
+            installments: first.installments,
+          },
+        };
+      }
+      const totalCents = parsedItems.reduce(
+        (sum, entry) => sum + Math.round(entry.amount * 100),
+        0,
+      );
       return {
-        kind: 'single' as const,
-        item: {
-          amount: parsed.amount,
-          description: parsed.description,
-          dateYmd: parsed.date,
-          type: resolved.resolvedType,
-          tagName: resolved.tagName,
-          cardName: resolved.cardName,
-          installments: parsed.installments ?? null,
-        },
+        kind: 'multiple' as const,
+        totalAmount: totalCents / 100,
+        items: parsedItems.map((entry) => ({
+          amount: entry.amount,
+          description: entry.description,
+          dateYmd: entry.dateYmd,
+          type: entry.type,
+          tagName: entry.tagName,
+          cardName: entry.cardName,
+          installments: entry.installments,
+        })),
       };
     }
 
@@ -879,7 +914,11 @@ export default function McpConnectScreen() {
               return (
                 <Pressable
                   key={mode}
-                  onPress={() => setTransportMode(mode)}
+                  onPress={() => {
+                    setTransportMode(mode);
+                    setCodeScrollX(0);
+                    codeScrollRef.current?.scrollTo({ x: 0, animated: false });
+                  }}
                   accessibilityRole="button"
                   accessibilityState={{ selected: active }}
                   style={({ pressed }) => [
@@ -910,7 +949,11 @@ export default function McpConnectScreen() {
               return (
                 <Pressable
                   key={client.id}
-                  onPress={() => setSelectedClient(client.id)}
+                  onPress={() => {
+                    setSelectedClient(client.id);
+                    setCodeScrollX(0);
+                    codeScrollRef.current?.scrollTo({ x: 0, animated: false });
+                  }}
                   accessibilityRole="button"
                   accessibilityState={{ selected: active }}
                   style={({ pressed }) => [
@@ -941,21 +984,53 @@ export default function McpConnectScreen() {
           )}
 
           <View
+            onLayout={(e) => setCodeContainerWidth(e.nativeEvent.layout.width)}
             style={[
               styles.codeBoxScrollWrap,
               { backgroundColor: colors.surface, marginTop: 12 },
             ]}
           >
             <ScrollView
+              ref={codeScrollRef}
               horizontal
               showsHorizontalScrollIndicator
+              persistentScrollbar
+              scrollEventThrottle={32}
+              onContentSizeChange={(w) => setCodeContentWidth(w)}
+              onScroll={(e) => setCodeScrollX(e.nativeEvent.contentOffset.x)}
               contentContainerStyle={styles.codeScrollContent}
             >
               <Text selectable style={[styles.monoText, { color: colors.textPrimary }]}>
                 {clientSnippet}
               </Text>
             </ScrollView>
+            {canScrollCodeRight && (
+              <View pointerEvents="none" style={styles.codeFadeRight}>
+                <Svg
+                  width={32}
+                  height="100%"
+                  viewBox="0 0 32 100"
+                  preserveAspectRatio="none"
+                >
+                  <Defs>
+                    <LinearGradient id="mcpCodeFadeRight" x1="0" y1="0" x2="1" y2="0">
+                      <Stop offset="0" stopColor={colors.surface} stopOpacity="0" />
+                      <Stop offset="1" stopColor={colors.surface} stopOpacity="1" />
+                    </LinearGradient>
+                  </Defs>
+                  <Rect x={0} y={0} width={32} height={100} fill="url(#mcpCodeFadeRight)" />
+                </Svg>
+              </View>
+            )}
           </View>
+          {isCodeOverflowing && (
+            <View style={styles.codeScrollHintRow}>
+              <Text style={[styles.codeScrollHintText, { color: colors.textSecondary }]}>
+                {t('ui_qa_mcp_scroll_hint')}
+              </Text>
+              <ChevronRight size={13} color={colors.textSecondary} />
+            </View>
+          )}
 
           <Pressable
             onPress={() =>
@@ -1126,6 +1201,98 @@ export default function McpConnectScreen() {
                         </Text>
                       </View>
                     )}
+                </View>
+              </View>
+            ) : playgroundResult.kind === 'multiple' ? (
+              <View style={styles.previewContent}>
+                <View style={styles.multiHeaderRow}>
+                  {renderSoftChip(
+                    interpolate(t('ui_qa_mcp_items_many'), {
+                      count: playgroundResult.items.length,
+                    }),
+                    colors.brandText,
+                  )}
+                  <Text style={[styles.previewAmount, { color: colors.textPrimary }]}>
+                    {formatMoney(playgroundResult.totalAmount, language)}
+                  </Text>
+                </View>
+
+                <View style={styles.multiList}>
+                  {playgroundResult.items.map((item, idx) => (
+                    <View
+                      key={`${item.description}-${item.dateYmd}-${item.amount}-${idx}`}
+                      style={[
+                        styles.multiItem,
+                        {
+                          borderTopColor: colors.border,
+                          borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                        },
+                      ]}
+                    >
+                      <View style={styles.previewTopRow}>
+                        <Text
+                          style={[styles.rowTitle, { color: colors.textPrimary, flex: 1 }]}
+                          numberOfLines={2}
+                        >
+                          {item.description}
+                        </Text>
+                        <Text style={[styles.stmtAmount, { color: colors.textPrimary }]}>
+                          {formatMoney(item.amount, language)}
+                        </Text>
+                      </View>
+
+                      <View style={styles.previewGrid}>
+                        <View style={styles.previewCell}>
+                          <Text style={[styles.metaLabel, { color: colors.textMuted }]}>
+                            {t('mcp.playground_field_type')}
+                          </Text>
+                          <Text style={[styles.metaValue, { color: colors.textPrimary }]}>
+                            {getTypeLabel(item.type)}
+                          </Text>
+                        </View>
+                        <View style={styles.previewCell}>
+                          <Text style={[styles.metaLabel, { color: colors.textMuted }]}>
+                            {t('mcp.playground_field_date')}
+                          </Text>
+                          <Text
+                            style={[styles.metaValue, styles.tabularText, { color: colors.textPrimary }]}
+                          >
+                            {formatPlaygroundDate(item.dateYmd, language)}
+                          </Text>
+                        </View>
+                        <View style={styles.previewCell}>
+                          <Text style={[styles.metaLabel, { color: colors.textMuted }]}>
+                            {t('mcp.playground_field_tag')}
+                          </Text>
+                          <Text style={[styles.metaValue, { color: colors.textPrimary }]}>
+                            {item.tagName || t('mcp.playground_untagged')}
+                          </Text>
+                        </View>
+                        {Boolean(item.cardName) && (
+                          <View style={styles.previewCell}>
+                            <Text style={[styles.metaLabel, { color: colors.textMuted }]}>
+                              {t('mcp.playground_field_card')}
+                            </Text>
+                            <Text style={[styles.metaValue, { color: colors.textPrimary }]}>
+                              {item.cardName}
+                            </Text>
+                          </View>
+                        )}
+                        {item.installments != null && item.installments >= 2 && (
+                          <View style={styles.previewCell}>
+                            <Text style={[styles.metaLabel, { color: colors.textMuted }]}>
+                              {t('mcp.playground_field_installments')}
+                            </Text>
+                            <Text
+                              style={[styles.metaValue, styles.tabularText, { color: colors.textPrimary }]}
+                            >
+                              {item.installments}x
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                    </View>
+                  ))}
                 </View>
               </View>
             ) : (
@@ -1637,12 +1804,32 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   codeBoxScrollWrap: {
+    position: 'relative',
     borderRadius: 8,
     overflow: 'hidden',
     minWidth: 0,
   },
   codeScrollContent: {
     padding: 12,
+    paddingRight: 28,
+  },
+  codeFadeRight: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    width: 32,
+  },
+  codeScrollHintRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 2,
+    marginTop: 6,
+  },
+  codeScrollHintText: {
+    fontSize: 11,
+    fontWeight: '600',
   },
   rawTokenWrap: {
     flexShrink: 1,
@@ -1805,6 +1992,19 @@ const styles = StyleSheet.create({
   },
   stmtList: {
     marginTop: 4,
+  },
+  multiHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  multiList: {
+    marginTop: 2,
+  },
+  multiItem: {
+    paddingVertical: 10,
+    gap: 8,
   },
   stmtRow: {
     flexDirection: 'row',

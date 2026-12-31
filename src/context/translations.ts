@@ -1415,6 +1415,10 @@ export const translations = {
     'safe_spend.a11y_bar_deficit': 'Atenção: déficit previsto de {amount}, janela {window}. Toque para ver detalhes.',
     'safe_spend.a11y_obligation': '{title}, {kind} em {date}, {amount}',
     'safe_spend.a11y_obligation_today': '{title}, {kind} hoje, {amount}',
+    // UI & MCP QA polish
+    'ui_qa_mcp_items_many': '{count} lançamentos',
+    'ui_qa_mcp_scroll_hint': 'Deslize para o lado para ver o JSON completo',
+    'ui_qa_tags_tx_count_one': 'movimentação',
   },
   en: {
     // Tabs
@@ -2827,6 +2831,10 @@ export const translations = {
     'safe_spend.a11y_bar_deficit': 'Warning: projected deficit of {amount}, window {window}. Tap for breakdown.',
     'safe_spend.a11y_obligation': '{title}, {kind} on {date}, {amount}',
     'safe_spend.a11y_obligation_today': '{title}, {kind} today, {amount}',
+    // UI & MCP QA polish
+    'ui_qa_mcp_items_many': '{count} transactions',
+    'ui_qa_mcp_scroll_hint': 'Scroll sideways for full JSON',
+    'ui_qa_tags_tx_count_one': 'transaction',
   },
 } as const;
 
