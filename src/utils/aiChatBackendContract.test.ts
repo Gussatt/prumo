@@ -443,4 +443,83 @@ describe('prumo-ai-chat runtime contract checks', () => {
       'leak [REDACTED]',
     );
   });
+
+  it('maps deprecated Google models to gemini-3.5-flash-lite', async () => {
+    const geminiFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            { content: { parts: [{ text: '{"intent":"help","message":"ok"}' }] } },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const res = await edge.handlePrumoAiChatRequest(
+      new Request('https://edge.local/prumo-ai-chat', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer valid-token' },
+        body: JSON.stringify({
+          message: 'oi',
+          provider: 'google',
+          model: 'gemini-2.5-flash-lite',
+        }),
+      }),
+      makeDeps({ fetchImpl: geminiFetch as unknown as typeof fetch }),
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      ok: true,
+      provider: 'google',
+      model: 'gemini-3.5-flash-lite',
+    });
+    const [url] = geminiFetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',
+    );
+  });
+
+  it('retries once with gemini-3.5-flash-lite when a custom Google model returns upstream HTTP 404', async () => {
+    let calls = 0;
+    const geminiFetch = vi.fn(async (input: RequestInfo | URL) => {
+      calls += 1;
+      const u = String(input);
+      if (calls === 1) {
+        expect(u).toContain('/models/gemini-custom-old:generateContent');
+        return new Response('not found', { status: 404 });
+      }
+      expect(u).toContain('/models/gemini-3.5-flash-lite:generateContent');
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            { content: { parts: [{ text: '{"intent":"help","message":"ok fallback"}' }] } },
+          ],
+        }),
+        { status: 200 },
+      );
+    });
+
+    const res = await edge.handlePrumoAiChatRequest(
+      new Request('https://edge.local/prumo-ai-chat', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer valid-token' },
+        body: JSON.stringify({
+          message: 'oi',
+          provider: 'google',
+          model: 'gemini-custom-old',
+        }),
+      }),
+      makeDeps({ fetchImpl: geminiFetch as unknown as typeof fetch }),
+    );
+
+    expect(res.status).toBe(200);
+    expect(calls).toBe(2);
+    expect(await res.json()).toMatchObject({
+      ok: true,
+      provider: 'google',
+      model: 'gemini-3.5-flash-lite',
+    });
+  });
 });

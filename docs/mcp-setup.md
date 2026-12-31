@@ -31,10 +31,10 @@ This creates:
 ```bash
 npx supabase functions deploy prumo-mcp --no-verify-jwt
 # Companion Cloud Synced proxy for in-app /ai-chat (requires GEMINI_API_KEY secret; defaults to gemini-3.5-flash-lite):
-npx supabase functions deploy prumo-ai-chat
+npx supabase functions deploy prumo-ai-chat --no-verify-jwt
 ```
 
-> **Note:** `--no-verify-jwt` is required on `prumo-mcp` because external MCP clients authenticate with scoped `prm_...` Bearer tokens validated against `public.mcp_tokens.token_hash`, not Supabase user JWTs.
+> **Note:** `--no-verify-jwt` is required on `prumo-mcp` because external MCP clients authenticate with scoped `prm_...` Bearer tokens validated against `public.mcp_tokens.token_hash`, not Supabase user JWTs. It is also required on `prumo-ai-chat` so the gateway passes asymmetric ES256 user JWTs through to `supabase.auth.getUser(accessToken)` inside the function.
 
 ### Step 3: Generate a scoped token in Prumo
 1. Open **Prumo → `/menu` → MCP / AI Agents** (route `/mcp`; PT-BR: **MCP / Agentes de IA**).

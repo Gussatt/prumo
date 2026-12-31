@@ -78,6 +78,15 @@ const DEFAULT_MODELS: Record<AiProviderId, string> = {
   offline: 'local-rules-v1',
 };
 
+const DEPRECATED_GOOGLE_MODELS = new Set([
+  'gemini-1.5-flash',
+  'gemini-1.5-pro',
+  'gemini-2.0-flash',
+  'gemini-2.0-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+]);
+
 export const DEFAULT_AI_PROVIDER_CONFIG: AiProviderConfig = {
   mode: 'direct',
   provider: 'google',
@@ -194,9 +203,12 @@ function sanitizeConfig(raw: Partial<AiProviderConfig> | null | undefined): AiPr
   }
 
   const rawModel = typeof raw?.model === 'string' ? raw.model.trim() : '';
-  const model = isValidModelName(rawModel)
-    ? rawModel
-    : getDefaultModelForProvider(provider);
+  const isDeprecatedGoogleModel =
+    provider === 'google' && DEPRECATED_GOOGLE_MODELS.has(rawModel.toLowerCase());
+  const model =
+    isValidModelName(rawModel) && !isDeprecatedGoogleModel
+      ? rawModel
+      : getDefaultModelForProvider(provider);
 
   const apiKey = typeof raw?.apiKey === 'string' ? raw.apiKey.trim() : '';
   const customEndpoint =
@@ -531,9 +543,12 @@ async function callAnthropic(params: {
 
 class HttpStatusError extends Error {
   readonly status: number;
-  constructor(status: number) {
-    super(`HTTP ${status}`);
+  readonly detail?: string;
+  constructor(status: number, detail?: string) {
+    const clean = typeof detail === 'string' && detail.trim() ? detail.trim().slice(0, 140) : undefined;
+    super(clean ? `HTTP ${status}: ${clean}` : `HTTP ${status}`);
     this.status = status;
+    this.detail = clean;
   }
 }
 
@@ -648,6 +663,12 @@ export async function sendAiChatMessage(
 
   const systemPrompt = buildAiChatSystemPrompt(params.context);
   const history = normalizeHistory(params.history);
+  const retryDelayMs =
+    typeof params.retryDelayMs === 'number' &&
+    Number.isFinite(params.retryDelayMs) &&
+    params.retryDelayMs >= 0
+      ? Math.min(MAX_RETRY_DELAY_MS, params.retryDelayMs)
+      : AI_RETRY_DELAY_MS;
 
   // 2. Cloud Proxy mode (Supabase Edge Function prumo-ai-chat)
   if (mode === 'cloud_proxy') {
@@ -704,16 +725,16 @@ export async function sendAiChatMessage(
         ? provider
         : 'google';
 
-    try {
+    const postProxy = async (token: string): Promise<Response> => {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${accessToken}`,
+        Authorization: `Bearer ${token}`,
       };
       if (supabaseAnonKey) {
         headers.apikey = supabaseAnonKey;
       }
 
-      const res = await fetchWithTimeout(
+      return fetchWithTimeout(
         fetchImpl,
         `${supabaseUrl}/functions/v1/prumo-ai-chat`,
         {
@@ -729,10 +750,59 @@ export async function sendAiChatMessage(
         },
         timeoutMs,
       );
+    };
 
-      if (!res.ok) {
-        throw new HttpStatusError(res.status);
+    const readProxyErrorDetail = async (res: Response): Promise<string | undefined> => {
+      try {
+        const errJson = (await res.clone().json()) as {
+          error?: unknown;
+          detail?: unknown;
+          message?: unknown;
+        } | null;
+        if (!errJson || typeof errJson !== 'object') return undefined;
+        const parts: string[] = [];
+        if (typeof errJson.detail === 'string' && errJson.detail.trim()) {
+          parts.push(errJson.detail.trim());
+        } else if (typeof errJson.error === 'string' && errJson.error.trim()) {
+          parts.push(errJson.error.trim());
+        } else if (typeof errJson.message === 'string' && errJson.message.trim()) {
+          parts.push(errJson.message.trim());
+        }
+        return parts.length > 0 ? redactAiSecret(parts.join(' '), secrets) : undefined;
+      } catch {
+        return undefined;
       }
+    };
+
+    try {
+      let refreshedOnce = false;
+      const res = await executeWithSingleRetry(async () => {
+        let currentRes = await postProxy(accessToken);
+        if (
+          currentRes.status === 401 &&
+          !refreshedOnce &&
+          !params.accessToken &&
+          supabase
+        ) {
+          refreshedOnce = true;
+          try {
+            const refreshed = await supabase.auth.refreshSession();
+            const nextToken = refreshed.data.session?.access_token?.trim() || '';
+            if (nextToken) {
+              accessToken = nextToken;
+              secrets.push(nextToken);
+              currentRes = await postProxy(nextToken);
+            }
+          } catch {
+            // Keep original 401 response
+          }
+        }
+        if (!currentRes.ok) {
+          const detail = await readProxyErrorDetail(currentRes);
+          throw new HttpStatusError(currentRes.status, detail);
+        }
+        return currentRes;
+      }, retryDelayMs);
 
       const json = await parseJsonOrThrow<{
         rawText?: string;
@@ -783,12 +853,6 @@ export async function sendAiChatMessage(
   }
 
   const secrets = [apiKey];
-  const retryDelayMs =
-    typeof params.retryDelayMs === 'number' &&
-    Number.isFinite(params.retryDelayMs) &&
-    params.retryDelayMs >= 0
-      ? Math.min(MAX_RETRY_DELAY_MS, params.retryDelayMs)
-      : AI_RETRY_DELAY_MS;
 
   try {
     let customUrl: string | null = null;
@@ -891,7 +955,7 @@ function handleProviderError(
     return buildFallbackResult({
       ...meta,
       reason: 'http_error',
-      detail: `HTTP ${err.status}`,
+      detail: err.detail ? `HTTP ${err.status}: ${err.detail}` : `HTTP ${err.status}`,
     });
   }
   if (err instanceof InvalidAiResponseError) {

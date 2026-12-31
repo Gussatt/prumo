@@ -1,6 +1,6 @@
 // supabase/functions/prumo-receipt-vision/index.ts
 // Prumo Authenticated In-App Receipt Vision Extraction Edge Function
-// Deploy with: npx supabase functions deploy prumo-receipt-vision
+// Deploy with: npx supabase functions deploy prumo-receipt-vision --no-verify-jwt
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 

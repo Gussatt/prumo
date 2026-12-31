@@ -73,15 +73,15 @@ Project ref: `uwzcfqrmpaxjfaugjxgw` (`us-west-2`, Postgres 17). Apply migrations
 ```bash
 # Edge Functions (use --use-api to bundle server-side without Docker)
 npx supabase functions deploy prumo-mcp --no-verify-jwt --use-api --remote=uwzcfqrmpaxjfaugjxgw --yes
-npx supabase functions deploy prumo-ai-chat --use-api --remote=uwzcfqrmpaxjfaugjxgw --yes
-npx supabase functions deploy prumo-receipt-vision --use-api --remote=uwzcfqrmpaxjfaugjxgw --yes
+npx supabase functions deploy prumo-ai-chat --no-verify-jwt --use-api --remote=uwzcfqrmpaxjfaugjxgw --yes
+npx supabase functions deploy prumo-receipt-vision --no-verify-jwt --use-api --remote=uwzcfqrmpaxjfaugjxgw --yes
 # Optional Telegram Vision AI webhook (requires TELEGRAM_BOT_TOKEN & TELEGRAM_WEBHOOK_SECRET):
 npx supabase functions deploy telegram-webhook --no-verify-jwt --use-api --remote=uwzcfqrmpaxjfaugjxgw --yes
 ```
 
 - **`prumo-mcp`** (`verify_jwt: false`): Streamable HTTP MCP server authenticating with scoped SHA-256-hashed `prm_...` tokens — see [docs/mcp-setup.md](./mcp-setup.md).
-- **`prumo-ai-chat`** (`verify_jwt: true`): Cloud Synced AI proxy using `GEMINI_API_KEY` (default model `gemini-3.5-flash-lite`; also supports `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`).
-- **`prumo-receipt-vision`** (`verify_jwt: true`): Authenticated Vision AI receipt image extractor using `GEMINI_API_KEY` or `OPENAI_API_KEY`.
+- **`prumo-ai-chat`** (`verify_jwt: false`): Cloud Synced AI proxy using `GEMINI_API_KEY` (default model `gemini-3.5-flash-lite`; also supports `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`). Uses `--no-verify-jwt` so the gateway does not reject asymmetric ES256 user JWTs before `supabase.auth.getUser(accessToken)` verifies them inside the function.
+- **`prumo-receipt-vision`** (`verify_jwt: false`): Authenticated Vision AI receipt image extractor using `GEMINI_API_KEY` or `OPENAI_API_KEY`. Verifies ES256 user JWTs inside the function via `supabase.auth.getUser(accessToken)`.
 - **`telegram-webhook`** (`verify_jwt: false`): Authenticated via `X-Telegram-Bot-Api-Secret-Token` — see [docs/telegram-ai-setup.md](./telegram-ai-setup.md).
 
 ---

@@ -1,0 +1,11 @@
+[functions.prumo-ai-chat]
+verify_jwt = false
+
+[functions.prumo-receipt-vision]
+verify_jwt = false
+
+[functions.prumo-mcp]
+verify_jwt = false
+
+[functions.telegram-webhook]
+verify_jwt = false

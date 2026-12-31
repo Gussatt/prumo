@@ -559,4 +559,106 @@ describe('sendAiChatMessage provider routing & fallback', () => {
       vi.useRealTimers();
     }
   });
+
+  it('migrates deprecated stored Google models to gemini-3.5-flash-lite', async () => {
+    asyncStorageMap.set(
+      AI_PROVIDER_STORAGE_KEY,
+      JSON.stringify({
+        mode: 'cloud_proxy',
+        provider: 'google',
+        model: 'gemini-2.5-flash-lite',
+        apiKey: '',
+        customEndpoint: '',
+      }),
+    );
+
+    const loaded = await loadAiProviderConfig();
+    expect(loaded.model).toBe('gemini-3.5-flash-lite');
+
+    const proxyFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          provider: 'google',
+          model: 'gemini-3.5-flash-lite',
+          rawText: JSON.stringify({ intent: 'help', message: 'OK.' }),
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const res = await sendAiChatMessage({
+      message: 'ajuda',
+      context: TEST_CONTEXT,
+      config: { mode: 'cloud_proxy', provider: 'google', model: 'gemini-2.0-flash' },
+      accessToken: 'jwt-token-abc',
+      supabaseUrl: 'https://demo.supabase.co',
+      fetchImpl: proxyFetch as unknown as typeof fetch,
+    });
+
+    expect(res.usedFallback).toBe(false);
+    expect(res.model).toBe('gemini-3.5-flash-lite');
+    const [, init] = proxyFetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body)).model).toBe('gemini-3.5-flash-lite');
+  });
+
+  it('retries cloud_proxy once on HTTP 503 and propagates redacted error detail on failure', async () => {
+    let calls = 0;
+    const flakyProxy = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(JSON.stringify({ error: 'Temporary outage' }), { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          provider: 'google',
+          model: 'gemini-3.5-flash-lite',
+          rawText: JSON.stringify({ intent: 'help', message: 'Recuperado.' }),
+        }),
+        { status: 200 },
+      );
+    });
+
+    const okRes = await sendAiChatMessage({
+      message: 'oi',
+      context: TEST_CONTEXT,
+      config: { mode: 'cloud_proxy', provider: 'google' },
+      accessToken: 'jwt-ok',
+      supabaseUrl: 'https://demo.supabase.co',
+      retryDelayMs: 0,
+      fetchImpl: flakyProxy as unknown as typeof fetch,
+    });
+
+    expect(okRes.usedFallback).toBe(false);
+    expect(calls).toBe(2);
+
+    const secret = 'AIzaSuperSecretProxyLeak999999';
+    const errProxy = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          error: 'AI provider request failed',
+          detail: `UPSTREAM_HTTP_404 with ${secret}`,
+        }),
+        { status: 502 },
+      ),
+    );
+
+    const errRes = await sendAiChatMessage({
+      message: 'oi',
+      context: TEST_CONTEXT,
+      config: { mode: 'cloud_proxy', provider: 'google' },
+      accessToken: 'jwt-ok',
+      supabaseUrl: 'https://demo.supabase.co',
+      retryDelayMs: 0,
+      fetchImpl: errProxy as unknown as typeof fetch,
+    });
+
+    expect(errRes.usedFallback).toBe(true);
+    expect(errRes.fallbackReason).toBe('http_error');
+    expect(errRes.fallbackNotice).toContain('HTTP 502');
+    expect(errRes.fallbackNotice).toContain('UPSTREAM_HTTP_404');
+    expect(errRes.fallbackNotice).not.toContain(secret);
+    expect(errRes.fallbackNotice).toContain('[REDACTED]');
+  });
 });

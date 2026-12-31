@@ -1,6 +1,6 @@
 // supabase/functions/prumo-ai-chat/index.ts
 // Prumo Cross-Device AI Financial Assistant Proxy
-// Deploy with: npx supabase functions deploy prumo-ai-chat
+// Deploy with: npx supabase functions deploy prumo-ai-chat --no-verify-jwt
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
@@ -63,6 +63,15 @@ const DEFAULT_MODELS: Record<AllowedProxyProvider, string> = {
   openai: 'gpt-4o-mini',
   anthropic: 'claude-3-5-haiku-latest',
 };
+
+const DEPRECATED_GOOGLE_MODELS = new Set([
+  'gemini-1.5-flash',
+  'gemini-1.5-pro',
+  'gemini-2.0-flash',
+  'gemini-2.0-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+]);
 
 export function redactSecrets(raw: string, extraSecrets: readonly string[] = []): string {
   let out = raw;
@@ -432,23 +441,50 @@ export async function handlePrumoAiChatRequest(
     }
     model = candidateModel;
   }
+  if (selectedProvider === 'google' && DEPRECATED_GOOGLE_MODELS.has(model.toLowerCase())) {
+    model = DEFAULT_MODELS.google;
+  }
 
   try {
-    const rawText = await callUpstreamProvider({
-      provider: selectedProvider,
-      model,
-      apiKey,
-      message,
-      systemPrompt,
-      history,
-      fetchImpl,
-    });
+    let effectiveModel = model;
+    let rawText: string;
+    try {
+      rawText = await callUpstreamProvider({
+        provider: selectedProvider,
+        model: effectiveModel,
+        apiKey,
+        message,
+        systemPrompt,
+        history,
+        fetchImpl,
+      });
+    } catch (firstErr) {
+      const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+      if (
+        selectedProvider === 'google' &&
+        effectiveModel !== DEFAULT_MODELS.google &&
+        firstMsg.includes('UPSTREAM_HTTP_404')
+      ) {
+        effectiveModel = DEFAULT_MODELS.google;
+        rawText = await callUpstreamProvider({
+          provider: selectedProvider,
+          model: effectiveModel,
+          apiKey,
+          message,
+          systemPrompt,
+          history,
+          fetchImpl,
+        });
+      } else {
+        throw firstErr;
+      }
+    }
 
     return jsonResponse(
       {
         ok: true,
         provider: selectedProvider,
-        model,
+        model: effectiveModel,
         rawText,
       },
       200,
