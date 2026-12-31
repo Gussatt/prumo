@@ -529,6 +529,93 @@ describe('resolveSparklineStrokeColor, a11y labels & translation parity', () => 
     expect(barLabelEn).not.toContain('selected');
   });
 
+  it('masks monetary values in sparkline and comparison a11y labels when hideBalances is true', () => {
+    const months = buildTrailingMonthBuckets(new Date(2026, 5, 15, 12, 0, 0));
+    const series = {
+      tagId: '2',
+      months,
+      values: [100, 120, 150, 180, 200, 250],
+      total: 1000,
+      currentMonthValue: 250,
+      previousMonthValue: 200,
+      maxValue: 250,
+      minValue: 100,
+      hasActivity: true,
+      trendDirection: 'up' as const,
+    };
+
+    const hiddenSparkPt = formatSparklineA11yLabel({
+      tagName: 'Alimentação',
+      series,
+      language: 'pt',
+      hideBalances: true,
+    });
+    expect(hiddenSparkPt).toContain('Alimentação');
+    expect(hiddenSparkPt).toContain('•••');
+    expect(hiddenSparkPt).toContain('em alta');
+    expect(hiddenSparkPt).not.toContain('250');
+    expect(hiddenSparkPt).not.toContain('1.000');
+    expect(hiddenSparkPt).not.toContain('R$');
+
+    const hiddenSparkEn = formatSparklineA11yLabel({
+      tagName: 'Food',
+      series,
+      language: 'en',
+      hideBalances: true,
+    });
+    expect(hiddenSparkEn).toContain('Food');
+    expect(hiddenSparkEn).toContain('•••');
+    expect(hiddenSparkEn).toContain('trending up');
+    expect(hiddenSparkEn).not.toContain('250');
+    expect(hiddenSparkEn).not.toContain('1,000');
+    expect(hiddenSparkEn).not.toContain('R$');
+
+    const point = {
+      monthKey: '2026-06',
+      year: 2026,
+      month: 6,
+      startDateKey: '2026-06-01',
+      income: 5432.1,
+      expense: 2109.87,
+      daily: 567.89,
+      credit: 345.67,
+      totalSpending: 3023.43,
+      net: 2408.67,
+    };
+
+    const hiddenBarPt = formatComparisonMonthA11yLabel({
+      point,
+      language: 'pt',
+      isSelected: true,
+      hideBalances: true,
+    });
+    expect(hiddenBarPt).toContain('Entradas •••');
+    expect(hiddenBarPt).toContain('Gastos •••');
+    expect(hiddenBarPt).toContain('Saídas •••');
+    expect(hiddenBarPt).toContain('Diário •••');
+    expect(hiddenBarPt).toContain('Cartão •••');
+    expect(hiddenBarPt).toContain('Saldo •••');
+    expect(hiddenBarPt).toContain('selecionado');
+    expect(hiddenBarPt).not.toContain('R$');
+    expect(hiddenBarPt).not.toMatch(/5\.?432|2\.?109|567|345|3\.?023|2\.?408/);
+
+    const hiddenBarEn = formatComparisonMonthA11yLabel({
+      point,
+      language: 'en',
+      isSelected: false,
+      hideBalances: true,
+    });
+    expect(hiddenBarEn).toContain('Income •••');
+    expect(hiddenBarEn).toContain('Spending •••');
+    expect(hiddenBarEn).toContain('Expenses •••');
+    expect(hiddenBarEn).toContain('Daily •••');
+    expect(hiddenBarEn).toContain('Card •••');
+    expect(hiddenBarEn).toContain('Net •••');
+    expect(hiddenBarEn).not.toContain('selected');
+    expect(hiddenBarEn).not.toContain('R$');
+    expect(hiddenBarEn).not.toMatch(/5,?432|2,?109|567|345|3,?023|2,?408/);
+  });
+
   it('keeps all charts.* translation keys in strict PT/EN parity', () => {
     const ptChartKeys = Object.keys(translations.pt).filter((k) => k.startsWith('charts.')).sort();
     const enChartKeys = Object.keys(translations.en).filter((k) => k.startsWith('charts.')).sort();

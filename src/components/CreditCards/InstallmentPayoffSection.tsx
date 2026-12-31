@@ -217,7 +217,9 @@ export const InstallmentPayoffSection: React.FC<InstallmentPayoffSectionProps> =
             { color: index === 0 ? colors.brandText : colors.textPrimary },
           ]}
         >
-          +{formatMoney(milestone.freedUpAmount, language)}/mo
+          {interpolate(t('cards_qa_per_month_amount'), {
+            amount: formatMoney(milestone.freedUpAmount, language),
+          })}
         </Text>
       </View>
     );

@@ -3,6 +3,7 @@ import { Platform, View } from 'react-native';
 import Svg, { Circle, Defs, Line, LinearGradient, Path, Stop } from 'react-native-svg';
 import { useAppTheme } from '../../styles/theme';
 import { useLanguage } from '../../context/LanguageContext';
+import { usePrivacy } from '../../context/PrivacyContext';
 import {
   buildSparklineGeometry,
   formatSparklineA11yLabel,
@@ -33,6 +34,7 @@ const TagSparklineInner: React.FC<TagSparklineProps> = ({
 }) => {
   const { colors, isDark } = useAppTheme();
   const { language } = useLanguage();
+  const { hideBalances } = usePrivacy();
   const rawId = useId();
 
   const gradientId = useMemo(
@@ -51,8 +53,11 @@ const TagSparklineInner: React.FC<TagSparklineProps> = ({
   );
 
   const a11yLabel = useMemo(
-    () => (accessible ? formatSparklineA11yLabel({ tagName, series, language }) : undefined),
-    [accessible, tagName, series, language],
+    () =>
+      accessible
+        ? formatSparklineA11yLabel({ tagName, series, language, hideBalances })
+        : undefined,
+    [accessible, tagName, series, language, hideBalances],
   );
 
   const lastPoint = geometry.points[geometry.points.length - 1];

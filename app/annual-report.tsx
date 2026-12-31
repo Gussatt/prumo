@@ -92,7 +92,7 @@ export default function AnnualReportScreen() {
   const { width: windowWidth } = useWindowDimensions();
   const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
-  const { formatMoney } = usePrivacy();
+  const { formatMoney, hideBalances } = usePrivacy();
   const { transactions, tags, creditCards } = useFinanceData();
 
   const [selectedYear, setSelectedYear] = useState(() => new Date().getFullYear());
@@ -303,7 +303,7 @@ export default function AnnualReportScreen() {
           <ScalePressable
             onPress={() => handleYearDelta(-1)}
             accessibilityRole="button"
-            accessibilityLabel={`${selectedYear - 1}`}
+            accessibilityLabel={t('cards_qa_previous_year')}
             hitSlop={8}
             style={[styles.yearNavBtn, { backgroundColor: colors.surface }]}
           >
@@ -318,7 +318,7 @@ export default function AnnualReportScreen() {
           <ScalePressable
             onPress={() => handleYearDelta(1)}
             accessibilityRole="button"
-            accessibilityLabel={`${selectedYear + 1}`}
+            accessibilityLabel={t('cards_qa_next_year')}
             hitSlop={8}
             style={[styles.yearNavBtn, { backgroundColor: colors.surface }]}
           >
@@ -524,7 +524,7 @@ export default function AnnualReportScreen() {
                         ]}
                         numberOfLines={1}
                       >
-                        {formatCompactAxisValue(tick, language)}
+                        {hideBalances ? '•••' : formatCompactAxisValue(tick, language)}
                       </Text>
                     );
                   })}

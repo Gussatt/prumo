@@ -132,12 +132,14 @@ export interface FormatSparklineA11yParams {
   tagName: string;
   series: TagSparklineSeries;
   language: Language;
+  hideBalances?: boolean;
 }
 
 export interface FormatComparisonMonthA11yParams {
   point: MonthlyComparisonPoint;
   language: Language;
   isSelected?: boolean;
+  hideBalances?: boolean;
 }
 
 type SpendingTxType = 'expense' | 'daily' | 'credit';
@@ -810,6 +812,7 @@ export function formatSparklineA11yLabel({
   tagName,
   series,
   language,
+  hideBalances = false,
 }: FormatSparklineA11yParams): string {
   const count = series.values.length || DEFAULT_MONTHS_COUNT;
   if (!series.hasActivity) {
@@ -818,8 +821,8 @@ export function formatSparklineA11yLabel({
       : `No spending for ${tagName} in the last ${count} months`;
   }
 
-  const totalFmt = formatCurrency(series.total, language);
-  const currentFmt = formatCurrency(series.currentMonthValue, language);
+  const totalFmt = hideBalances ? '•••' : formatCurrency(series.total, language);
+  const currentFmt = hideBalances ? '•••' : formatCurrency(series.currentMonthValue, language);
 
   const trendText =
     language === 'pt'
@@ -846,14 +849,15 @@ export function formatComparisonMonthA11yLabel({
   point,
   language,
   isSelected = false,
+  hideBalances = false,
 }: FormatComparisonMonthA11yParams): string {
   const monthLabel = formatMonthShort(parseDateKey(point.startDateKey), language);
-  const incFmt = formatCurrency(point.income, language);
-  const spendFmt = formatCurrency(point.totalSpending, language);
-  const expFmt = formatCurrency(point.expense, language);
-  const dailyFmt = formatCurrency(point.daily, language);
-  const creditFmt = formatCurrency(point.credit, language);
-  const netFmt = formatCurrency(point.net, language);
+  const incFmt = hideBalances ? '•••' : formatCurrency(point.income, language);
+  const spendFmt = hideBalances ? '•••' : formatCurrency(point.totalSpending, language);
+  const expFmt = hideBalances ? '•••' : formatCurrency(point.expense, language);
+  const dailyFmt = hideBalances ? '•••' : formatCurrency(point.daily, language);
+  const creditFmt = hideBalances ? '•••' : formatCurrency(point.credit, language);
+  const netFmt = hideBalances ? '•••' : formatCurrency(point.net, language);
 
   if (language === 'pt') {
     const suffix = isSelected ? ', selecionado' : '';

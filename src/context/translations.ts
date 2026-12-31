@@ -1415,6 +1415,9 @@ export const translations = {
     'safe_spend.a11y_bar_deficit': 'Atenção: déficit previsto de {amount}, janela {window}. Toque para ver detalhes.',
     'safe_spend.a11y_obligation': '{title}, {kind} em {date}, {amount}',
     'safe_spend.a11y_obligation_today': '{title}, {kind} hoje, {amount}',
+    'cards_qa_per_month_amount': '+{amount}/mês',
+    'cards_qa_previous_year': 'Ano anterior',
+    'cards_qa_next_year': 'Próximo ano',
   },
   en: {
     // Tabs
@@ -2827,6 +2830,9 @@ export const translations = {
     'safe_spend.a11y_bar_deficit': 'Warning: projected deficit of {amount}, window {window}. Tap for breakdown.',
     'safe_spend.a11y_obligation': '{title}, {kind} on {date}, {amount}',
     'safe_spend.a11y_obligation_today': '{title}, {kind} today, {amount}',
+    'cards_qa_per_month_amount': '+{amount}/mo',
+    'cards_qa_previous_year': 'Previous year',
+    'cards_qa_next_year': 'Next year',
   },
 } as const;
 

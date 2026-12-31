@@ -246,7 +246,7 @@ export const SixMonthComparisonChart: React.FC<SixMonthComparisonChartProps> = (
                   ]}
                   numberOfLines={1}
                 >
-                  {formatCompactAxisValue(tick, language)}
+                  {hideBalances ? '•••' : formatCompactAxisValue(tick, language)}
                 </Text>
               );
             })}
@@ -389,6 +389,7 @@ export const SixMonthComparisonChart: React.FC<SixMonthComparisonChartProps> = (
                       point,
                       language,
                       isSelected,
+                      hideBalances,
                     })}
                     style={({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
                       styles.hitColumn,

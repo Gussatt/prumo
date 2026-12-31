@@ -89,6 +89,11 @@ function formatLimitForInput(value: number, language: Language): string {
   return language === 'pt' ? fixed.replace('.', ',') : fixed;
 }
 
+function formatPercentValue(value: number, language: Language): string {
+  const text = String(value);
+  return language === 'pt' ? text.replace('.', ',') : text;
+}
+
 function formatClosingCountdown(
   daysUntil: number,
   dateKey: string,
@@ -565,7 +570,7 @@ export default function CreditCardsScreen() {
                     <View style={styles.utilHeaderRow}>
                       <Text style={[styles.utilLabel, { color: colors.textSecondary }]}>
                         {interpolate(t('cards.summary_utilization'), {
-                          percent: String(overview.overallUtilizationPercent),
+                          percent: formatPercentValue(overview.overallUtilizationPercent, language),
                         })}
                       </Text>
                       <Text
@@ -803,7 +808,7 @@ export default function CreditCardsScreen() {
                         <View style={styles.utilLabelGroup}>
                           <Text style={[styles.utilLabel, { color: colors.textSecondary }]}>
                             {interpolate(t('cards.utilization_used'), {
-                              percent: String(utilization.utilizationPercent),
+                              percent: formatPercentValue(utilization.utilizationPercent, language),
                             })}
                           </Text>
                           {utilPalette.label && utilization.status !== 'healthy' && (
@@ -1361,7 +1366,9 @@ const styles = StyleSheet.create({
     gap: 3,
   },
   summaryKpiBoxStacked: {
-    flex: 0,
+    flexGrow: 0,
+    flexShrink: 0,
+    flexBasis: 'auto',
     minWidth: 0,
     width: '100%',
   },
