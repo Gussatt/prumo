@@ -5,8 +5,19 @@ import { AppIcon, AppIconName } from '../AppIcon';
 
 export type TransactionType = 'income' | 'expense' | 'daily' | 'savings' | 'credit';
 
-export const TypeIcon = ({ type, size = 18 }: { type: TransactionType, size?: number }) => {
+export interface TypeIconProps {
+  type: TransactionType;
+  size?: number;
+  muted?: boolean;
+  isVirtual?: boolean;
+}
+
+export const TypeIcon = ({ type, size = 18, muted = false, isVirtual = false }: TypeIconProps) => {
   const { colors } = useAppTheme();
+
+  if (isVirtual && type === 'daily') {
+    return <AppIcon name="previsao_diario" size={size} />;
+  }
 
   let iconName: AppIconName | null = null;
 
@@ -22,5 +33,5 @@ export const TypeIcon = ({ type, size = 18 }: { type: TransactionType, size?: nu
     return <View style={{ width: size, height: size, backgroundColor: colors.textSecondary }} />;
   }
 
-  return <AppIcon name={iconName} size={size} />;
+  return <AppIcon name={iconName} size={size} muted={muted} />;
 };

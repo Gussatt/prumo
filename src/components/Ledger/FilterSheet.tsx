@@ -69,7 +69,7 @@ export const FilterSheet: React.FC<FilterSheetProps> = ({ isOpen, selected, onSe
               ]}
             >
               <View style={styles.optionLeft}>
-                <AppIcon name={opt.icon} size={22} color={colors.textPrimary} />
+                <AppIcon name={opt.icon} size={24} />
                 <Text
                   style={[
                     styles.optionText,

@@ -37,7 +37,6 @@ import type { Transaction } from '../../src/db/db';
 import { useFinanceData } from '../../src/context/FinanceDataContext';
 import {
   Plus,
-  Menu as MenuIcon,
   ChevronLeft,
   Palette,
   Search,
@@ -322,7 +321,7 @@ export default function TabLayout() {
       route: '/menu' as const,
       label: t('tabs.menu'),
       isActive: pathname === '/menu',
-      renderIcon: (color: string) => <MenuIcon size={18} color={color} />,
+      renderIcon: (color: string) => <AppIcon name="menu" size={18} color={color} />,
     },
   ];
 
@@ -627,9 +626,9 @@ export default function TabLayout() {
             options={{
               title: t('tabs.ledger'),
               tabBarIcon: ({ color, focused }) => (
-                <View style={styles.tabIconWrap}>
+                <View style={[styles.tabIconWrap, focused && { backgroundColor: colors.brandSoft }]}>
                   {focused && <View style={[styles.topActiveBar, { backgroundColor: colors.brand }]} />}
-                  <AppIcon name="ledger" size={23} color={color as string} />
+                  <AppIcon name="ledger" size={22} color={color as string} />
                 </View>
               ),
             }}
@@ -639,9 +638,9 @@ export default function TabLayout() {
             options={{
               title: t('tabs.totals'),
               tabBarIcon: ({ color, focused }) => (
-                <View style={styles.tabIconWrap}>
+                <View style={[styles.tabIconWrap, focused && { backgroundColor: colors.brandSoft }]}>
                   {focused && <View style={[styles.topActiveBar, { backgroundColor: colors.brand }]} />}
-                  <AppIcon name="totais" size={23} color={color as string} />
+                  <AppIcon name="totais" size={22} color={color as string} />
                 </View>
               ),
             }}
@@ -677,9 +676,9 @@ export default function TabLayout() {
             options={{
               title: t('tabs.tags'),
               tabBarIcon: ({ color, focused }) => (
-                <View style={styles.tabIconWrap}>
+                <View style={[styles.tabIconWrap, focused && { backgroundColor: colors.brandSoft }]}>
                   {focused && <View style={[styles.topActiveBar, { backgroundColor: colors.brand }]} />}
-                  <AppIcon name="tags" size={24} color={color as string} />
+                  <AppIcon name="tags" size={23} color={color as string} />
                 </View>
               ),
             }}
@@ -689,9 +688,9 @@ export default function TabLayout() {
             options={{
               title: t('tabs.menu'),
               tabBarIcon: ({ color, focused }) => (
-                <View style={styles.tabIconWrap}>
+                <View style={[styles.tabIconWrap, focused && { backgroundColor: colors.brandSoft }]}>
                   {focused && <View style={[styles.topActiveBar, { backgroundColor: colors.brand }]} />}
-                  <MenuIcon size={24} color={color as string} />
+                  <AppIcon name="menu" size={22} color={color as string} />
                 </View>
               ),
             }}
@@ -840,8 +839,9 @@ const styles = StyleSheet.create({
   tabIconWrap: {
     alignItems: 'center',
     justifyContent: 'center',
-    width: 48,
-    height: 32,
+    width: 52,
+    height: 30,
+    borderRadius: 12,
   },
   tabBarLabelText: {
     fontSize: 11.5,
@@ -856,6 +856,7 @@ const styles = StyleSheet.create({
   topActiveBar: {
     position: 'absolute',
     top: -6,
+    left: 10,
     width: 32,
     height: 3,
     borderRadius: 2,

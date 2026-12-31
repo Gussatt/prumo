@@ -732,7 +732,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                       },
                     ]}
                   >
-                    <AppIcon name={m.icon} size={14} color={pillInk} />
+                    <AppIcon name={m.icon} size={15} variant={active ? 'ring' : 'badge'} />
                     <Text
                       numberOfLines={1}
                       style={[
@@ -784,11 +784,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                     },
                   ]}
                 >
-                  <AppIcon
-                    name={TYPE_META[preset.type].icon}
-                    size={13}
-                    color={getContrastOnHex(getTypeColor(preset.type, colors, isDark))}
-                  />
+                  <AppIcon name={TYPE_META[preset.type].icon} size={14} />
                   <Text
                     numberOfLines={1}
                     style={[styles.presetDesc, { color: colors.textPrimary }]}

@@ -16,33 +16,12 @@ import { appAlert } from '../../src/components/ui/AppAlertHost';
 import { useRouter } from 'expo-router';
 import {
   User,
-  Database,
   Upload,
-  FileUp,
-  FileSpreadsheet,
-  FileText,
-  Copy,
   Check,
   ChevronRight,
   AlertTriangle,
-  Moon,
-  Sun,
-  Globe,
   ShieldCheck,
   X,
-  Cloud,
-  RefreshCw,
-  LogOut,
-  Trash2,
-  CreditCard as CardIcon,
-  Compass,
-  Info,
-  Palette,
-  Bot,
-  Plug,
-  CalendarRange,
-  MessageCircle,
-  Repeat,
 } from 'lucide-react-native';
 import { ThemeSchemePicker } from '../../src/components/ui/ThemeSchemePicker';
 import { emitOpenOnboarding, emitResetOnboarding } from '../../src/utils/onboardingSchedule';
@@ -62,7 +41,10 @@ import { useTheme } from '../../src/context/ThemeContext';
 import { useLanguage } from '../../src/context/LanguageContext';
 import { useAuth } from '../../src/context/AuthContext';
 import { useFinanceData } from '../../src/context/FinanceDataContext';
-import { AppIcon } from '../../src/components/AppIcon';
+import {
+  VividFeatureIcon,
+  type VividFeatureIconName,
+} from '../../src/components/ui/VividFeatureIcon';
 import { ResponsiveModal } from '../../src/components/ui/ResponsiveModal';
 import { FadeSlideIn, SpinningView } from '../../src/components/ui/Motion';
 import { showToast } from '../../src/components/ui/ToastHost';
@@ -95,7 +77,9 @@ import { toDateKey } from '../../src/utils/dateKey';
 type SettingIconProps = { size?: number; color?: string };
 
 interface SettingItemProps {
-  icon: React.ComponentType<SettingIconProps>;
+  icon?: React.ComponentType<SettingIconProps>;
+  vividIcon?: VividFeatureIconName;
+  spinning?: boolean;
   label: string;
   value?: string;
   onClick?: () => void;
@@ -108,6 +92,8 @@ interface SettingItemProps {
 
 const SettingItem = ({
   icon: Icon,
+  vividIcon,
+  spinning = false,
   label,
   value,
   onClick,
@@ -136,7 +122,17 @@ const SettingItem = ({
       ]}
     >
       <View style={styles.settingLeft}>
-        <Icon size={21} color={color || colors.textSecondary} />
+        {vividIcon ? (
+          spinning ? (
+            <SpinningView spinning>
+              <VividFeatureIcon name={vividIcon} size={32} />
+            </SpinningView>
+          ) : (
+            <VividFeatureIcon name={vividIcon} size={32} />
+          )
+        ) : Icon ? (
+          <Icon size={21} color={color || colors.textSecondary} />
+        ) : null}
         <View style={{ flexDirection: 'column', flex: 1 }}>
           <Text style={{ fontWeight: '600', fontSize: 15, color: colors.textPrimary }}>
             {label}
@@ -612,7 +608,7 @@ export default function MenuScreen() {
           >
             {!user ? (
               <SettingItem
-                icon={Cloud}
+                vividIcon="cloud"
                 label={t('cloud.sign_in')}
                 value={t('cloud.sign_in_sub')}
                 onClick={() => router.push('/auth/login')}
@@ -621,23 +617,20 @@ export default function MenuScreen() {
             ) : (
               <>
                 <SettingItem
-                  icon={(props: SettingIconProps) => (
-                    <SpinningView spinning={syncState === 'syncing'}>
-                      <RefreshCw {...props} />
-                    </SpinningView>
-                  )}
+                  vividIcon="sync"
+                  spinning={syncState === 'syncing'}
                   label={t('cloud.sync_now')}
                   value={syncSubtitle}
                   onClick={() => syncNow()}
                 />
                 <SettingItem
-                  icon={LogOut}
+                  vividIcon="sign_out"
                   label={t('cloud.sign_out')}
                   value={t('cloud.sign_out_sub')}
                   onClick={signOut}
                 />
                 <SettingItem
-                  icon={Trash2}
+                  vividIcon="trash"
                   label={t('cloud.delete_account')}
                   value={t('cloud.delete_account_sub')}
                   color={dangerColor}
@@ -658,7 +651,7 @@ export default function MenuScreen() {
             ]}
           >
             <SettingItem
-              icon={Compass}
+              vividIcon="onboarding"
               label={t('menu.onboarding')}
               value={t('menu.onboarding_sub')}
               onClick={() => {
@@ -667,56 +660,56 @@ export default function MenuScreen() {
               }}
             />
             <SettingItem
-              icon={(props: SettingIconProps) => <AppIcon name="previsao_diario" {...props} />}
+              vividIcon="daily_prediction"
               label={t('menu.daily_prediction')}
               onClick={() => router.push('/daily-calculation')}
             />
             <SettingItem
-              icon={CardIcon}
+              vividIcon="credit_cards"
               label={t('menu.credit_cards')}
               value={t('menu.credit_cards_sub')}
               onClick={() => router.push('/credit-cards')}
             />
             <SettingItem
-              icon={MessageCircle}
+              vividIcon="ai_chat"
               label={t('aiChat.menu_label')}
               value={t('aiChat.menu_sub')}
               onClick={() => router.push('/ai-chat')}
             />
             <SettingItem
-              icon={Bot}
+              vividIcon="telegram"
               label={t('menu.telegram')}
               value={t('menu.telegram_sub')}
               onClick={() => router.push('/telegram')}
             />
             <SettingItem
-              icon={Plug}
+              vividIcon="mcp"
               label={t('mcp.menu_label')}
               value={t('mcp.menu_sub')}
               onClick={() => router.push('/mcp')}
             />
             <SettingItem
-              icon={CalendarRange}
+              vividIcon="annual_report"
               label={t('menu.annual_report')}
               value={t('menu.annual_report_sub')}
               onClick={() => router.push('/annual-report')}
             />
             <SettingItem
-              icon={Repeat}
+              vividIcon="recurring"
               label={t('bills_cal.menu_label')}
               value={t('bills_cal.menu_sub')}
               color={colors.brandText}
               onClick={() => router.push('/recurring')}
             />
             <SettingItem
-              icon={isDark ? Moon : Sun}
+              vividIcon={isDark ? 'theme_dark' : 'theme_light'}
               label={t('menu.theme')}
               value={isDark ? t('menu.theme_dark') : t('menu.theme_light')}
               onClick={toggleTheme}
             />
             <View style={{ borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingTop: 12 }}>
-                <Palette size={18} color={colors.textSecondary} />
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingTop: 12 }}>
+                <VividFeatureIcon name="palette" size={32} />
                 <Text style={{ fontSize: 15, fontWeight: '600', color: colors.textPrimary }}>
                   {t('menu.color_palette')}
                 </Text>
@@ -724,13 +717,13 @@ export default function MenuScreen() {
               <ThemeSchemePicker compact />
             </View>
             <SettingItem
-              icon={Globe}
+              vividIcon="language"
               label={t('menu.language')}
               value={language === 'pt' ? t('menu.language.pt') : t('menu.language.en')}
               onClick={() => setLanguage(language === 'pt' ? 'en' : 'pt')}
             />
             <SettingItem
-              icon={Info}
+              vividIcon="whats_new"
               label={t('menu.whats_new')}
               onClick={() => appAlert(t('menu.whats_new'), t('menu.whats_new_body'))}
               isLast
@@ -747,38 +740,38 @@ export default function MenuScreen() {
             ]}
           >
             <SettingItem
-              icon={Database}
+              vividIcon="export_json"
               label={t('menu.export_json')}
               value={t('menu.export_json_sub')}
               onClick={handleExportJson}
             />
             <SettingItem
-              icon={Upload}
+              vividIcon="import_json"
               label={t('menu.import_json')}
               value={t('menu.import_json_sub')}
               onClick={openImportModal}
             />
             <SettingItem
-              icon={FileUp}
+              vividIcon="import_statement"
               label={t('menu.import_statement')}
               value={t('menu.import_statement_sub')}
               onClick={() => setIsStatementImportOpen(true)}
             />
             <SettingItem
-              icon={FileSpreadsheet}
+              vividIcon="export_csv"
               label={t('menu.export_csv')}
               value={t('menu.export_csv_sub')}
               onClick={handleExportCsv}
             />
             <SettingItem
-              icon={FileText}
+              vividIcon="monthly_digest"
               label={t('digest.menu_label')}
               value={t('digest.menu_sub')}
               onClick={() => setIsMonthlyDigestOpen(true)}
               accessibilityLabel={`${t('digest.menu_label')}. ${t('digest.menu_sub')}`}
             />
             <SettingItem
-              icon={Copy}
+              vividIcon="duplicates"
               label={t('dupes.menu_title')}
               value={
                 duplicateCount > 0
@@ -789,7 +782,7 @@ export default function MenuScreen() {
               onClick={() => setIsDuplicateCleanupOpen(true)}
             />
             <SettingItem
-              icon={AlertTriangle}
+              vividIcon="trash"
               label={t('menu.reset_account')}
               value={t('menu.reset_account_sub')}
               color={dangerColor}

@@ -23,6 +23,7 @@ import { DesktopLedgerGrid } from '../../src/components/Ledger/DesktopLedgerGrid
 import { SafeToSpendBar } from '../../src/components/Ledger/SafeToSpendBar';
 import { UpcomingBillsStrip } from '../../src/components/Ledger/UpcomingBillsStrip';
 import { FilterSheet, type FilterType } from '../../src/components/Ledger/FilterSheet';
+import { AppIcon } from '../../src/components/AppIcon';
 import { OnboardingModal } from '../../src/components/Onboarding/OnboardingModal';
 import { OnboardingNudgeBanner } from '../../src/components/Onboarding/OnboardingNudgeBanner';
 import { ChevronLeft, ChevronRight, ChevronDown, Eye, EyeOff, MessageCircle, Rows2, Rows3, Search } from 'lucide-react-native';
@@ -765,26 +766,7 @@ export default function LedgerScreen() {
           >
             <View style={styles.filterIconWrapper}>
               {filter === 'all' ? (
-                <View style={{ flexDirection: 'row', gap: 3 }}>
-                  <View
-                    style={[
-                      styles.dot,
-                      { backgroundColor: isDark ? colors.greenDark : colors.green },
-                    ]}
-                  />
-                  <View
-                    style={[
-                      styles.dot,
-                      { backgroundColor: isDark ? colors.redDark : colors.red },
-                    ]}
-                  />
-                  <View
-                    style={[
-                      styles.dot,
-                      { backgroundColor: isDark ? colors.pinkDark : colors.pink },
-                    ]}
-                  />
-                </View>
+                <AppIcon name="filtro" size={16} />
               ) : (
                 <TypeIcon type={filter as TransactionType} size={16} />
               )}
@@ -976,11 +958,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     flex: 1,
     textAlign: 'center',
-  },
-  dot: {
-    width: 4,
-    height: 4,
-    borderRadius: 2,
   },
   openingRow: {
     flexDirection: 'row',

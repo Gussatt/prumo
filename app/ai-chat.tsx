@@ -20,7 +20,6 @@ import { useRouter } from 'expo-router';
 import {
   ArrowLeft,
   Check,
-  MessageCircle,
   RotateCcw,
   Send,
   SlidersHorizontal,
@@ -29,6 +28,10 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ResponsiveModal } from '../src/components/ui/ResponsiveModal';
 import { showToast } from '../src/components/ui/ToastHost';
+import {
+  VividFeatureIcon,
+  type VividFeatureIconName,
+} from '../src/components/ui/VividFeatureIcon';
 import { useAuth } from '../src/context/AuthContext';
 import { useFinanceData } from '../src/context/FinanceDataContext';
 import { useLanguage } from '../src/context/LanguageContext';
@@ -377,12 +380,12 @@ export default function AiChatScreen() {
     ],
   );
 
-  const starterPrompts = useMemo(
+  const starterPrompts = useMemo<Array<{ icon: VividFeatureIconName; text: string }>>(
     () => [
-      t('aiChat.starter_safe_to_spend'),
-      t('aiChat.starter_breakdown'),
-      t('aiChat.starter_bill'),
-      t('aiChat.starter_compound'),
+      { icon: 'safe_spend', text: t('aiChat.starter_safe_to_spend') },
+      { icon: 'breakdown', text: t('aiChat.starter_breakdown') },
+      { icon: 'bill_check', text: t('aiChat.starter_bill') },
+      { icon: 'quick_log', text: t('aiChat.starter_compound') },
     ],
     [t],
   );
@@ -1923,7 +1926,7 @@ export default function AiChatScreen() {
           >
             <View style={[styles.emptyCard, { backgroundColor: colors.cardBg }]}>
               <View style={styles.emptyTitleRow}>
-                <MessageCircle size={20} color={colors.brandText} strokeWidth={2} />
+                <VividFeatureIcon name="ai_chat" size={28} />
                 <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
                   {t('aiChat.empty_title')}
                 </Text>
@@ -1940,11 +1943,11 @@ export default function AiChatScreen() {
               <View style={styles.starterGrid}>
                 {starterPrompts.map((prompt) => (
                   <Pressable
-                    key={prompt}
+                    key={prompt.text}
                     disabled={isSending}
-                    onPress={() => void handleSendMessage(prompt)}
+                    onPress={() => void handleSendMessage(prompt.text)}
                     accessibilityRole="button"
-                    accessibilityLabel={prompt}
+                    accessibilityLabel={prompt.text}
                     style={({ pressed, hovered }: WebPressableState) => [
                       styles.starterChip,
                       {
@@ -1953,8 +1956,9 @@ export default function AiChatScreen() {
                       },
                     ]}
                   >
+                    <VividFeatureIcon name={prompt.icon} size={26} />
                     <Text style={[styles.starterChipText, { color: colors.textPrimary }]}>
-                      {prompt}
+                      {prompt.text}
                     </Text>
                   </Pressable>
                 ))}
@@ -2401,11 +2405,13 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   starterChip: {
-    minHeight: 44,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    borderRadius: 8,
-    justifyContent: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 46,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
     flexShrink: 1,
     maxWidth: '100%',
   },

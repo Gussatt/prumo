@@ -1,6 +1,6 @@
 import React, { useRef } from 'react';
 import { View, Text, Pressable, StyleSheet } from 'react-native';
-import { Check } from 'lucide-react-native';
+import Svg, { Path, Polygon } from 'react-native-svg';
 import type { Transaction } from '../../db/db';
 import { isWeekend, isToday } from 'date-fns';
 import { useAppTheme } from '../../styles/theme';
@@ -8,6 +8,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { usePrivacy } from '../../context/PrivacyContext';
 import { TypeIcon, type TransactionType } from './TypeIcon';
 import { getBalanceSemaphore } from '../../utils/balanceStatus';
+import { getContrastOnHex } from '../../utils/color';
 import { getVisibleRowTypes } from '../../utils/ledgerWindow';
 import { AnimatedPop } from '../ui/Motion';
 
@@ -37,13 +38,13 @@ const LedgerCell = React.memo<CellProps>(({ type, total, isVirtual, date, onClic
         { opacity: pressed ? 0.55 : 1 },
       ]}
     >
-      <View
-        style={[
-          styles.cellLeft,
-          { opacity: total === 0 ? 0.45 : isVirtual ? 0.78 : 1 },
-        ]}
-      >
-        <TypeIcon type={type} size={23} />
+      <View style={styles.cellLeft}>
+        <TypeIcon
+          type={type}
+          size={23}
+          muted={total === 0}
+          isVirtual={isVirtual}
+        />
       </View>
       <Text
         numberOfLines={1}
@@ -161,6 +162,33 @@ export const LedgerRow = React.memo<LedgerRowProps>(
             },
           ]}
         >
+          {isCheckedIn && (() => {
+            const ribbonFill = isTodayRow
+              ? colors.brandOn
+              : isDark
+                ? colors.greenDark
+                : colors.green;
+            const ribbonInk = getContrastOnHex(ribbonFill);
+            return (
+              <View pointerEvents="none" style={styles.checkRibbonWrap}>
+                <AnimatedPop
+                  triggerKey={isCheckedIn}
+                  animateOnMount={shouldPopCheckIn}
+                >
+                  <Svg width={18} height={18} viewBox="0 0 18 18" fill="none">
+                    <Polygon points="0,0 18,0 18,18" fill={ribbonFill} />
+                    <Path
+                      d="M9.6 5.4 L11.5 7.3 L15.2 3.5"
+                      stroke={ribbonInk}
+                      strokeWidth={1.8}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </Svg>
+                </AnimatedPop>
+              </View>
+            );
+          })()}
           <Pressable
             onPress={() => onToggleCheckIn?.(dateKey)}
             onLongPress={() => onQuickAddDay?.(date)}
@@ -184,18 +212,6 @@ export const LedgerRow = React.memo<LedgerRowProps>(
               >
                 {date.getDate()}
               </Text>
-              {isCheckedIn && (
-                <AnimatedPop
-                  triggerKey={isCheckedIn}
-                  animateOnMount={shouldPopCheckIn}
-                >
-                  <Check
-                    size={11}
-                    color={isTodayRow ? colors.brandOn : colors.brandText}
-                    strokeWidth={2.8}
-                  />
-                </AnimatedPop>
-              )}
             </View>
           </Pressable>
         </View>
@@ -299,6 +315,16 @@ const styles = StyleSheet.create({
     width: '13%',
     minWidth: 44,
     alignItems: 'center',
+    position: 'relative',
+    overflow: 'hidden',
+  },
+  checkRibbonWrap: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    width: 18,
+    height: 18,
+    zIndex: 2,
   },
   dateCheckPressable: {
     flex: 1,

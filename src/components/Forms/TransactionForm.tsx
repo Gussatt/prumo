@@ -449,8 +449,8 @@ export const TransactionForm: React.FC<Props> = ({
               >
                 <AppIcon
                   name={opt.iconName}
-                  size={16}
-                  color={active ? getContrastOnHex(pillColor) : undefined}
+                  size={17}
+                  variant={active ? 'ring' : 'badge'}
                 />
                 <Text
                   numberOfLines={1}
