@@ -1422,6 +1422,11 @@ export const translations = {
     'ui_qa_mcp_items_many': '{count} lançamentos',
     'ui_qa_mcp_scroll_hint': 'Deslize para o lado para ver o JSON completo',
     'ui_qa_tags_tx_count_one': 'movimentação',
+    'aichat_fix_badge_offline_no_key': 'Local · Sem chave',
+    'aichat_fix_badge_offline_no_endpoint': 'Local · Sem endpoint',
+    'aichat_fix_bill_already_paid': 'Já marcada como paga',
+    'aichat_fix_bill_unconfirmed_toast': 'Confirmação desfeita',
+    'aichat_fix_bill_confirm_error': 'Não foi possível confirmar o pagamento.',
   },
   en: {
     // Tabs
@@ -2841,6 +2846,11 @@ export const translations = {
     'ui_qa_mcp_items_many': '{count} transactions',
     'ui_qa_mcp_scroll_hint': 'Scroll sideways for full JSON',
     'ui_qa_tags_tx_count_one': 'transaction',
+    'aichat_fix_badge_offline_no_key': 'Local · No key',
+    'aichat_fix_badge_offline_no_endpoint': 'Local · No endpoint',
+    'aichat_fix_bill_already_paid': 'Already marked paid',
+    'aichat_fix_bill_unconfirmed_toast': 'Confirmation undone',
+    'aichat_fix_bill_confirm_error': 'Could not confirm bill payment.',
   },
 } as const;
 
