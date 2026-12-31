@@ -1415,6 +1415,12 @@ export const translations = {
     'safe_spend.a11y_bar_deficit': 'Atenção: déficit previsto de {amount}, janela {window}. Toque para ver detalhes.',
     'safe_spend.a11y_obligation': '{title}, {kind} em {date}, {amount}',
     'safe_spend.a11y_obligation_today': '{title}, {kind} hoje, {amount}',
+    'forms_mod_amount_input_a11y': 'Valor (R$)',
+    'forms_mod_split_custom_amount_hint': 'Informe sua parte para calcular a divisão.',
+    'forms_mod_split_decrease_people': 'Diminuir pessoas',
+    'forms_mod_split_increase_people': 'Aumentar pessoas',
+    'forms_mod_prev_day': 'Dia anterior',
+    'forms_mod_next_day': 'Próximo dia',
   },
   en: {
     // Tabs
@@ -2827,6 +2833,12 @@ export const translations = {
     'safe_spend.a11y_bar_deficit': 'Warning: projected deficit of {amount}, window {window}. Tap for breakdown.',
     'safe_spend.a11y_obligation': '{title}, {kind} on {date}, {amount}',
     'safe_spend.a11y_obligation_today': '{title}, {kind} today, {amount}',
+    'forms_mod_amount_input_a11y': 'Amount (R$)',
+    'forms_mod_split_custom_amount_hint': 'Enter your share to calculate the split.',
+    'forms_mod_split_decrease_people': 'Decrease people',
+    'forms_mod_split_increase_people': 'Increase people',
+    'forms_mod_prev_day': 'Previous day',
+    'forms_mod_next_day': 'Next day',
   },
 } as const;
 

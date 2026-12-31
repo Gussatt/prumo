@@ -1,34 +1,31 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   FlatList,
-  Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
-  type PressableStateCallbackType,
 } from 'react-native';
 import {
-  Calendar,
   Check,
   CheckSquare,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Info,
-  Layers,
-  Minus,
   Plus,
   RotateCw,
-  Square,
-  Tag as TagIcon,
-  Trash2,
   X,
 } from 'lucide-react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
-import { format, addDays, startOfDay, endOfDay, startOfMonth, endOfMonth } from 'date-fns';
+import {
+  addDays,
+  addMonths,
+  endOfDay,
+  endOfMonth,
+  format,
+  startOfDay,
+  startOfMonth,
+} from 'date-fns';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSQL, type Transaction, type Tag } from '../src/db/db';
 import { useAppTheme } from '../src/styles/theme';
@@ -38,12 +35,18 @@ import { usePrivacy } from '../src/context/PrivacyContext';
 import { TypeIcon, type TransactionType } from '../src/components/Ledger/TypeIcon';
 import { FilterSheet, type FilterType } from '../src/components/Ledger/FilterSheet';
 import { TagTrapezoid } from '../src/components/Ledger/TagTrapezoid';
-import { ResponsiveModal } from '../src/components/ui/ResponsiveModal';
+import { BatchSelectionBanner } from '../src/components/Transactions/BatchSelectionBanner';
+import {
+  BatchActionBar,
+  type BatchModalKind,
+} from '../src/components/Transactions/BatchActionBar';
+import { BatchActionModals } from '../src/components/Transactions/BatchActionModals';
 import { appAlert } from '../src/components/ui/AppAlertHost';
 import { showToast } from '../src/components/ui/ToastHost';
 import { FadeSlideIn } from '../src/components/ui/Motion';
 import { getDirectionOffset } from '../src/utils/motionConfig';
 import { parseDateKey, toDateKey, toLocalNoonDate } from '../src/utils/dateKey';
+import { getDateLocale } from '../src/utils/format';
 import { interpolate } from '../src/utils/interpolate';
 import { expandRecurringTransactions, type ExpandedTransaction } from '../src/utils/recurrence';
 import {
@@ -61,15 +64,11 @@ import {
   softDeleteActiveTransactions,
 } from '../src/hooks/useTransaction';
 
-const BATCH_TYPES: BatchTxType[] = ['income', 'expense', 'daily', 'savings', 'credit'];
-const SHIFT_PRESETS = [-30, -7, -1, 1, 7, 30] as const;
-
 export default function TransactionsPage() {
   const { colors, isDark } = useAppTheme();
   const { user, syncNow } = useAuth();
   const { language, t } = useLanguage();
   const { formatMoney } = usePrivacy();
-  const dangerColor = isDark ? colors.redDark : colors.red;
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const {
@@ -93,13 +92,17 @@ export default function TransactionsPage() {
 
   const [isSelectMode, setIsSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [activeBatchModal, setActiveBatchModal] = useState<'tag' | 'type' | 'date' | null>(null);
-  const [shiftDaysInput, setShiftDaysInput] = useState('1');
+  const [activeBatchModal, setActiveBatchModal] = useState<BatchModalKind | null>(null);
   const [isApplying, setIsApplying] = useState(false);
   const busyRef = useRef(false);
 
   const isMonthScope = monthParam === '1' || Boolean(tagIdParam);
   const dateStr = toDateKey(currentDate);
+  const headerDateLabel = useMemo(() => {
+    if (!isMonthScope) return format(currentDate, 'dd/MM');
+    const raw = format(currentDate, 'MMM/yyyy', { locale: getDateLocale(language) }).replace('.', '');
+    return raw.charAt(0).toUpperCase() + raw.slice(1);
+  }, [currentDate, isMonthScope, language]);
 
   const allTransactions = useSQL<Transaction>(
     'SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY date ASC'
@@ -141,14 +144,6 @@ export default function TransactionsPage() {
   const allVisibleSelected =
     selectableSourceIds.length > 0 &&
     selectableSourceIds.every((sourceId) => selectedIdSet.has(sourceId));
-
-  const parsedShiftDelta = useMemo(() => {
-    const trimmed = shiftDaysInput.trim();
-    if (!/^[+-]?\d+$/.test(trimmed)) return null;
-    const num = Number.parseInt(trimmed, 10);
-    if (!Number.isFinite(num) || num === 0 || num < -365 || num > 365) return null;
-    return num;
-  }, [shiftDaysInput]);
 
   const typeLabel = (type: string) => {
     const map: Record<string, string> = {
@@ -195,9 +190,11 @@ export default function TransactionsPage() {
     }
   };
 
-  const changeDay = (offset: number) => {
+  const changePeriod = (offset: number) => {
     setDayDir(offset > 0 ? 1 : -1);
-    setCurrentDate((prev) => addDays(prev, offset));
+    setCurrentDate((prev) =>
+      isMonthScope ? toLocalNoonDate(addMonths(startOfMonth(prev), offset)) : addDays(prev, offset)
+    );
     if (isSelectMode || selectedIds.length > 0) {
       exitSelectMode();
     }
@@ -256,9 +253,8 @@ export default function TransactionsPage() {
     void executeUpdatePlan(plan, 'batch_tx.toast_typed');
   };
 
-  const handleApplyDateShift = () => {
-    if (parsedShiftDelta === null) return;
-    const plan = planBatchShiftDate(allTransactions, summary.selectedIds, parsedShiftDelta);
+  const handleApplyDateShift = (deltaDays: number) => {
+    const plan = planBatchShiftDate(allTransactions, summary.selectedIds, deltaDays);
     void executeUpdatePlan(plan, 'batch_tx.toast_shifted');
   };
 
@@ -319,22 +315,6 @@ export default function TransactionsPage() {
       },
     ]);
   };
-
-  const selectionCountLabel =
-    summary.count === 0
-      ? t('batch_tx.select_prompt')
-      : summary.count === 1
-        ? t('batch_tx.selected_one')
-        : interpolate(t('batch_tx.selected_many'), { count: String(summary.count) });
-
-  const inlineHintText =
-    summary.hasRecurring && summary.hasPartialInstallments
-      ? t('batch_tx.hint_both')
-      : summary.hasRecurring
-        ? t('batch_tx.hint_recurring')
-        : summary.hasPartialInstallments
-          ? t('batch_tx.hint_partial_installments')
-          : null;
 
   const renderItem = ({ item: tx }: { item: ExpandedTransaction }) => {
     const tag = tx.tagId ? tagMap.get(tx.tagId) : undefined;
@@ -445,23 +425,37 @@ export default function TransactionsPage() {
           <ChevronLeft size={24} color={colors.textSecondary} />
         </Pressable>
 
-        <View style={styles.dayNav}>
+        <View style={[styles.dayNav, isMonthScope && styles.monthNav]}>
           <Pressable
-            onPress={() => changeDay(-1)}
+            onPress={() => changePeriod(-1)}
             hitSlop={10}
+            style={styles.navArrowBtn}
             accessibilityRole="button"
-            accessibilityLabel={language === 'pt' ? 'Dia anterior' : 'Previous day'}
+            accessibilityLabel={
+              isMonthScope ? t('calendar.prev_month') : t('forms_mod_prev_day')
+            }
           >
             <ChevronLeft size={20} color={colors.textPrimary} />
           </Pressable>
-          <Text style={[styles.dayText, styles.tabularNums, { color: colors.textPrimary }]}>
-            {format(currentDate, 'dd/MM')}
+          <Text
+            numberOfLines={1}
+            style={[
+              styles.dayText,
+              isMonthScope && styles.monthText,
+              styles.tabularNums,
+              { color: colors.textPrimary },
+            ]}
+          >
+            {headerDateLabel}
           </Text>
           <Pressable
-            onPress={() => changeDay(1)}
+            onPress={() => changePeriod(1)}
             hitSlop={10}
+            style={styles.navArrowBtn}
             accessibilityRole="button"
-            accessibilityLabel={language === 'pt' ? 'Próximo dia' : 'Next day'}
+            accessibilityLabel={
+              isMonthScope ? t('calendar.next_month') : t('forms_mod_next_day')
+            }
           >
             <ChevronRight size={20} color={colors.textPrimary} />
           </Pressable>
@@ -540,89 +534,13 @@ export default function TransactionsPage() {
       </View>
 
       {isSelectMode && (
-        <View style={styles.selectionBannerWrap}>
-          <View
-            style={[
-              styles.selectionBanner,
-              { backgroundColor: colors.surface },
-            ]}
-          >
-            <View style={styles.selectionBannerTop}>
-              <View style={styles.selectionSummaryTextWrap}>
-                <Text
-                  style={[
-                    styles.selectionCountText,
-                    styles.tabularNums,
-                    { color: colors.textPrimary },
-                  ]}
-                  numberOfLines={1}
-                >
-                  {selectionCountLabel}
-                  {summary.count > 0 ? ` · ${formatMoney(summary.totalAmount, language)}` : ''}
-                </Text>
-              </View>
-              <View style={styles.selectionQuickBtns}>
-                {selectableSourceIds.length > 0 && (
-                  <Pressable
-                    onPress={handleSelectAllOrClear}
-                    hitSlop={6}
-                    accessibilityRole="button"
-                    style={({ pressed }) => [
-                      styles.selectionChipBtn,
-                      {
-                        backgroundColor: allVisibleSelected ? colors.cardBg : colors.brandSoft,
-                        opacity: pressed ? 0.75 : 1,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.selectionChipText,
-                        { color: allVisibleSelected ? colors.textPrimary : colors.brandText },
-                      ]}
-                    >
-                      {allVisibleSelected
-                        ? t('batch_tx.clear_selection')
-                        : t('batch_tx.select_all')}
-                    </Text>
-                  </Pressable>
-                )}
-                {!allVisibleSelected && summary.count > 0 && (
-                  <Pressable
-                    onPress={() => setSelectedIds([])}
-                    hitSlop={6}
-                    accessibilityRole="button"
-                    style={({ pressed }) => [
-                      styles.selectionChipBtn,
-                      {
-                        backgroundColor: colors.cardBg,
-                        opacity: pressed ? 0.75 : 1,
-                      },
-                    ]}
-                  >
-                    <Text style={[styles.selectionChipText, { color: colors.textSecondary }]}>
-                      {t('batch_tx.clear_selection')}
-                    </Text>
-                  </Pressable>
-                )}
-              </View>
-            </View>
-
-            {inlineHintText && (
-              <View
-                style={[
-                  styles.inlineHintRow,
-                  { backgroundColor: colors.brandSoft },
-                ]}
-              >
-                <Info size={14} color={colors.brandText} />
-                <Text style={[styles.inlineHintText, { color: colors.brandText }]}>
-                  {inlineHintText}
-                </Text>
-              </View>
-            )}
-          </View>
-        </View>
+        <BatchSelectionBanner
+          summary={summary}
+          selectableCount={selectableSourceIds.length}
+          allVisibleSelected={allVisibleSelected}
+          onSelectAllOrClear={handleSelectAllOrClear}
+          onClearSelection={() => setSelectedIds([])}
+        />
       )}
 
       <FadeSlideIn
@@ -652,113 +570,12 @@ export default function TransactionsPage() {
       </FadeSlideIn>
 
       {isSelectMode && (
-        <View
-          pointerEvents="box-none"
-          style={[
-            styles.floatingBarWrap,
-            { paddingBottom: Math.max(insets.bottom, 14) },
-          ]}
-        >
-          <View
-            style={[
-              styles.floatingBar,
-              {
-                backgroundColor: colors.cardBg,
-                borderColor: colors.border,
-              },
-              Platform.OS === 'web' ? styles.floatingBarWeb : styles.floatingBarNative,
-            ]}
-          >
-            <Pressable
-              disabled={actionsDisabled}
-              onPress={() => setActiveBatchModal('tag')}
-              style={({ pressed }) => [
-                styles.floatingActionBtn,
-                { opacity: actionsDisabled ? 0.42 : pressed ? 0.72 : 1 },
-              ]}
-              accessibilityRole="button"
-              accessibilityState={{ disabled: actionsDisabled }}
-              accessibilityLabel={t('batch_tx.action_tag')}
-            >
-              <TagIcon size={18} color={colors.textPrimary} />
-              <Text
-                numberOfLines={1}
-                style={[styles.floatingActionLabel, { color: colors.textPrimary }]}
-              >
-                {t('batch_tx.action_tag')}
-              </Text>
-            </Pressable>
-
-            <View style={[styles.floatingDivider, { backgroundColor: colors.border }]} />
-
-            <Pressable
-              disabled={actionsDisabled}
-              onPress={() => setActiveBatchModal('type')}
-              style={({ pressed }) => [
-                styles.floatingActionBtn,
-                { opacity: actionsDisabled ? 0.42 : pressed ? 0.72 : 1 },
-              ]}
-              accessibilityRole="button"
-              accessibilityState={{ disabled: actionsDisabled }}
-              accessibilityLabel={t('batch_tx.action_type')}
-            >
-              <Layers size={18} color={colors.textPrimary} />
-              <Text
-                numberOfLines={1}
-                style={[styles.floatingActionLabel, { color: colors.textPrimary }]}
-              >
-                {t('batch_tx.action_type')}
-              </Text>
-            </Pressable>
-
-            <View style={[styles.floatingDivider, { backgroundColor: colors.border }]} />
-
-            <Pressable
-              disabled={actionsDisabled}
-              onPress={() => {
-                setShiftDaysInput('1');
-                setActiveBatchModal('date');
-              }}
-              style={({ pressed }) => [
-                styles.floatingActionBtn,
-                { opacity: actionsDisabled ? 0.42 : pressed ? 0.72 : 1 },
-              ]}
-              accessibilityRole="button"
-              accessibilityState={{ disabled: actionsDisabled }}
-              accessibilityLabel={t('batch_tx.action_date')}
-            >
-              <Calendar size={18} color={colors.textPrimary} />
-              <Text
-                numberOfLines={1}
-                style={[styles.floatingActionLabel, { color: colors.textPrimary }]}
-              >
-                {t('batch_tx.action_date')}
-              </Text>
-            </Pressable>
-
-            <View style={[styles.floatingDivider, { backgroundColor: colors.border }]} />
-
-            <Pressable
-              disabled={actionsDisabled}
-              onPress={handleRequestBatchDelete}
-              style={({ pressed }) => [
-                styles.floatingActionBtn,
-                { opacity: actionsDisabled ? 0.42 : pressed ? 0.72 : 1 },
-              ]}
-              accessibilityRole="button"
-              accessibilityState={{ disabled: actionsDisabled }}
-              accessibilityLabel={t('batch_tx.action_delete')}
-            >
-              <Trash2 size={18} color={dangerColor} />
-              <Text
-                numberOfLines={1}
-                style={[styles.floatingActionLabel, { color: dangerColor }]}
-              >
-                {t('batch_tx.action_delete')}
-              </Text>
-            </Pressable>
-          </View>
-        </View>
+        <BatchActionBar
+          disabled={actionsDisabled}
+          bottomInset={insets.bottom}
+          onOpenModal={setActiveBatchModal}
+          onRequestDelete={handleRequestBatchDelete}
+        />
       )}
 
       <FilterSheet
@@ -774,281 +591,16 @@ export default function TransactionsPage() {
         }}
       />
 
-      {/* BATCH TAG MODAL */}
-      <ResponsiveModal
-        visible={activeBatchModal === 'tag'}
+      <BatchActionModals
+        activeModal={activeBatchModal}
+        tags={tags}
+        actionsDisabled={actionsDisabled}
+        typeLabel={typeLabel}
         onClose={() => setActiveBatchModal(null)}
-        maxWidth={440}
-        maxHeight="70%"
-      >
-        <View style={[styles.modalHeader, { borderBottomColor: colors.border }]}>
-          <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
-            {t('batch_tx.modal_tag_title')}
-          </Text>
-          <Pressable
-            onPress={() => setActiveBatchModal(null)}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel={t('common.close')}
-          >
-            <X size={20} color={colors.textPrimary} />
-          </Pressable>
-        </View>
-        <ScrollView style={styles.modalScroll}>
-          <Pressable
-            onPress={() => handleApplyTag(null)}
-            accessibilityRole="button"
-            style={({
-              pressed,
-              hovered,
-            }: PressableStateCallbackType & { hovered?: boolean }) => [
-              styles.modalOption,
-              {
-                borderBottomColor: colors.border,
-                borderBottomWidth: StyleSheet.hairlineWidth,
-                backgroundColor: hovered || pressed ? colors.surface : 'transparent',
-              },
-            ]}
-          >
-            <Square size={18} color={colors.textSecondary} />
-            <Text style={[styles.modalOptionText, { color: colors.textSecondary }]}>
-              {t('form.no_tag')}
-            </Text>
-          </Pressable>
-          {tags.map((tag, idx) => (
-            <Pressable
-              key={tag.id}
-              onPress={() => handleApplyTag(tag.id)}
-              accessibilityRole="button"
-              style={({
-                pressed,
-                hovered,
-              }: PressableStateCallbackType & { hovered?: boolean }) => [
-                styles.modalOption,
-                {
-                  borderBottomColor: colors.border,
-                  borderBottomWidth: idx < tags.length - 1 ? StyleSheet.hairlineWidth : 0,
-                  backgroundColor: hovered || pressed ? colors.surface : 'transparent',
-                },
-              ]}
-            >
-              <TagTrapezoid color={tag.color || colors.textSecondary} size={16} />
-              <Text style={[styles.modalOptionText, { color: colors.textPrimary }]}>
-                {tag.name}
-              </Text>
-            </Pressable>
-          ))}
-        </ScrollView>
-      </ResponsiveModal>
-
-      {/* BATCH TYPE MODAL */}
-      <ResponsiveModal
-        visible={activeBatchModal === 'type'}
-        onClose={() => setActiveBatchModal(null)}
-        maxWidth={420}
-      >
-        <View style={[styles.modalHeader, { borderBottomColor: colors.border }]}>
-          <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
-            {t('batch_tx.modal_type_title')}
-          </Text>
-          <Pressable
-            onPress={() => setActiveBatchModal(null)}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel={t('common.close')}
-          >
-            <X size={20} color={colors.textPrimary} />
-          </Pressable>
-        </View>
-        <View style={styles.modalListBody}>
-          {BATCH_TYPES.map((opt, idx) => (
-            <Pressable
-              key={opt}
-              onPress={() => handleApplyType(opt)}
-              accessibilityRole="button"
-              style={({
-                pressed,
-                hovered,
-              }: PressableStateCallbackType & { hovered?: boolean }) => [
-                styles.modalOption,
-                {
-                  borderBottomColor: colors.border,
-                  borderBottomWidth:
-                    idx < BATCH_TYPES.length - 1 ? StyleSheet.hairlineWidth : 0,
-                  backgroundColor: hovered || pressed ? colors.surface : 'transparent',
-                },
-              ]}
-            >
-              <TypeIcon type={opt} size={20} />
-              <Text style={[styles.modalOptionText, { color: colors.textPrimary }]}>
-                {typeLabel(opt)}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-      </ResponsiveModal>
-
-      {/* BATCH DATE SHIFT MODAL */}
-      <ResponsiveModal
-        visible={activeBatchModal === 'date'}
-        onClose={() => setActiveBatchModal(null)}
-        maxWidth={420}
-      >
-        <View style={[styles.modalHeader, { borderBottomColor: colors.border }]}>
-          <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
-            {t('batch_tx.modal_date_title')}
-          </Text>
-          <Pressable
-            onPress={() => setActiveBatchModal(null)}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel={t('common.close')}
-          >
-            <X size={20} color={colors.textPrimary} />
-          </Pressable>
-        </View>
-        <View style={styles.dateShiftBody}>
-          <Text style={[styles.dateShiftSubtitle, { color: colors.textSecondary }]}>
-            {t('batch_tx.date_shift_subtitle')}
-          </Text>
-
-          <View style={styles.presetRow}>
-            {SHIFT_PRESETS.map((preset) => {
-              const isSelectedPreset = parsedShiftDelta === preset;
-              const label = preset > 0 ? `+${preset}d` : `${preset}d`;
-              return (
-                <Pressable
-                  key={preset}
-                  onPress={() => setShiftDaysInput(String(preset))}
-                  hitSlop={4}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: isSelectedPreset }}
-                  style={({ pressed }) => [
-                    styles.presetChip,
-                    {
-                      backgroundColor: isSelectedPreset ? colors.brand : colors.surface,
-                      opacity: pressed ? 0.8 : 1,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.presetChipText,
-                      styles.tabularNums,
-                      { color: isSelectedPreset ? colors.brandOn : colors.textPrimary },
-                    ]}
-                  >
-                    {label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-
-          <Text style={[styles.dateShiftLabel, { color: colors.textSecondary }]}>
-            {t('batch_tx.date_shift_days_label')}
-          </Text>
-          <View style={styles.stepperRow}>
-            <Pressable
-              onPress={() => {
-                const current = parsedShiftDelta ?? 0;
-                const next = Math.max(-365, current === 1 ? -1 : current - 1);
-                setShiftDaysInput(String(next));
-              }}
-              style={[
-                styles.stepperBtn,
-                { backgroundColor: colors.surface },
-              ]}
-              hitSlop={6}
-              accessibilityRole="button"
-              accessibilityLabel={t('batch_tx.date_shift_dec')}
-            >
-              <Minus size={18} color={colors.textPrimary} />
-            </Pressable>
-
-            <TextInput
-              value={shiftDaysInput}
-              onChangeText={setShiftDaysInput}
-              keyboardType="numbers-and-punctuation"
-              returnKeyType="done"
-              onSubmitEditing={() => {
-                if (parsedShiftDelta !== null && !actionsDisabled) {
-                  handleApplyDateShift();
-                }
-              }}
-              accessibilityLabel={t('batch_tx.date_shift_days_label')}
-              placeholder="1"
-              placeholderTextColor={colors.textMuted}
-              style={[
-                styles.shiftInput,
-                styles.tabularNums,
-                {
-                  color: colors.textPrimary,
-                  backgroundColor: colors.surface,
-                  ...(shiftDaysInput.trim() !== '' && parsedShiftDelta === null
-                    ? { borderWidth: StyleSheet.hairlineWidth, borderColor: dangerColor }
-                    : undefined),
-                },
-              ]}
-            />
-
-            <Pressable
-              onPress={() => {
-                const current = parsedShiftDelta ?? 0;
-                const next = Math.min(365, current === -1 ? 1 : current + 1);
-                setShiftDaysInput(String(next));
-              }}
-              style={[
-                styles.stepperBtn,
-                { backgroundColor: colors.surface },
-              ]}
-              hitSlop={6}
-              accessibilityRole="button"
-              accessibilityLabel={t('batch_tx.date_shift_inc')}
-            >
-              <Plus size={18} color={colors.textPrimary} />
-            </Pressable>
-          </View>
-
-          {shiftDaysInput.trim() !== '' && parsedShiftDelta === null && (
-            <Text
-              accessibilityLiveRegion="polite"
-              style={[styles.validationText, { color: dangerColor }]}
-            >
-              {t('batch_tx.date_shift_invalid')}
-            </Text>
-          )}
-
-          <Pressable
-            disabled={parsedShiftDelta === null || actionsDisabled}
-            onPress={handleApplyDateShift}
-            accessibilityRole="button"
-            accessibilityState={{ disabled: parsedShiftDelta === null || actionsDisabled }}
-            style={({ pressed }) => [
-              styles.applyShiftBtn,
-              {
-                backgroundColor:
-                  parsedShiftDelta !== null && !actionsDisabled ? colors.brand : colors.surface,
-                opacity: pressed ? 0.85 : 1,
-              },
-            ]}
-          >
-            <Text
-              style={[
-                styles.applyShiftText,
-                {
-                  color:
-                    parsedShiftDelta !== null && !actionsDisabled
-                      ? colors.brandOn
-                      : colors.textMuted,
-                },
-              ]}
-            >
-              {t('batch_tx.date_shift_apply')}
-            </Text>
-          </Pressable>
-        </View>
-      </ResponsiveModal>
+        onApplyTag={handleApplyTag}
+        onApplyType={handleApplyType}
+        onApplyDateShift={handleApplyDateShift}
+      />
     </View>
   );
 }
@@ -1073,11 +625,24 @@ const styles = StyleSheet.create({
   dayNav: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 16,
+    gap: 12,
+    flexShrink: 1,
+  },
+  monthNav: {
+    gap: 8,
+  },
+  navArrowBtn: {
+    minWidth: 32,
+    minHeight: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   dayText: {
     fontSize: 20,
     fontWeight: '700',
+  },
+  monthText: {
+    fontSize: 18,
   },
   headerActions: {
     flexDirection: 'row',
@@ -1128,69 +693,6 @@ const styles = StyleSheet.create({
     width: 4,
     height: 4,
     borderRadius: 2,
-  },
-  selectionBannerWrap: {
-    paddingHorizontal: 16,
-    marginBottom: 8,
-    maxWidth: 760,
-    width: '100%',
-    alignSelf: 'center',
-  },
-  selectionBanner: {
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 16,
-    width: '100%',
-    gap: 8,
-  },
-  selectionBannerTop: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    columnGap: 10,
-    rowGap: 8,
-    width: '100%',
-  },
-  selectionSummaryTextWrap: {
-    flexGrow: 1,
-    flexShrink: 1,
-    minWidth: 160,
-  },
-  selectionCountText: {
-    fontSize: 13.5,
-    fontWeight: '600',
-  },
-  selectionQuickBtns: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    flexShrink: 0,
-  },
-  selectionChipBtn: {
-    minHeight: 32,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 8,
-    justifyContent: 'center',
-  },
-  selectionChipText: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  inlineHintRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-  },
-  inlineHintText: {
-    flex: 1,
-    fontSize: 12,
-    lineHeight: 16,
-    fontWeight: '600',
   },
   list: {
     flex: 1,
@@ -1270,146 +772,5 @@ const styles = StyleSheet.create({
   },
   txDesc: {
     fontSize: 12,
-  },
-  floatingBarWrap: {
-    position: 'absolute',
-    left: 16,
-    right: 16,
-    bottom: 0,
-    alignItems: 'center',
-    zIndex: 50,
-  },
-  floatingBar: {
-    width: '100%',
-    maxWidth: 520,
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderRadius: 16,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingVertical: 8,
-    paddingHorizontal: 6,
-  },
-  floatingBarWeb: {
-    boxShadow: '0 4px 16px rgba(0, 0, 0, 0.08)',
-  },
-  floatingBarNative: {
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.08,
-    shadowRadius: 10,
-    elevation: 4,
-  },
-  floatingActionBtn: {
-    flex: 1,
-    minHeight: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 6,
-    gap: 4,
-  },
-  floatingActionLabel: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  floatingDivider: {
-    width: StyleSheet.hairlineWidth,
-    height: 28,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 22,
-    paddingVertical: 16,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  modalTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-  },
-  modalScroll: {
-    maxHeight: 380,
-  },
-  modalListBody: {
-    paddingBottom: 12,
-  },
-  modalOption: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingHorizontal: 22,
-    paddingVertical: 14,
-  },
-  modalOptionText: {
-    fontSize: 15,
-    fontWeight: '500',
-    flex: 1,
-  },
-  dateShiftBody: {
-    paddingHorizontal: 22,
-    paddingTop: 16,
-    paddingBottom: 22,
-    gap: 12,
-  },
-  dateShiftSubtitle: {
-    fontSize: 13.5,
-    lineHeight: 19,
-  },
-  presetRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  presetChip: {
-    minHeight: 36,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 8,
-    justifyContent: 'center',
-  },
-  presetChipText: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  dateShiftLabel: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    marginTop: 2,
-  },
-  stepperRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  stepperBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  shiftInput: {
-    flex: 1,
-    height: 42,
-    borderRadius: 8,
-    paddingHorizontal: 14,
-    fontSize: 16,
-    fontWeight: '700',
-    textAlign: 'center',
-  },
-  validationText: {
-    fontSize: 12.5,
-    fontWeight: '600',
-  },
-  applyShiftBtn: {
-    marginTop: 4,
-    height: 46,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  applyShiftText: {
-    fontSize: 15,
-    fontWeight: '700',
   },
 });

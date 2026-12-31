@@ -24,7 +24,6 @@ import {
   Check,
   CreditCard as CardIcon,
   Layers,
-  Users,
 } from 'lucide-react-native';
 import * as Crypto from 'expo-crypto';
 import { setConfigValue, useConfigValue, type Transaction, type Tag } from '../../db/db';
@@ -40,6 +39,7 @@ import { ResponsiveModal } from '../ui/ResponsiveModal';
 import { showToast } from '../ui/ToastHost';
 import { CalendarPicker } from './CalendarPicker';
 import { QuickTemplatesStrip } from './QuickTemplatesStrip';
+import { BillSplitSection, getSplitErrorMessage, useBillSplit } from './BillSplitSection';
 import { getContrastOnHex } from '../../utils/color';
 import { formatAmountDigits } from '../../utils/format';
 import { toDateKey, toLocalNoonDate } from '../../utils/dateKey';
@@ -54,26 +54,9 @@ import {
   serializeQuickTemplatesConfig,
   type QuickTemplate,
 } from '../../utils/quickTemplates';
-import {
-  calculateInstallmentPreview,
-  formatInstallmentDescription,
-  stripInstallmentSuffix,
-  type InstallmentEditScope,
-} from '../../utils/installments';
-import {
-  applySplitNote,
-  calculateBillSplit,
-  formatSplitNote,
-  formatSplitPercent,
-  MAX_SPLIT_PEOPLE,
-  MIN_SPLIT_PEOPLE,
-  parseSplitPercent,
-  type BillSplitErrorCode,
-  type BillSplitMode,
-} from '../../utils/billSplit';
+import type { InstallmentEditScope } from '../../utils/installments';
 import type { InstallmentSubmission } from '../../hooks/useTransaction';
 import {
-  parseAmountDigits,
   useTransactionFormState,
   type RecurringFrequency,
   type TransactionType,
@@ -130,26 +113,6 @@ function getTypeColor(type: TransactionType, colors: AppColors, isDark: boolean)
   }
 }
 
-function getSplitErrorMessage(
-  errorCode: BillSplitErrorCode,
-  t: (key: string) => string
-): string {
-  switch (errorCode) {
-    case 'invalid_total':
-      return t('bill_split.err_invalid_total');
-    case 'invalid_people_count':
-      return t('bill_split.err_invalid_people');
-    case 'invalid_custom_amount':
-      return t('bill_split.err_invalid_custom_amount');
-    case 'custom_amount_exceeds_total':
-      return t('bill_split.err_exceeds_total');
-    case 'invalid_percent':
-      return t('bill_split.err_invalid_percent');
-    default:
-      return t('bill_split.err_zero_share');
-  }
-}
-
 const ModalHeader = ({ title, onClose }: { title: string; onClose: () => void }) => {
   const { colors } = useAppTheme();
   const { t } = useLanguage();
@@ -179,7 +142,6 @@ export const TransactionForm: React.FC<Props> = ({
   parentBusyRef,
 }) => {
   const { colors, isDark } = useAppTheme();
-  const splitErrorColor = isDark ? colors.redDark : colors.red;
   const { language, t } = useLanguage();
   const { formatMoney } = usePrivacy();
   const isPt = language === 'pt';
@@ -236,67 +198,15 @@ export const TransactionForm: React.FC<Props> = ({
     'card' | 'date' | 'repeat' | 'tags' | 'until' | null
   >(null);
 
-  const [splitEnabled, setSplitEnabled] = useState(false);
-  const [splitMode, setSplitMode] = useState<BillSplitMode>('equal');
-  const [splitPeople, setSplitPeople] = useState(2);
-  const [userAbsorbsRemainder, setUserAbsorbsRemainder] = useState(true);
-  const [splitCustomAmount, setSplitCustomAmount] = useState(0);
-  const [splitPercentText, setSplitPercentText] = useState('50');
-
-  const canUseBillSplit = type === 'expense' || type === 'daily' || type === 'credit';
-  const isSplitActive = canUseBillSplit && splitEnabled;
-
-  const splitResult = useMemo(
-    () =>
-      calculateBillSplit({
-        total: amount,
-        mode: splitMode,
-        peopleCount: splitPeople,
-        userAbsorbsRemainder,
-        customAmount: splitCustomAmount,
-        customPercent: splitPercentText,
-      }),
-    [amount, splitMode, splitPeople, userAbsorbsRemainder, splitCustomAmount, splitPercentText]
-  );
-
-  const splitInstallmentPreview = useMemo(() => {
-    if (
-      !isSplitActive ||
-      !splitResult.valid ||
-      splitResult.userShare <= 0 ||
-      !(canUseInstallments && isInstallment)
-    ) {
-      return null;
-    }
-    return calculateInstallmentPreview(splitResult.userShare, installmentCount, installmentMode);
-  }, [
-    isSplitActive,
-    splitResult.valid,
-    splitResult.userShare,
-    canUseInstallments,
-    isInstallment,
-    installmentMode,
+  const split = useBillSplit({
+    totalAmount: amount,
+    type,
+    isInstallmentActive: canUseInstallments && isInstallment,
     installmentCount,
-  ]);
+    installmentMode,
+  });
 
-  const parsedSplitPercent = useMemo(
-    () => parseSplitPercent(splitPercentText),
-    [splitPercentText]
-  );
-
-  const splitPillLabel = useMemo(() => {
-    if (!isSplitActive) return t('bill_split.off');
-    if (splitMode === 'equal') return `1/${splitResult.peopleCount}`;
-    if (splitMode === 'custom_percent') {
-      return parsedSplitPercent !== null && parsedSplitPercent > 0 && parsedSplitPercent <= 100
-        ? formatSplitPercent(parsedSplitPercent, language)
-        : '%';
-    }
-    return t('bill_split.custom_badge');
-  }, [isSplitActive, splitMode, splitResult.peopleCount, parsedSplitPercent, language, t]);
-
-  const isSplitReady = !isSplitActive || (splitResult.valid && splitResult.userShare > 0);
-  const canSubmit = isAmountValid && isSplitReady;
+  const canSubmit = isAmountValid && split.isReady;
 
   const validTagIds = useMemo(() => new Set(tags.map((tg) => tg.id)), [tags]);
   const validCardIds = useMemo(() => new Set(cards.map((c) => c.id)), [cards]);
@@ -413,14 +323,15 @@ export const TransactionForm: React.FC<Props> = ({
   );
 
   const handleSubmit = useCallback(() => {
-    if (isSplitActive) {
+    if (split.isActive) {
       if (!Number.isFinite(amount) || amount <= 0) {
         appAlert(t('common.error'), t('tx.amount_required'));
         return;
       }
-      if (!splitResult.valid || splitResult.userShare <= 0) {
-        const msg = !splitResult.valid
-          ? getSplitErrorMessage(splitResult.errorCode, t)
+      if (!split.result.valid || split.result.userShare <= 0) {
+        split.markSubmitAttempted();
+        const msg = !split.result.valid
+          ? getSplitErrorMessage(split.result.errorCode, t)
           : t('bill_split.err_zero_share');
         appAlert(t('common.error'), msg);
         return;
@@ -428,52 +339,14 @@ export const TransactionForm: React.FC<Props> = ({
     }
 
     submitForm((payload, installments, editScope) => {
-      let finalPayload = payload;
-      if (isSplitActive) {
-        const note = formatSplitNote({
-          mode: splitMode,
-          totalAmount: splitResult.totalAmount,
-          language,
-          peopleCount: splitResult.peopleCount,
-          percent: parsedSplitPercent ?? 0,
-        });
-        const baseDesc = payload.description ?? description;
-        const nextDesc =
-          initialData?.installmentGroupId &&
-          initialData.installmentIndex &&
-          initialData.installmentTotal
-            ? formatInstallmentDescription(
-                applySplitNote(stripInstallmentSuffix(baseDesc), note),
-                initialData.installmentIndex,
-                initialData.installmentTotal
-              )
-            : applySplitNote(baseDesc, note);
-        finalPayload = {
-          ...payload,
-          amount: splitResult.userShare,
-          description: nextDesc,
-        };
-      }
-
+      const finalPayload = split.applyToPayload(payload, description, initialData);
       if (editScope) {
         onSubmit(finalPayload, installments, editScope);
       } else {
         onSubmit(finalPayload, installments);
       }
     });
-  }, [
-    isSplitActive,
-    amount,
-    splitResult,
-    splitMode,
-    language,
-    parsedSplitPercent,
-    description,
-    initialData,
-    submitForm,
-    onSubmit,
-    t,
-  ]);
+  }, [split, amount, description, initialData, submitForm, onSubmit, t]);
 
   const selectedType = useMemo(
     () => TYPE_OPTIONS.find((opt) => opt.type === type) || TYPE_OPTIONS[1],
@@ -519,6 +392,7 @@ export const TransactionForm: React.FC<Props> = ({
             <Text style={[styles.currency, { color: colors.textPrimary }]}>R$</Text>
             <TextInput
               autoFocus={!initialData?.id}
+              accessibilityLabel={t('forms_mod_amount_input_a11y')}
               keyboardType="numeric"
               returnKeyType="done"
               onSubmitEditing={() => {
@@ -865,400 +739,7 @@ export const TransactionForm: React.FC<Props> = ({
             );
           })()}
 
-          {canUseBillSplit && (
-            <View style={[styles.installmentBlock, { borderBottomColor: colors.border }]}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityState={{ expanded: isSplitActive }}
-                onPress={() => {
-                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-                  setSplitEnabled((prev) => !prev);
-                }}
-                style={[styles.installmentHeader, styles.splitHeader]}
-              >
-                <Users
-                  size={24}
-                  color={isSplitActive ? colors.brandText : colors.textSecondary}
-                />
-                <Text style={[styles.rowLabel, { color: colors.textPrimary }]}>
-                  {t('bill_split.toggle')}
-                </Text>
-                <View
-                  style={[
-                    styles.pillToggle,
-                    {
-                      backgroundColor: isSplitActive ? colors.brand : colors.surface,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={{
-                      fontSize: 12,
-                      fontWeight: '700',
-                      color: isSplitActive ? colors.brandOn : colors.textPrimary,
-                      fontVariant: ['tabular-nums'],
-                    }}
-                  >
-                    {splitPillLabel}
-                  </Text>
-                </View>
-              </Pressable>
-
-              {isSplitActive && (
-                <View style={styles.splitBody}>
-                  <View style={styles.splitModeRow}>
-                    {(
-                      [
-                        { mode: 'equal', label: t('bill_split.mode_equal') },
-                        { mode: 'custom_amount', label: t('bill_split.mode_amount') },
-                        { mode: 'custom_percent', label: t('bill_split.mode_percent') },
-                      ] as const
-                    ).map((opt) => {
-                      const active = splitMode === opt.mode;
-                      return (
-                        <Pressable
-                          key={opt.mode}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: active }}
-                          onPress={() => {
-                            LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-                            setSplitMode(opt.mode);
-                          }}
-                          style={[
-                            styles.splitModeChip,
-                            {
-                              backgroundColor: active ? colors.brand : colors.surface,
-                            },
-                          ]}
-                        >
-                          <Text
-                            numberOfLines={1}
-                            style={{
-                              fontSize: 13,
-                              fontWeight: '700',
-                              color: active ? colors.brandOn : colors.textPrimary,
-                            }}
-                          >
-                            {opt.label}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-
-                  {splitMode === 'equal' && (
-                    <View style={styles.splitSectionGap}>
-                      <Text style={[styles.splitInputLabel, { color: colors.textSecondary }]}>
-                        {t('bill_split.people_label')}
-                      </Text>
-                      <View style={styles.presetRow}>
-                        {[2, 3, 4, 5, 6].map((preset) => {
-                          const active = splitPeople === preset;
-                          return (
-                            <Pressable
-                              key={preset}
-                              accessibilityRole="button"
-                              accessibilityLabel={`${preset} ${t('bill_split.people_label').toLowerCase()}`}
-                              accessibilityState={{ selected: active }}
-                              onPress={() => setSplitPeople(preset)}
-                              style={[
-                                styles.splitPresetChip,
-                                {
-                                  backgroundColor: active ? colors.brand : colors.surface,
-                                },
-                              ]}
-                            >
-                              <Text
-                                style={{
-                                  fontSize: 13,
-                                  fontWeight: '700',
-                                  color: active ? colors.brandOn : colors.textPrimary,
-                                  fontVariant: ['tabular-nums'],
-                                }}
-                              >
-                                {preset}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                        <View
-                          style={[
-                            styles.splitStepper,
-                            { backgroundColor: colors.surface },
-                          ]}
-                        >
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={isPt ? 'Diminuir pessoas' : 'Decrease people'}
-                            accessibilityState={{ disabled: splitPeople <= MIN_SPLIT_PEOPLE }}
-                            disabled={splitPeople <= MIN_SPLIT_PEOPLE}
-                            hitSlop={4}
-                            onPress={() =>
-                              setSplitPeople((c) => Math.max(MIN_SPLIT_PEOPLE, c - 1))
-                            }
-                            style={[
-                              styles.splitStepperBtn,
-                              { opacity: splitPeople <= MIN_SPLIT_PEOPLE ? 0.35 : 1 },
-                            ]}
-                          >
-                            <Minus size={16} color={colors.textPrimary} />
-                          </Pressable>
-                          <Text
-                            style={[
-                              styles.miniStepperText,
-                              { color: colors.textPrimary, fontVariant: ['tabular-nums'] },
-                            ]}
-                          >
-                            {splitPeople}
-                          </Text>
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={isPt ? 'Aumentar pessoas' : 'Increase people'}
-                            accessibilityState={{ disabled: splitPeople >= MAX_SPLIT_PEOPLE }}
-                            disabled={splitPeople >= MAX_SPLIT_PEOPLE}
-                            hitSlop={4}
-                            onPress={() =>
-                              setSplitPeople((c) => Math.min(MAX_SPLIT_PEOPLE, c + 1))
-                            }
-                            style={[
-                              styles.splitStepperBtn,
-                              { opacity: splitPeople >= MAX_SPLIT_PEOPLE ? 0.35 : 1 },
-                            ]}
-                          >
-                            <Plus size={16} color={colors.textPrimary} />
-                          </Pressable>
-                        </View>
-                      </View>
-
-                      {splitResult.remainderCents > 0 && (
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: userAbsorbsRemainder }}
-                          onPress={() => setUserAbsorbsRemainder((prev) => !prev)}
-                          style={[
-                            styles.splitRemainderBtn,
-                            { backgroundColor: colors.surface },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.splitHintText,
-                              { color: colors.textSecondary, fontVariant: ['tabular-nums'] },
-                            ]}
-                          >
-                            {interpolate(
-                              t(
-                                userAbsorbsRemainder
-                                  ? 'bill_split.remainder_absorbs_you'
-                                  : 'bill_split.remainder_absorbs_other'
-                              ),
-                              {
-                                remainder: formatMoney(
-                                  splitResult.remainderCents / 100,
-                                  language
-                                ),
-                              }
-                            )}
-                          </Text>
-                        </Pressable>
-                      )}
-                    </View>
-                  )}
-
-                  {splitMode === 'custom_amount' && (
-                    <View style={styles.splitSectionGap}>
-                      <Text style={[styles.splitInputLabel, { color: colors.textSecondary }]}>
-                        {t('bill_split.your_share_input_label')}
-                      </Text>
-                      <View
-                        style={[
-                          styles.splitInputBox,
-                          { backgroundColor: colors.surface },
-                        ]}
-                      >
-                        <Text style={[styles.splitInputAffix, { color: colors.textSecondary }]}>
-                          R$
-                        </Text>
-                        <TextInput
-                          accessibilityLabel={t('bill_split.your_share_input_label')}
-                          keyboardType="numeric"
-                          returnKeyType="done"
-                          value={formatAmountDigits(splitCustomAmount, language)}
-                          onChangeText={(raw) => setSplitCustomAmount(parseAmountDigits(raw))}
-                          style={[
-                            styles.splitTextInput,
-                            { color: colors.textPrimary, fontVariant: ['tabular-nums'] },
-                            Platform.OS === 'web'
-                              ? ({ outlineStyle: 'none' } as unknown as Record<string, unknown>)
-                              : null,
-                          ]}
-                        />
-                      </View>
-                    </View>
-                  )}
-
-                  {splitMode === 'custom_percent' && (
-                    <View style={styles.splitSectionGap}>
-                      <Text style={[styles.splitInputLabel, { color: colors.textSecondary }]}>
-                        {t('bill_split.your_percent_input_label')}
-                      </Text>
-                      <View style={styles.presetRow}>
-                        {(['25', '50', '75'] as const).map((pct) => {
-                          const active =
-                            parsedSplitPercent !== null &&
-                            Math.abs(parsedSplitPercent - Number(pct)) < 0.001;
-                          return (
-                            <Pressable
-                              key={pct}
-                              accessibilityRole="button"
-                              accessibilityLabel={`${pct}%`}
-                              accessibilityState={{ selected: active }}
-                              onPress={() => setSplitPercentText(pct)}
-                              style={[
-                                styles.splitPresetChip,
-                                {
-                                  backgroundColor: active ? colors.brand : colors.surface,
-                                },
-                              ]}
-                            >
-                              <Text
-                                style={{
-                                  fontSize: 13,
-                                  fontWeight: '700',
-                                  color: active ? colors.brandOn : colors.textPrimary,
-                                  fontVariant: ['tabular-nums'],
-                                }}
-                              >
-                                {pct}%
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                        <View
-                          style={[
-                            styles.splitInputBox,
-                            styles.splitPercentBox,
-                            { backgroundColor: colors.surface },
-                          ]}
-                        >
-                          <TextInput
-                            accessibilityLabel={t('bill_split.your_percent_input_label')}
-                            keyboardType="decimal-pad"
-                            returnKeyType="done"
-                            placeholder="50"
-                            placeholderTextColor={colors.textSecondary}
-                            value={splitPercentText}
-                            onChangeText={setSplitPercentText}
-                            style={[
-                              styles.splitTextInput,
-                              { color: colors.textPrimary, fontVariant: ['tabular-nums'] },
-                              Platform.OS === 'web'
-                                ? ({ outlineStyle: 'none' } as unknown as Record<string, unknown>)
-                                : null,
-                            ]}
-                          />
-                          <Text style={[styles.splitInputAffix, { color: colors.textSecondary }]}>
-                            %
-                          </Text>
-                        </View>
-                      </View>
-                    </View>
-                  )}
-
-                  <View
-                    accessibilityLiveRegion="polite"
-                    style={[
-                      styles.splitPreviewCard,
-                      { backgroundColor: colors.surface },
-                    ]}
-                  >
-                    {!Number.isFinite(amount) || amount <= 0 ? (
-                      <Text style={[styles.splitHintText, { color: colors.textSecondary }]}>
-                        {t('bill_split.enter_total_hint')}
-                      </Text>
-                    ) : !splitResult.valid || splitResult.userShare <= 0 ? (
-                      <Text
-                        accessibilityRole="alert"
-                        style={[styles.splitErrorText, { color: splitErrorColor }]}
-                      >
-                        {!splitResult.valid
-                          ? getSplitErrorMessage(splitResult.errorCode, t)
-                          : t('bill_split.err_zero_share')}
-                      </Text>
-                    ) : (
-                      <>
-                        <View style={styles.splitPreviewRow}>
-                          <Text
-                            style={[styles.splitPreviewLabel, { color: colors.textSecondary }]}
-                          >
-                            {t('bill_split.your_share_label')}
-                          </Text>
-                          <Text
-                            style={[
-                              styles.splitPreviewValueStrong,
-                              { color: colors.textPrimary, fontVariant: ['tabular-nums'] },
-                            ]}
-                          >
-                            {formatMoney(splitResult.userShare, language)}
-                          </Text>
-                        </View>
-                        <View style={styles.splitPreviewRow}>
-                          <Text
-                            style={[styles.splitPreviewLabel, { color: colors.textSecondary }]}
-                          >
-                            {t('bill_split.others_share_label')}
-                          </Text>
-                          <Text
-                            style={[
-                              styles.splitPreviewValue,
-                              { color: colors.textPrimary, fontVariant: ['tabular-nums'] },
-                            ]}
-                          >
-                            {formatMoney(splitResult.othersTotal, language)}
-                          </Text>
-                        </View>
-                        {splitMode === 'equal' && splitResult.peopleCount > 2 && (() => {
-                          const othersCount = splitResult.peopleCount - 1;
-                          const isExact =
-                            Math.round(splitResult.othersTotal * 100) % othersCount === 0;
-                          return (
-                            <Text
-                              style={[
-                                styles.splitHintText,
-                                { color: colors.textSecondary, fontVariant: ['tabular-nums'] },
-                              ]}
-                            >
-                              {interpolate(t('bill_split.per_other_hint'), {
-                                count: String(othersCount),
-                                amount: `${isExact ? '' : '~'}${formatMoney(
-                                  splitResult.perOtherShare,
-                                  language
-                                )}`,
-                              })}
-                            </Text>
-                          );
-                        })()}
-                        {splitInstallmentPreview && (
-                          <Text
-                            style={[
-                              styles.splitHintText,
-                              { color: colors.textSecondary, fontVariant: ['tabular-nums'] },
-                            ]}
-                          >
-                            {interpolate(t('bill_split.installment_preview'), {
-                              count: String(splitInstallmentPreview.count),
-                              per: formatMoney(splitInstallmentPreview.perInstallment, language),
-                              total: formatMoney(splitInstallmentPreview.totalAmount, language),
-                            })}
-                          </Text>
-                        )}
-                      </>
-                    )}
-                  </View>
-                </View>
-              )}
-            </View>
-          )}
+          <BillSplitSection totalAmount={amount} split={split} variant="row" />
 
           {initialData?.id && initialData?.installmentGroupId ? (
             <View style={[styles.row, { borderBottomColor: colors.border }]}>
@@ -1803,87 +1284,4 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   installmentPreview: { fontSize: 13, fontWeight: '600', fontVariant: ['tabular-nums'] },
-  splitHeader: { minHeight: 44 },
-  splitBody: { marginTop: 12, gap: 12 },
-  splitModeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  splitModeChip: {
-    flexGrow: 1,
-    minHeight: 40,
-    paddingVertical: 8,
-    paddingHorizontal: 10,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  splitPresetChip: {
-    minHeight: 38,
-    minWidth: 40,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  splitStepper: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 2,
-    paddingHorizontal: 4,
-    minHeight: 38,
-    borderRadius: 8,
-  },
-  splitStepperBtn: {
-    minWidth: 36,
-    minHeight: 36,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 8,
-  },
-  splitSectionGap: { gap: 8 },
-  splitRemainderBtn: {
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    minHeight: 40,
-    justifyContent: 'center',
-  },
-  splitInputLabel: { fontSize: 12, fontWeight: '500' },
-  splitInputBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    minHeight: 44,
-  },
-  splitPercentBox: { minWidth: 96, flex: 1 },
-  splitInputAffix: { fontSize: 14, fontWeight: '600' },
-  splitTextInput: { flex: 1, fontSize: 16, fontWeight: '600', padding: 0, minWidth: 36 },
-  splitPreviewCard: {
-    borderRadius: 8,
-    padding: 12,
-    gap: 6,
-  },
-  splitPreviewRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  splitPreviewLabel: { fontSize: 13, fontWeight: '500', flexShrink: 1 },
-  splitPreviewValueStrong: {
-    fontSize: 15,
-    fontWeight: '600',
-    flexShrink: 0,
-    fontVariant: ['tabular-nums'],
-  },
-  splitPreviewValue: {
-    fontSize: 14,
-    fontWeight: '600',
-    flexShrink: 0,
-    fontVariant: ['tabular-nums'],
-  },
-  splitHintText: { fontSize: 12, fontWeight: '500' },
-  splitErrorText: { fontSize: 13, fontWeight: '600' },
 });
