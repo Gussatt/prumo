@@ -547,42 +547,76 @@ export default function AiChatScreen() {
     }
   }, [isSavingSettings, draftProvider, providerConfig.provider, providerConfig.apiKey, t]);
 
-  const triggerSaveToastClearance = useCallback((msgId: string) => {
-    setSaveToastClearance(true);
-    if (saveToastTimerRef.current !== null) {
-      clearTimeout(saveToastTimerRef.current);
-    }
-    saveToastTimerRef.current = setTimeout(() => {
-      saveToastTimerRef.current = null;
-      if (mountedRef.current) {
-        setSaveToastClearance(false);
-      }
-    }, 5200);
-    if (messagesRef.current[messagesRef.current.length - 1]?.id === msgId) {
-      pendingToastScrollRef.current = true;
-      if (scrollTimerRef.current !== null) {
-        clearTimeout(scrollTimerRef.current);
-      }
-      if (scrollRafRef.current !== null) {
-        cancelAnimationFrame(scrollRafRef.current);
-      }
-      scrollRafRef.current = requestAnimationFrame(() => {
-        scrollRafRef.current = requestAnimationFrame(() => {
-          scrollRafRef.current = null;
-          if (mountedRef.current && saveToastTimerRef.current !== null) {
-            listRef.current?.scrollToEnd({ animated: false });
+  const scrollListToBottom = useCallback((animated: boolean) => {
+    const list = listRef.current;
+    if (!list) return;
+    if (Platform.OS === 'web') {
+      const node = list.getScrollableNode?.() as
+        | {
+            scrollHeight?: number;
+            scrollTop?: number;
+            scrollTo?: (opts: { top: number; behavior?: ScrollBehavior }) => void;
           }
-        });
-      });
-      scrollTimerRef.current = setTimeout(() => {
-        scrollTimerRef.current = null;
-        if (mountedRef.current && pendingToastScrollRef.current) {
-          pendingToastScrollRef.current = false;
-          listRef.current?.scrollToEnd({ animated: false });
+        | undefined;
+      if (node && typeof node.scrollHeight === 'number') {
+        if (!animated) {
+          node.scrollTop = node.scrollHeight;
+        } else if (typeof node.scrollTo === 'function') {
+          node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' });
+        } else {
+          node.scrollTop = node.scrollHeight;
         }
-      }, 120);
+        return;
+      }
     }
+    list.scrollToEnd({ animated });
   }, []);
+
+  const triggerSaveToastClearance = useCallback(
+    (msgId: string) => {
+      setSaveToastClearance(true);
+      if (saveToastTimerRef.current !== null) {
+        clearTimeout(saveToastTimerRef.current);
+      }
+      saveToastTimerRef.current = setTimeout(() => {
+        saveToastTimerRef.current = null;
+        if (mountedRef.current) {
+          setSaveToastClearance(false);
+        }
+      }, 5200);
+      if (messagesRef.current[messagesRef.current.length - 1]?.id === msgId) {
+        pendingToastScrollRef.current = true;
+        if (scrollTimerRef.current !== null) {
+          clearTimeout(scrollTimerRef.current);
+        }
+        if (scrollRafRef.current !== null) {
+          cancelAnimationFrame(scrollRafRef.current);
+        }
+        scrollRafRef.current = requestAnimationFrame(() => {
+          scrollRafRef.current = requestAnimationFrame(() => {
+            scrollRafRef.current = null;
+            if (mountedRef.current && saveToastTimerRef.current !== null) {
+              scrollListToBottom(false);
+            }
+          });
+        });
+        scrollTimerRef.current = setTimeout(() => {
+          scrollTimerRef.current = null;
+          if (mountedRef.current && pendingToastScrollRef.current) {
+            pendingToastScrollRef.current = false;
+            scrollListToBottom(false);
+          }
+        }, 120);
+      }
+    },
+    [scrollListToBottom],
+  );
+
+  useEffect(() => {
+    if (saveToastClearance && pendingToastScrollRef.current) {
+      scrollListToBottom(false);
+    }
+  }, [saveToastClearance, scrollListToBottom]);
 
   const handleClearChat = useCallback(() => {
     chatEpochRef.current += 1;
@@ -917,7 +951,7 @@ export default function AiChatScreen() {
   const handleContentSizeChange = useCallback(() => {
     if (pendingToastScrollRef.current) {
       pendingToastScrollRef.current = false;
-      listRef.current?.scrollToEnd({ animated: false });
+      scrollListToBottom(false);
       return;
     }
     if (messages.length > prevMsgCountRef.current) {
@@ -926,10 +960,10 @@ export default function AiChatScreen() {
         clearTimeout(scrollTimerRef.current);
       }
       scrollTimerRef.current = setTimeout(() => {
-        listRef.current?.scrollToEnd({ animated: true });
+        scrollListToBottom(true);
       }, 60);
     }
-  }, [messages.length]);
+  }, [messages.length, scrollListToBottom]);
 
   const tagById = useMemo(() => {
     const map = new Map<string, string>();
