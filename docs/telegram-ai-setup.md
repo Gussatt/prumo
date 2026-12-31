@@ -5,7 +5,7 @@ Log your daily purchases automatically by sending **screenshots** (Pix proofs, N
 ## Architecture
 
 1. **Telegram Bot** receives your screenshot or message and POSTs the update to your **Supabase Edge Function** (`supabase/functions/telegram-webhook/index.ts`), authenticated with `X-Telegram-Bot-Api-Secret-Token`.
-2. **Vision AI** (`Gemini 2.5 Flash` by default via `GEMINI_API_KEY`, or `OpenAI gpt-4o-mini` via `OPENAI_API_KEY`) extracts structured purchases (`amount`, `description`, `date`, `type`, `suggestedTagName`, `suggestedCardName`, `installments`).
+2. **Vision AI** (`gemini-3.5-flash-lite` by default via `GEMINI_API_KEY`, or `OpenAI gpt-4o-mini` via `OPENAI_API_KEY`) extracts structured purchases (`amount`, `description`, `date`, `type`, `suggestedTagName`, `suggestedCardName`, `installments`).
 3. **Auto-Tag & Credit Card Matching** matches your existing Prumo `tags`, `tag_keywords`, and `credit_cards` from Supabase Postgres.
 4. **Instant Save + 1-Tap Undo** inserts rows into `public.transactions` (expanding `Nx` installments automatically) and replies in Telegram with inline buttons (`💳 Cartão`, `🧾 Saída`, `☕ Diário`, `🗑️ Desfazer`).
 5. **Automatic Sync** pulls the new transactions into Prumo (Web & Android) on the next cloud sync — and shows full import history under **Menu → Bot do Telegram (IA)**.

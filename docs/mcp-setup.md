@@ -18,21 +18,23 @@ Connect AI assistants (Claude Desktop, Cursor, Antigravity, Codex) to **Prumo** 
 
 ## Supabase Setup (Remote Mode)
 
-### Step 1: Apply the SQL migration
-Run `supabase/migrations/0007_mcp_tokens.sql` in the **Supabase SQL Editor** (or via `npx supabase db push`).
+### Step 1: Apply the SQL migrations
+Run `supabase/migrations/0006_telegram_bot.sql` (if not yet applied) followed by `supabase/migrations/0007_mcp_tokens.sql` in the **Supabase SQL Editor** (or via `npx supabase db push`). `0006` must precede `0007` because `public.delete_my_account()` in `0007` cleans up Telegram tables alongside MCP tables.
 
 This creates:
 - `public.mcp_tokens` — stores `token_prefix` and SHA-256 `token_hash` only (never plaintext tokens), with `ENABLE` + `FORCE ROW LEVEL SECURITY` and an immutability trigger on owner/hash columns.
 - `public.mcp_audit_log` — per-call audit trail and `idempotency_key` replay ledger (`ENABLE` + `FORCE ROW LEVEL SECURITY`).
 - `public.create_mcp_token(...)` and `public.revoke_mcp_token(...)` RPCs.
-- Updated `public.delete_my_account()` to purge `mcp_audit_log` and `mcp_tokens` alongside all user financial tables.
+- Updated `public.delete_my_account()` to purge `mcp_audit_log` and `mcp_tokens` alongside all existing tables.
 
-### Step 2: Deploy the Edge Function
+### Step 2: Deploy the Edge Functions
 ```bash
 npx supabase functions deploy prumo-mcp --no-verify-jwt
+# Companion Cloud Synced proxy for in-app /ai-chat (requires GEMINI_API_KEY secret; defaults to gemini-3.5-flash-lite):
+npx supabase functions deploy prumo-ai-chat
 ```
 
-> **Note:** `--no-verify-jwt` is required because external MCP clients authenticate with scoped `prm_...` Bearer tokens validated against `public.mcp_tokens.token_hash`, not Supabase user JWTs.
+> **Note:** `--no-verify-jwt` is required on `prumo-mcp` because external MCP clients authenticate with scoped `prm_...` Bearer tokens validated against `public.mcp_tokens.token_hash`, not Supabase user JWTs.
 
 ### Step 3: Generate a scoped token in Prumo
 1. Open **Prumo → `/menu` → MCP / AI Agents** (route `/mcp`; PT-BR: **MCP / Agentes de IA**).

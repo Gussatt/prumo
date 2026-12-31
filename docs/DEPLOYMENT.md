@@ -20,6 +20,7 @@ This guide covers how **Prumo** (Expo SDK 56 + React Native 0.85 + Web PWA + Sup
   - Linked to `Gussatt/prumo` (`main` → Production `https://prumo-three-ashy.vercel.app`, feature branches/PRs → Preview).
   - **Intentionally Private (`ssoProtection: "all"`):** Vercel Deployment Protection is intentionally kept at `ssoProtection: "all"` across **both Production and Preview** deployments so the app remains strictly private behind Vercel Authentication for authorized account members.
   - **Blocking Quality Check:** Production domain promotion is gated on the **`Lint, Typecheck, Test & Web Build`** GitHub Actions check (**Vercel Dashboard → prumo → Settings → Deployment Protection / Checks**), plus `EXPO_PUBLIC_SUPABASE_URL` and `EXPO_PUBLIC_SUPABASE_ANON_KEY` configured across Production and Preview environments.
+  - **CSP Allowlist (`vercel.json`):** `Content-Security-Policy` `connect-src` allows `'self'`, Supabase (`https://*.supabase.co`, `wss://*.supabase.co`), and Direct BYOK AI provider APIs (`https://generativelanguage.googleapis.com`, `https://api.openai.com`, `https://api.anthropic.com`).
 
 ### B. Android APK Pipeline & Custom Release Signing (`.github/workflows/android-apk.yml`)
 - **Toolchain:** Node `22`, **Java 21 (Eclipse Temurin)**, Expo Prebuild (`npx expo prebuild --platform android --clean --no-install`), and **Gradle 9.3.1** (cached via `gradle/actions/setup-gradle@v4`).
@@ -65,7 +66,25 @@ Prumo supports email/password sign-up, confirmation, and end-to-end **Forgot Pas
 
 ---
 
-## 3. Optional Store Builds via EAS (iOS App Store & Google Play AAB)
+## 3. Supabase Migrations & Edge Functions
+
+Project ref: `uwzcfqrmpaxjfaugjxgw` (`us-west-2`, Postgres 17). Apply migrations in order (`0001`–`0007`, with `0006_telegram_bot.sql` before `0007_mcp_tokens.sql`):
+
+```bash
+# Edge Functions (use --use-api to bundle server-side without Docker)
+npx supabase functions deploy prumo-mcp --no-verify-jwt --use-api --remote=uwzcfqrmpaxjfaugjxgw --yes
+npx supabase functions deploy prumo-ai-chat --use-api --remote=uwzcfqrmpaxjfaugjxgw --yes
+# Optional Telegram Vision AI webhook (requires TELEGRAM_BOT_TOKEN & TELEGRAM_WEBHOOK_SECRET):
+npx supabase functions deploy telegram-webhook --no-verify-jwt --use-api --remote=uwzcfqrmpaxjfaugjxgw --yes
+```
+
+- **`prumo-mcp`** (`verify_jwt: false`): Streamable HTTP MCP server authenticating with scoped SHA-256-hashed `prm_...` tokens — see [docs/mcp-setup.md](./mcp-setup.md).
+- **`prumo-ai-chat`** (`verify_jwt: true`): Cloud Synced AI proxy using `GEMINI_API_KEY` (default model `gemini-3.5-flash-lite`; also supports `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`).
+- **`telegram-webhook`** (`verify_jwt: false`): Authenticated via `X-Telegram-Bot-Api-Secret-Token` — see [docs/telegram-ai-setup.md](./telegram-ai-setup.md).
+
+---
+
+## 4. Optional Store Builds via EAS (iOS App Store & Google Play AAB)
 
 If you also want cloud iOS builds (`.ipa` / TestFlight) or Google Play App Bundles (`.aab`) via Expo Application Services (`eas.json` is pre-configured):
 
