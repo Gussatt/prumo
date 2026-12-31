@@ -39,6 +39,7 @@ import { AppIcon, type AppIconName } from '../AppIcon';
 import { TagTrapezoid } from '../Ledger/TagTrapezoid';
 import { CalendarPicker } from './CalendarPicker';
 import { QuickTemplatesManagePanel, QuickTemplatesStrip } from './QuickTemplatesStrip';
+import { BillSplitSection, getSplitErrorMessage, useBillSplit } from './BillSplitSection';
 import { getContrastOnHex } from '../../utils/color';
 import { formatAmountDigits } from '../../utils/format';
 import { toDateKey, toLocalNoonDate } from '../../utils/dateKey';
@@ -228,6 +229,14 @@ export const MovementModal: React.FC<MovementModalProps> = ({
   const busyRef = useRef(false);
   const pinBusyRef = useRef(false);
 
+  const split = useBillSplit({
+    totalAmount: amount,
+    type,
+    isInstallmentActive: !editId && repeatKind === 'installment',
+    installmentCount,
+    installmentMode,
+  });
+
   const parsedReceipt = useMemo(() => {
     if (!pasteOpen || !pasteText.trim()) return null;
     return parsePastedReceiptText(pasteText, {
@@ -278,6 +287,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
       setNewCardName('');
       setManageTemplatesOpen(false);
       setFocusedTemplateId(null);
+      split.reset();
     }
   }
 
@@ -439,11 +449,26 @@ export const MovementModal: React.FC<MovementModalProps> = ({
 
   const handleSubmit = () => {
     if (isEditLoading || busyRef.current) return;
+    if (split.isActive) {
+      if (!Number.isFinite(amount) || amount <= 0) {
+        appAlert(t('common.error'), t('tx.amount_required'));
+        return;
+      }
+      if (!split.result.valid || split.result.userShare <= 0) {
+        split.markSubmitAttempted();
+        const msg = !split.result.valid
+          ? getSplitErrorMessage(split.result.errorCode, t)
+          : t('bill_split.err_zero_share');
+        appAlert(t('common.error'), msg);
+        return;
+      }
+    }
     submitForm(async (payload, installments, editScope) => {
       if (busyRef.current) return;
       busyRef.current = true;
       try {
-        await saveTransaction(payload, installments, editScope);
+        const finalPayload = split.applyToPayload(payload, description, initialData);
+        await saveTransaction(finalPayload, installments, editScope);
         onClose();
       } catch (err) {
         appAlert(t('common.error'), err instanceof Error ? err.message : String(err));
@@ -615,6 +640,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
               <Text style={[styles.currencyPrefix, { color: colors.textMuted }]}>R$</Text>
               <TextInput
                 autoFocus={!editId}
+                accessibilityLabel={t('forms_mod_amount_input_a11y')}
                 value={formatAmountDigits(amount, language)}
                 onChangeText={handleAmountChange}
                 keyboardType="numeric"
@@ -1208,6 +1234,8 @@ export const MovementModal: React.FC<MovementModalProps> = ({
             ))}
           </View>
         )}
+
+        <BillSplitSection totalAmount={amount} split={split} variant="card" />
 
         <Pressable
           onPress={handleSubmit}

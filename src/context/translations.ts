@@ -1427,6 +1427,12 @@ export const translations = {
     'aichat_fix_bill_already_paid': 'Já marcada como paga',
     'aichat_fix_bill_unconfirmed_toast': 'Confirmação desfeita',
     'aichat_fix_bill_confirm_error': 'Não foi possível confirmar o pagamento.',
+    'forms_mod_amount_input_a11y': 'Valor (R$)',
+    'forms_mod_split_custom_amount_hint': 'Informe sua parte para calcular a divisão.',
+    'forms_mod_split_decrease_people': 'Diminuir pessoas',
+    'forms_mod_split_increase_people': 'Aumentar pessoas',
+    'forms_mod_prev_day': 'Dia anterior',
+    'forms_mod_next_day': 'Próximo dia',
   },
   en: {
     // Tabs
@@ -2851,6 +2857,12 @@ export const translations = {
     'aichat_fix_bill_already_paid': 'Already marked paid',
     'aichat_fix_bill_unconfirmed_toast': 'Confirmation undone',
     'aichat_fix_bill_confirm_error': 'Could not confirm bill payment.',
+    'forms_mod_amount_input_a11y': 'Amount (R$)',
+    'forms_mod_split_custom_amount_hint': 'Enter your share to calculate the split.',
+    'forms_mod_split_decrease_people': 'Decrease people',
+    'forms_mod_split_increase_people': 'Increase people',
+    'forms_mod_prev_day': 'Previous day',
+    'forms_mod_next_day': 'Next day',
   },
 } as const;
 
