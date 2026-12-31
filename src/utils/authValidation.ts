@@ -74,6 +74,71 @@ export function validatePassword(password: string): PasswordCheck {
   };
 }
 
+export type AuthErrorContext = 'signin' | 'signup' | 'recovery' | 'otp' | 'update';
+
+/**
+ * Strips spaces/hyphens and non-digits from a recovery/OTP code and caps length at 8.
+ */
+export function normalizeRecoveryCode(raw: string): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/\D+/g, '').slice(0, 8);
+}
+
+/**
+ * Accepts 6-8 digit numeric OTP codes so both current 6-digit and legacy 8-digit
+ * Supabase recovery tokens work seamlessly.
+ */
+export function isValidRecoveryCode(raw: string): boolean {
+  const digits = normalizeRecoveryCode(raw);
+  return digits.length >= 6 && digits.length <= 8;
+}
+
+/**
+ * Maps Supabase Auth error messages into Prumo translation keys with actionable
+ * error differentiation (unconfirmed email, restricted account, expired OTP,
+ * duplicate signup, rate limiting, and network/offline failures).
+ */
+export function mapSupabaseAuthErrorCode(
+  message?: string | null,
+  _context?: AuthErrorContext
+): string {
+  if (!message || typeof message !== 'string') return 'auth.generic_error';
+  const msg = message.trim();
+  if (!msg) return 'auth.generic_error';
+
+  if (/rate.?limit|too many requests|for security purposes.*seconds|over_email_send_rate_limit/i.test(msg)) {
+    return 'auth.rate_limited';
+  }
+  if (/email.*not.*confirm|confirm.*email.*before/i.test(msg)) {
+    return 'auth.email_not_confirmed';
+  }
+  if (/user.*(banned|disabled|suspended)|account.*(banned|disabled|restricted|suspended)/i.test(msg)) {
+    return 'auth.account_restricted';
+  }
+  if (/already.*(registered|exists)|user_already_exists|email.*already/i.test(msg)) {
+    return 'auth.email_already_registered';
+  }
+  if (/token.*(expired|invalid)|otp.*(expired|invalid)|invalid.*(token|otp)|expired.*link/i.test(msg)) {
+    return 'auth.invalid_or_expired_code';
+  }
+  if (/invalid login|invalid credentials/i.test(msg)) {
+    return 'auth.invalid_credentials';
+  }
+  if (/invalid email|unable to validate email/i.test(msg)) {
+    return 'auth.invalid_email';
+  }
+  if (/same.*password|different.*old password/i.test(msg)) {
+    return 'auth.same_password';
+  }
+  if (/password.*(weak|short|character|length|least)/i.test(msg)) {
+    return 'auth.weak_password';
+  }
+  if (/network|failed to fetch|fetch failed|offline|timeout|timed out|load failed/i.test(msg)) {
+    return 'auth.network_error';
+  }
+  return 'auth.generic_error';
+}
+
 function getDefaultWebStorage(): RateLimitStorage | null {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {

@@ -3,6 +3,9 @@ import {
   validateEmail,
   normalizeEmail,
   validatePassword,
+  normalizeRecoveryCode,
+  isValidRecoveryCode,
+  mapSupabaseAuthErrorCode,
   AuthRateLimiter,
   type RateLimitStorage,
 } from './authValidation';
@@ -221,5 +224,50 @@ describe('authValidation', () => {
       expect(limiter.getRemainingLockoutSeconds(1_000_000)).toBe(0);
       expect(limiter.recordFailure(1_000_000)).toBe(0);
     }
+  });
+});
+
+describe('recovery code helpers', () => {
+  it('normalizes formatted recovery codes and caps at 8 digits', () => {
+    expect(normalizeRecoveryCode('123 456')).toBe('123456');
+    expect(normalizeRecoveryCode('12-34-56')).toBe('123456');
+    expect(normalizeRecoveryCode('abc 1234567890')).toBe('12345678');
+    expect(normalizeRecoveryCode('')).toBe('');
+  });
+
+  it('accepts 6 to 8 digit codes and rejects shorter or empty inputs', () => {
+    expect(isValidRecoveryCode('123456')).toBe(true);
+    expect(isValidRecoveryCode('123 456')).toBe(true);
+    expect(isValidRecoveryCode('12345678')).toBe(true);
+    expect(isValidRecoveryCode('12345')).toBe(false);
+    expect(isValidRecoveryCode('abcdef')).toBe(false);
+    expect(isValidRecoveryCode('')).toBe(false);
+  });
+});
+
+describe('mapSupabaseAuthErrorCode', () => {
+  it('maps actionable Supabase error messages cleanly', () => {
+    expect(mapSupabaseAuthErrorCode('Email rate limit exceeded')).toBe('auth.rate_limited');
+    expect(mapSupabaseAuthErrorCode('over_email_send_rate_limit')).toBe('auth.rate_limited');
+    expect(mapSupabaseAuthErrorCode('For security purposes, you can only request this after 42 seconds.')).toBe('auth.rate_limited');
+    expect(mapSupabaseAuthErrorCode('Email not confirmed')).toBe('auth.email_not_confirmed');
+    expect(mapSupabaseAuthErrorCode('User is banned')).toBe('auth.account_restricted');
+    expect(mapSupabaseAuthErrorCode('Account disabled by administrator')).toBe('auth.account_restricted');
+    expect(mapSupabaseAuthErrorCode('User already registered')).toBe('auth.email_already_registered');
+    expect(mapSupabaseAuthErrorCode('Token has expired or is invalid')).toBe('auth.invalid_or_expired_code');
+    expect(mapSupabaseAuthErrorCode('OTP expired')).toBe('auth.invalid_or_expired_code');
+    expect(mapSupabaseAuthErrorCode('Invalid login credentials')).toBe('auth.invalid_credentials');
+    expect(mapSupabaseAuthErrorCode('Unable to validate email address: invalid format')).toBe('auth.invalid_email');
+    expect(mapSupabaseAuthErrorCode('New password should be different from the old password.')).toBe('auth.same_password');
+    expect(mapSupabaseAuthErrorCode('Password should be at least 8 characters.')).toBe('auth.weak_password');
+    expect(mapSupabaseAuthErrorCode('Failed to fetch')).toBe('auth.network_error');
+    expect(mapSupabaseAuthErrorCode('Network request failed')).toBe('auth.network_error');
+  });
+
+  it('falls back to auth.generic_error for empty or unknown errors', () => {
+    expect(mapSupabaseAuthErrorCode(undefined)).toBe('auth.generic_error');
+    expect(mapSupabaseAuthErrorCode(null)).toBe('auth.generic_error');
+    expect(mapSupabaseAuthErrorCode('   ')).toBe('auth.generic_error');
+    expect(mapSupabaseAuthErrorCode('Something completely unexpected')).toBe('auth.generic_error');
   });
 });

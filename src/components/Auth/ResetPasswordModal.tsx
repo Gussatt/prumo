@@ -1,7 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -10,13 +9,12 @@ import {
 } from 'react-native';
 import { Check, Eye, EyeOff, Lock, X } from 'lucide-react-native';
 import { ResponsiveModal } from '../ui/ResponsiveModal';
-import { appAlert } from '../ui/AppAlertHost';
+import { showToast } from '../ui/ToastHost';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useAppTheme, type AppColors } from '../../styles/theme';
 import { getBalanceSemaphore } from '../../utils/balanceStatus';
 import { validatePassword } from '../../utils/authValidation';
-import { MOTION } from '../../utils/motionConfig';
 
 const RulePill = ({
   ok,
@@ -38,7 +36,14 @@ const RulePill = ({
       ]}
     >
       {ok && <Check size={11} color={greenColor} />}
-      <Text style={{ fontSize: 11, fontWeight: '600', color: ok ? greenColor : colors.textSecondary }}>
+      <Text
+        style={{
+          fontSize: 11,
+          fontWeight: '600',
+          color: ok ? greenColor : colors.textSecondary,
+        }}
+        maxFontSizeMultiplier={1.3}
+      >
         {label}
       </Text>
     </View>
@@ -50,13 +55,13 @@ export const ResetPasswordModal: React.FC = () => {
   const { t } = useLanguage();
   const { colors, isDark, colorScheme } = useAppTheme();
 
+  const confirmRef = useRef<TextInput>(null);
   const [prevVisible, setPrevVisible] = useState(isPasswordRecovery);
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const alertHandoffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   if (isPasswordRecovery !== prevVisible) {
     setPrevVisible(isPasswordRecovery);
@@ -69,21 +74,6 @@ export const ResetPasswordModal: React.FC = () => {
     }
   }
 
-  useEffect(() => {
-    if (isPasswordRecovery && alertHandoffTimerRef.current) {
-      clearTimeout(alertHandoffTimerRef.current);
-      alertHandoffTimerRef.current = null;
-    }
-  }, [isPasswordRecovery]);
-
-  useEffect(() => {
-    return () => {
-      if (alertHandoffTimerRef.current) {
-        clearTimeout(alertHandoffTimerRef.current);
-      }
-    };
-  }, []);
-
   const errorColor = isDark ? colors.redDark : colors.red;
   const greenColor = isDark ? colors.greenDark : colors.green;
   const errorSem = getBalanceSemaphore(-1000, isDark, colorScheme);
@@ -93,6 +83,8 @@ export const ResetPasswordModal: React.FC = () => {
   const pwCheck = useMemo(() => validatePassword(newPassword), [newPassword]);
   const strengthColor =
     pwCheck.score <= 1 ? errorColor : pwCheck.score <= 2 ? warningColor : greenColor;
+  const confirmMatches = confirmPassword.length > 0 && confirmPassword === newPassword;
+  const confirmMismatch = confirmPassword.length > 0 && confirmPassword !== newPassword;
 
   const resolveError = (code?: string): string => {
     if (!code) return t('auth.generic_error');
@@ -134,25 +126,17 @@ export const ResetPasswordModal: React.FC = () => {
       return;
     }
 
-    const showSuccessAlert = () => {
-      appAlert(t('common.success'), t('auth.password_updated'));
-    };
-
-    if (Platform.OS === 'ios') {
-      if (alertHandoffTimerRef.current) {
-        clearTimeout(alertHandoffTimerRef.current);
-      }
-      alertHandoffTimerRef.current = setTimeout(showSuccessAlert, MOTION.modalExit + 80);
-    } else {
-      showSuccessAlert();
-    }
+    showToast({ message: t('auth.password_updated') });
   };
 
   return (
     <ResponsiveModal visible={isPasswordRecovery} onClose={handleClose} maxWidth={440}>
       <View style={styles.body}>
         <View style={styles.headerRow}>
-          <Text style={[styles.title, { color: colors.textPrimary }]}>
+          <Text
+            style={[styles.title, { color: colors.textPrimary }]}
+            maxFontSizeMultiplier={1.3}
+          >
             {t('auth.reset_password_title')}
           </Text>
           <Pressable
@@ -173,6 +157,7 @@ export const ResetPasswordModal: React.FC = () => {
 
         {Boolean(errorMsg) && (
           <View
+            accessibilityLiveRegion="polite"
             style={[
               styles.errorBox,
               { backgroundColor: errorSem.bg, borderLeftColor: errorSem.accent },
@@ -183,54 +168,65 @@ export const ResetPasswordModal: React.FC = () => {
         )}
 
         <View style={styles.form}>
-          <View
-            style={[
-              styles.inputGroup,
-              { borderColor: colors.border, backgroundColor: colors.surface },
-            ]}
-          >
-            <Lock size={18} color={colors.textSecondary} />
-            <TextInput
-              value={newPassword}
-              onChangeText={setNewPassword}
-              placeholder={t('auth.new_password_placeholder')}
-              placeholderTextColor={colors.textSecondary}
-              secureTextEntry={!showPassword}
-              autoCapitalize="none"
-              autoComplete="new-password"
-              textContentType="newPassword"
-              style={[styles.input, { color: colors.textPrimary }]}
-            />
-            <Pressable
-              onPress={() => setShowPassword((prev) => !prev)}
-              hitSlop={13}
-              accessibilityRole="button"
-              accessibilityLabel={t('auth.a11y_toggle_password')}
+          <View style={styles.fieldGroup}>
+            <Text
+              style={[styles.fieldLabel, { color: colors.textPrimary }]}
+              maxFontSizeMultiplier={1.3}
             >
-              {showPassword ? (
-                <EyeOff size={18} color={colors.textSecondary} />
-              ) : (
-                <Eye size={18} color={colors.textSecondary} />
-              )}
-            </Pressable>
-          </View>
+              {t('auth.new_password_placeholder')}
+            </Text>
+            <View
+              style={[
+                styles.inputGroup,
+                { borderColor: colors.border, backgroundColor: colors.surface },
+              ]}
+            >
+              <Lock size={18} color={colors.textSecondary} />
+              <TextInput
+                value={newPassword}
+                onChangeText={setNewPassword}
+                placeholder={t('auth.new_password_placeholder')}
+                placeholderTextColor={colors.textSecondary}
+                secureTextEntry={!showPassword}
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoComplete="new-password"
+                textContentType="newPassword"
+                returnKeyType="next"
+                onSubmitEditing={() => confirmRef.current?.focus()}
+                style={[styles.input, { color: colors.textPrimary }]}
+              />
+              <Pressable
+                onPress={() => setShowPassword((prev) => !prev)}
+                hitSlop={13}
+                accessibilityRole="button"
+                accessibilityLabel={t('auth.a11y_toggle_password')}
+              >
+                {showPassword ? (
+                  <EyeOff size={18} color={colors.textSecondary} />
+                ) : (
+                  <Eye size={18} color={colors.textSecondary} />
+                )}
+              </Pressable>
+            </View>
 
-          {newPassword.length > 0 && (
             <View style={styles.strengthBox}>
-              <View style={styles.strengthBars}>
-                {[1, 2, 3, 4].map((level) => (
-                  <View
-                    key={level}
-                    style={[
-                      styles.strengthBar,
-                      {
-                        backgroundColor:
-                          pwCheck.score >= level ? strengthColor : colors.border,
-                      },
-                    ]}
-                  />
-                ))}
-              </View>
+              {newPassword.length > 0 && (
+                <View style={styles.strengthBars}>
+                  {[1, 2, 3, 4].map((level) => (
+                    <View
+                      key={level}
+                      style={[
+                        styles.strengthBar,
+                        {
+                          backgroundColor:
+                            pwCheck.score >= level ? strengthColor : colors.border,
+                        },
+                      ]}
+                    />
+                  ))}
+                </View>
+              )}
               <View style={styles.rulesRow}>
                 <RulePill ok={pwCheck.hasMinLength} label="8+" colors={colors} isDark={isDark} />
                 <RulePill ok={pwCheck.hasUpper} label="A-Z" colors={colors} isDark={isDark} />
@@ -238,27 +234,55 @@ export const ResetPasswordModal: React.FC = () => {
                 <RulePill ok={pwCheck.hasNumber} label="0-9" colors={colors} isDark={isDark} />
               </View>
             </View>
-          )}
+          </View>
 
-          <View
-            style={[
-              styles.inputGroup,
-              { borderColor: colors.border, backgroundColor: colors.surface },
-            ]}
-          >
-            <Lock size={18} color={colors.textSecondary} />
-            <TextInput
-              value={confirmPassword}
-              onChangeText={setConfirmPassword}
-              placeholder={t('auth.confirm_password_placeholder')}
-              placeholderTextColor={colors.textSecondary}
-              secureTextEntry={!showPassword}
-              autoCapitalize="none"
-              autoComplete="new-password"
-              textContentType="newPassword"
-              onSubmitEditing={handleSave}
-              style={[styles.input, { color: colors.textPrimary }]}
-            />
+          <View style={styles.fieldGroup}>
+            <Text
+              style={[styles.fieldLabel, { color: colors.textPrimary }]}
+              maxFontSizeMultiplier={1.3}
+            >
+              {t('auth.label_confirm_password')}
+            </Text>
+            <View
+              style={[
+                styles.inputGroup,
+                {
+                  borderColor: confirmMismatch
+                    ? errorColor
+                    : confirmMatches
+                      ? greenColor
+                      : colors.border,
+                  backgroundColor: colors.surface,
+                },
+              ]}
+            >
+              <Lock size={18} color={colors.textSecondary} />
+              <TextInput
+                ref={confirmRef}
+                value={confirmPassword}
+                onChangeText={setConfirmPassword}
+                placeholder={t('auth.confirm_password_placeholder')}
+                placeholderTextColor={colors.textSecondary}
+                secureTextEntry={!showPassword}
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoComplete="new-password"
+                textContentType="newPassword"
+                returnKeyType="done"
+                onSubmitEditing={handleSave}
+                style={[styles.input, { color: colors.textPrimary }]}
+              />
+            </View>
+            {confirmMatches && (
+              <Text style={[styles.matchHint, { color: greenColor }]}>
+                {t('auth.passwords_match')}
+              </Text>
+            )}
+            {confirmMismatch && (
+              <Text style={[styles.matchHint, { color: errorColor }]}>
+                {t('auth.password_mismatch')}
+              </Text>
+            )}
           </View>
 
           <Pressable
@@ -269,14 +293,17 @@ export const ResetPasswordModal: React.FC = () => {
               styles.primaryBtn,
               {
                 backgroundColor: colors.primary,
-                opacity: pressed || submitting ? 0.8 : 1,
+                opacity: pressed || submitting ? 0.78 : 1,
               },
             ]}
           >
             {submitting ? (
               <ActivityIndicator color={colors.bg} />
             ) : (
-              <Text style={[styles.primaryBtnText, { color: colors.bg }]}>
+              <Text
+                style={[styles.primaryBtnText, { color: colors.bg }]}
+                maxFontSizeMultiplier={1.3}
+              >
                 {t('auth.update_password_cta')}
               </Text>
             )}
@@ -305,7 +332,10 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   closeBtn: {
-    padding: 4,
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   subtitle: {
     fontSize: 14,
@@ -325,7 +355,14 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   form: {
-    gap: 14,
+    gap: 16,
+  },
+  fieldGroup: {
+    gap: 6,
+  },
+  fieldLabel: {
+    fontSize: 13,
+    fontWeight: '600',
   },
   inputGroup: {
     flexDirection: 'row',
@@ -334,14 +371,16 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: 12,
     paddingHorizontal: 14,
-    height: 52,
+    minHeight: 52,
   },
   input: {
     flex: 1,
     fontSize: 16,
+    paddingVertical: 12,
   },
   strengthBox: {
     gap: 8,
+    marginTop: 2,
   },
   strengthBars: {
     flexDirection: 'row',
@@ -366,8 +405,13 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     borderWidth: 1,
   },
+  matchHint: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    marginTop: 2,
+  },
   primaryBtn: {
-    height: 52,
+    minHeight: 52,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
@@ -375,6 +419,6 @@ const styles = StyleSheet.create({
   },
   primaryBtnText: {
     fontSize: 16,
-    fontWeight: '600',
+    fontWeight: '700',
   },
 });

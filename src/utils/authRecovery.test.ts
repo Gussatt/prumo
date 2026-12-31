@@ -165,4 +165,21 @@ describe('authRecovery URL helpers', () => {
     expect(claimAuthRedirectUrl(seen, secondRecovery)).toBe(true);
     expect(claimAuthRedirectUrl(seen, secondRecovery)).toBe(false);
   });
+
+  it('recognizes web /auth/callback recovery redirects with PKCE codes', () => {
+    const parsed = parseAuthRedirectUrl(
+      'https://prumo-three-ashy.vercel.app/auth/callback?type=recovery&code=pkce_123'
+    );
+    expect(parsed.routePath).toBe('/auth/callback');
+    expect(parsed.isAuthCallback).toBe(true);
+    expect(parsed.isRecovery).toBe(true);
+    expect(parsed.code).toBe('pkce_123');
+    expect(parsed.type).toBe('recovery');
+
+    const loginRecovery = parseAuthRedirectUrl(
+      'https://prumo-three-ashy.vercel.app/auth/login?type=recovery'
+    );
+    expect(loginRecovery.routePath).toBe('/auth/login');
+    expect(loginRecovery.isRecovery).toBe(true);
+  });
 });

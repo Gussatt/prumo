@@ -23,7 +23,10 @@ import {
   AUTH_RATE_LIMIT_STORAGE_KEY,
   SIGNUP_RATE_LIMIT_STORAGE_KEY,
   getSharedAuthRateLimiter,
+  isValidRecoveryCode,
+  mapSupabaseAuthErrorCode,
   normalizeEmail,
+  normalizeRecoveryCode,
   validateEmail,
   validatePassword,
 } from '../utils/authValidation';
@@ -46,16 +49,6 @@ function hasLiveWebRecoveryUrl(): boolean {
   );
 }
 
-function mapSupabaseAuthError(message?: string): string {
-  if (!message) return 'auth.generic_error';
-  if (/rate.?limit|too many requests/i.test(message)) return 'auth.rate_limited';
-  if (/invalid login|invalid credentials/i.test(message)) return 'auth.invalid_credentials';
-  if (/invalid email|unable to validate email/i.test(message)) return 'auth.invalid_email';
-  if (/same.*password|different.*old password/i.test(message)) return 'auth.same_password';
-  if (/password.*(weak|short|character|length|least)/i.test(message)) return 'auth.weak_password';
-  return 'auth.generic_error';
-}
-
 export interface AuthActionResult {
   ok: boolean;
   error?: string;
@@ -75,6 +68,8 @@ interface AuthContextType {
   signUpWithEmail: (email: string, password: string, fullName?: string) => Promise<AuthActionResult>;
   signInWithOAuth: (provider: 'google' | 'apple') => Promise<AuthActionResult>;
   sendPasswordReset: (email: string) => Promise<AuthActionResult>;
+  verifyRecoveryCode: (email: string, code: string) => Promise<AuthActionResult>;
+  resendConfirmationEmail: (email: string) => Promise<AuthActionResult>;
   updatePassword: (newPassword: string) => Promise<AuthActionResult>;
   dismissPasswordRecovery: () => void;
   signOut: () => Promise<void>;
@@ -288,14 +283,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return { ok: false, error: 'auth.invalid_credentials' };
       }
 
-      const { error } = await supabase.auth.signInWithPassword({ email, password });
-      if (error) {
-        const lockSecs = rateLimiter.current.recordFailure();
-        if (lockSecs > 0) {
-          return { ok: false, error: `rate_limit:${lockSecs}` };
+      try {
+        const { error } = await supabase.auth.signInWithPassword({ email, password });
+        if (error) {
+          const mapped = mapSupabaseAuthErrorCode(error.message, 'signin');
+          if (
+            mapped === 'auth.email_not_confirmed' ||
+            mapped === 'auth.rate_limited' ||
+            mapped === 'auth.account_restricted' ||
+            mapped === 'auth.network_error'
+          ) {
+            return { ok: false, error: mapped };
+          }
+          const lockSecs = rateLimiter.current.recordFailure();
+          if (lockSecs > 0) {
+            return { ok: false, error: `rate_limit:${lockSecs}` };
+          }
+          // Generic error message prevents user account enumeration
+          return { ok: false, error: 'auth.invalid_credentials' };
         }
-        // Generic error message prevents user account enumeration
-        return { ok: false, error: 'auth.invalid_credentials' };
+      } catch {
+        return { ok: false, error: 'auth.network_error' };
       }
 
       rateLimiter.current.recordSuccess();
@@ -325,29 +333,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const redirectTo =
         Platform.OS === 'web'
           ? typeof window !== 'undefined'
-            ? window.location.origin
+            ? `${window.location.origin}/auth/callback`
             : undefined
           : ExpoLinking.createURL('auth/login');
-      const { data, error } = await supabase.auth.signUp({
-        email,
-        password,
-        options: {
-          emailRedirectTo: redirectTo,
-          data: fullName?.trim() ? { full_name: fullName.trim() } : undefined,
-        },
-      });
+      try {
+        const { data, error } = await supabase.auth.signUp({
+          email,
+          password,
+          options: {
+            emailRedirectTo: redirectTo,
+            data: fullName?.trim() ? { full_name: fullName.trim() } : undefined,
+          },
+        });
 
-      if (error) {
-        const lockSecs = signupRateLimiter.current.recordFailure();
-        if (lockSecs > 0) {
-          return { ok: false, error: `rate_limit:${lockSecs}` };
+        if (error) {
+          const mapped = mapSupabaseAuthErrorCode(error.message, 'signup');
+          if (mapped === 'auth.network_error') {
+            return { ok: false, error: mapped };
+          }
+          const lockSecs = signupRateLimiter.current.recordFailure();
+          if (lockSecs > 0) {
+            return { ok: false, error: `rate_limit:${lockSecs}` };
+          }
+          return { ok: false, error: mapped };
         }
-        return { ok: false, error: mapSupabaseAuthError(error.message) };
-      }
 
-      signupRateLimiter.current.recordSuccess();
-      const needsEmailVerification = !data.session;
-      return { ok: true, needsEmailVerification };
+        signupRateLimiter.current.recordSuccess();
+        const needsEmailVerification = !data.session;
+        return { ok: true, needsEmailVerification };
+      } catch {
+        return { ok: false, error: 'auth.network_error' };
+      }
     },
     []
   );
@@ -359,27 +375,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const redirectTo =
         Platform.OS === 'web'
           ? typeof window !== 'undefined'
-            ? window.location.origin
+            ? `${window.location.origin}/auth/callback`
             : undefined
           : ExpoLinking.createURL('auth/callback');
 
-      const { data, error } = await supabase.auth.signInWithOAuth({
-        provider,
-        options: {
-          redirectTo,
-          skipBrowserRedirect: Platform.OS !== 'web',
-        },
-      });
+      try {
+        const { data, error } = await supabase.auth.signInWithOAuth({
+          provider,
+          options: {
+            redirectTo,
+            skipBrowserRedirect: Platform.OS !== 'web',
+          },
+        });
 
-      if (error) {
-        return { ok: false, error: mapSupabaseAuthError(error.message) };
+        if (error) {
+          return { ok: false, error: mapSupabaseAuthErrorCode(error.message, 'signin') };
+        }
+
+        if (Platform.OS !== 'web' && data?.url) {
+          await Linking.openURL(data.url);
+        }
+
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'auth.network_error' };
       }
-
-      if (Platform.OS !== 'web' && data?.url) {
-        await Linking.openURL(data.url);
-      }
-
-      return { ok: true };
     },
     []
   );
@@ -393,14 +413,78 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const redirectTo =
       Platform.OS === 'web'
         ? typeof window !== 'undefined'
-          ? window.location.origin
+          ? `${window.location.origin}/auth/callback?type=recovery`
           : undefined
-        : ExpoLinking.createURL('auth/callback');
-    const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo });
-    if (error) {
-      return { ok: false, error: mapSupabaseAuthError(error.message) };
+        : ExpoLinking.createURL('auth/callback', { queryParams: { type: 'recovery' } });
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo });
+      if (error) {
+        return { ok: false, error: mapSupabaseAuthErrorCode(error.message, 'recovery') };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'auth.network_error' };
     }
-    return { ok: true };
+  }, []);
+
+  const verifyRecoveryCode = useCallback(
+    async (rawEmail: string, rawCode: string): Promise<AuthActionResult> => {
+      if (!supabase) return { ok: false, error: 'auth.not_configured' };
+      const email = normalizeEmail(rawEmail);
+      if (!validateEmail(email)) {
+        return { ok: false, error: 'auth.invalid_email' };
+      }
+      if (!isValidRecoveryCode(rawCode)) {
+        return { ok: false, error: 'auth.invalid_or_expired_code' };
+      }
+      const token = normalizeRecoveryCode(rawCode);
+      try {
+        const { data, error } = await supabase.auth.verifyOtp({
+          email,
+          token,
+          type: 'recovery',
+        });
+        if (error) {
+          return { ok: false, error: mapSupabaseAuthErrorCode(error.message, 'otp') };
+        }
+        rateLimiter.current.recordSuccess();
+        if (data.session) {
+          setSession(data.session);
+        }
+        setIsPasswordRecovery(true);
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'auth.network_error' };
+      }
+    },
+    []
+  );
+
+  const resendConfirmationEmail = useCallback(async (rawEmail: string): Promise<AuthActionResult> => {
+    if (!supabase) return { ok: false, error: 'auth.not_configured' };
+    const email = normalizeEmail(rawEmail);
+    if (!validateEmail(email)) {
+      return { ok: false, error: 'auth.invalid_email' };
+    }
+    const emailRedirectTo =
+      Platform.OS === 'web'
+        ? typeof window !== 'undefined'
+          ? `${window.location.origin}/auth/callback`
+          : undefined
+        : ExpoLinking.createURL('auth/login');
+    try {
+      const { error } = await supabase.auth.resend({
+        type: 'signup',
+        email,
+        options: { emailRedirectTo },
+      });
+      if (error) {
+        return { ok: false, error: mapSupabaseAuthErrorCode(error.message, 'signup') };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'auth.network_error' };
+    }
   }, []);
 
   const updatePassword = useCallback(async (newPassword: string): Promise<AuthActionResult> => {
@@ -409,11 +493,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { ok: false, error: 'auth.weak_password' };
     }
 
-    const { error } = await supabase.auth.updateUser({ password: newPassword });
-    if (error) {
-      return { ok: false, error: mapSupabaseAuthError(error.message) };
+    try {
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) {
+        return { ok: false, error: mapSupabaseAuthErrorCode(error.message, 'update') };
+      }
+    } catch {
+      return { ok: false, error: 'auth.network_error' };
     }
 
+    rateLimiter.current.recordSuccess();
     pendingWebRecoveryRef.current = false;
     setIsPasswordRecovery(false);
     return { ok: true };
@@ -450,7 +539,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const { error } = await supabase.rpc('delete_my_account');
       if (error) {
-        return { ok: false, error: mapSupabaseAuthError(error.message) };
+        return { ok: false, error: mapSupabaseAuthErrorCode(error.message) };
       }
       authGenRef.current += 1;
       pendingSyncUserRef.current = null;
@@ -486,6 +575,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       signUpWithEmail,
       signInWithOAuth,
       sendPasswordReset,
+      verifyRecoveryCode,
+      resendConfirmationEmail,
       updatePassword,
       dismissPasswordRecovery,
       signOut,
@@ -503,6 +594,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       signUpWithEmail,
       signInWithOAuth,
       sendPasswordReset,
+      verifyRecoveryCode,
+      resendConfirmationEmail,
       updatePassword,
       dismissPasswordRecovery,
       signOut,
