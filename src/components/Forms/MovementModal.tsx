@@ -40,6 +40,7 @@ import { TagTrapezoid } from '../Ledger/TagTrapezoid';
 import { CalendarPicker } from './CalendarPicker';
 import { QuickTemplatesManagePanel, QuickTemplatesStrip } from './QuickTemplatesStrip';
 import { BillSplitSection, getSplitErrorMessage, useBillSplit } from './BillSplitSection';
+import { ReceiptImageUploadButton } from './ReceiptImageUploadButton';
 import { getContrastOnHex } from '../../utils/color';
 import { formatAmountDigits } from '../../utils/format';
 import { toDateKey, toLocalNoonDate } from '../../utils/dateKey';
@@ -55,6 +56,8 @@ import {
   type QuickTemplate,
 } from '../../utils/quickTemplates';
 import { parsePastedReceiptText } from '../../utils/receiptTextParser';
+import { type ReceiptVisionSuccess } from '../../services/receiptVision';
+import { resolveTagAndCard } from '../../utils/telegramReceipt';
 import { useTransaction } from '../../hooks/useTransaction';
 import {
   useTransactionFormState,
@@ -268,6 +271,46 @@ export const MovementModal: React.FC<MovementModalProps> = ({
     setPasteText('');
     setPasteOpen(false);
   };
+
+  const handleApplyVisionReceipt = useCallback(
+    (result: ReceiptVisionSuccess) => {
+      const first = result.items[0];
+      if (!first) return;
+      const resolved = resolveTagAndCard(first, {
+        tags,
+        tagKeywords,
+        creditCards: cards,
+      });
+      applyPreset({
+        key: 'vision-receipt',
+        description: first.description,
+        amount: first.amount,
+        type: resolved.resolvedType,
+        tagId: resolved.tagId ?? '',
+        cardId: resolved.cardId ?? null,
+        count: 1,
+        lastDate: first.date,
+      });
+      setPickerDate(toLocalNoonDate(first.date));
+      if (first.installments && first.installments >= 2) {
+        setRepeatKind('installment');
+        setInstallmentCount(first.installments);
+      }
+      setPasteText('');
+      setPasteOpen(false);
+    },
+    [
+      applyPreset,
+      cards,
+      setInstallmentCount,
+      setPasteOpen,
+      setPasteText,
+      setPickerDate,
+      setRepeatKind,
+      tagKeywords,
+      tags,
+    ],
+  );
 
   useEffect(() => {
     if (visible) {
@@ -778,23 +821,32 @@ export const MovementModal: React.FC<MovementModalProps> = ({
           ]}
         />
 
-        {/* Compact Receipt / SMS Paste Helper (Add mode only) */}
+        {/* Compact Receipt / SMS Paste Helper & Vision Upload (Add mode only) */}
         {!editId && (
           <View style={styles.pasteWrap}>
-            <Pressable
-              onPress={() => setPasteOpen((prev) => !prev)}
-              accessibilityRole="button"
-              hitSlop={8}
-              style={({ pressed }) => [
-                styles.pasteToggle,
-                { borderColor: colors.border, backgroundColor: colors.surface, opacity: pressed ? 0.8 : 1 },
-              ]}
-            >
-              <ClipboardPaste size={13} color={colors.brandText} />
-              <Text style={[styles.pasteToggleText, { color: colors.textSecondary }]}>
-                {t('form.paste_receipt_toggle')}
-              </Text>
-            </Pressable>
+            <View style={styles.pasteActionsRow}>
+              <Pressable
+                onPress={() => setPasteOpen((prev) => !prev)}
+                accessibilityRole="button"
+                hitSlop={8}
+                style={({ pressed }) => [
+                  styles.pasteToggle,
+                  { borderColor: colors.border, backgroundColor: colors.surface, opacity: pressed ? 0.8 : 1 },
+                ]}
+              >
+                <ClipboardPaste size={15} color={colors.brandText} />
+                <Text style={[styles.pasteToggleText, { color: colors.textSecondary }]}>
+                  {t('form.paste_receipt_toggle')}
+                </Text>
+              </Pressable>
+              <ReceiptImageUploadButton
+                compact
+                defaultType={type}
+                tags={tags}
+                creditCards={cards}
+                onExtracted={handleApplyVisionReceipt}
+              />
+            </View>
             {pasteOpen && (
               <View style={[styles.pasteBox, { borderColor: colors.border, backgroundColor: colors.surface }]}>
                 <TextInput
@@ -1527,19 +1579,26 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   pinBtnText: { fontSize: 13, fontWeight: '600' },
-  pasteWrap: { gap: 6 },
+  pasteWrap: { gap: 8 },
+  pasteActionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'flex-start',
+    gap: 8,
+  },
   pasteToggle: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     alignSelf: 'flex-start',
-    minHeight: 28,
+    minHeight: 44,
     gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
   },
-  pasteToggleText: { fontSize: 12, fontWeight: '600' },
+  pasteToggleText: { fontSize: 13, fontWeight: '600' },
   pasteBox: {
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,

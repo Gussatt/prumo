@@ -6,6 +6,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
   type PressableStateCallbackType,
 } from 'react-native';
@@ -96,6 +97,8 @@ export function UpcomingBillsStrip({
   const { colors, isDark, colorScheme } = useAppTheme();
   const { language, t } = useLanguage();
   const { formatMoney } = usePrivacy();
+  const { width } = useWindowDimensions();
+  const isUltraNarrow = !isDesktop && width < 360;
 
   const [expanded, setExpanded] = useState<boolean>(() => {
     if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
@@ -228,24 +231,28 @@ export function UpcomingBillsStrip({
         style={({ pressed, hovered }: WebPressableState) => [
           styles.headerRow,
           isDesktop && styles.headerRowDesktop,
+          isUltraNarrow && styles.headerRowNarrow,
           { opacity: pressed ? 0.78 : hovered ? 0.92 : 1 },
         ]}
       >
-        <View style={styles.headerLeft}>
-          <CalendarClock size={15} color={headerIconColor} />
-          <Text
-            style={[styles.headerTitle, { color: colors.textPrimary }]}
-            numberOfLines={1}
-          >
-            {t('upcoming.title')}
-          </Text>
-          <Text style={[styles.countPillText, { color: colors.textMuted }]} numberOfLines={1}>
-            · {summary.itemCount}
-          </Text>
+        <View style={[styles.headerLeft, isUltraNarrow && styles.headerLeftNarrow]}>
+          <View style={styles.headerTitleGroup}>
+            <CalendarClock size={15} color={headerIconColor} />
+            <Text
+              style={[styles.headerTitle, { color: colors.textPrimary }]}
+              numberOfLines={1}
+            >
+              {t('upcoming.title')}
+            </Text>
+            <Text style={[styles.countPillText, { color: colors.textMuted }]} numberOfLines={1}>
+              · {summary.itemCount}
+            </Text>
+          </View>
           {urgencyBadge && (
             <View
               style={[
                 styles.urgencyPill,
+                isUltraNarrow && styles.urgencyPillNarrow,
                 { backgroundColor: urgencyBadge.bg },
               ]}
             >
@@ -444,6 +451,10 @@ const styles = StyleSheet.create({
   headerRowDesktop: {
     paddingHorizontal: 16,
   },
+  headerRowNarrow: {
+    paddingHorizontal: 12,
+    alignItems: 'center',
+  },
   headerLeft: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -451,6 +462,18 @@ const styles = StyleSheet.create({
     minWidth: 0,
     gap: 7,
     flexWrap: 'nowrap',
+  },
+  headerLeftNarrow: {
+    flexWrap: 'wrap',
+    rowGap: 4,
+    columnGap: 6,
+  },
+  headerTitleGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
+    minWidth: 0,
   },
   headerTitle: {
     fontSize: 13,
@@ -467,6 +490,9 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     borderRadius: 6,
     flexShrink: 1,
+  },
+  urgencyPillNarrow: {
+    flexShrink: 0,
   },
   urgencyPillText: {
     fontSize: 11,

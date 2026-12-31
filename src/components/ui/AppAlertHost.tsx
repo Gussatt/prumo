@@ -133,6 +133,8 @@ export const AppAlertHost: React.FC = () => {
               return (
                 <Pressable
                   key={`${btn.text}-${idx}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={btn.text}
                   onPress={() => dismissWith(btn.onPress)}
                   style={({ pressed }) => [
                     styles.btn,

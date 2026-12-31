@@ -366,6 +366,8 @@ const styles = StyleSheet.create({
   },
   compactWrap: {
     gap: 6,
+    flexShrink: 1,
+    maxWidth: '100%',
   },
   btnRow: {
     flexDirection: 'row',
