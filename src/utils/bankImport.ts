@@ -1030,6 +1030,38 @@ function detectCsvDialect(
   return { statementKind: kind, bankHint: 'CSV', invertSign: false };
 }
 
+/**
+ * Formats the bank import preview pill label without duplicating the format
+ * token when `bankHint` falls back to `'CSV'` or `'OFX'`.
+ *
+ * Examples:
+ * - `('csv', 'CSV', 'Conta')` -> `'CSV · Conta'`
+ * - `('ofx', 'OFX', 'Conta')` -> `'OFX · Conta'`
+ * - `('csv', 'Nubank', 'Conta')` -> `'CSV · Nubank · Conta'`
+ * - `('csv', 'Prumo CSV', 'Exportação Prumo')` -> `'CSV · Prumo CSV · Exportação Prumo'`
+ */
+export function formatBankImportSourceLabel(
+  format: 'csv' | 'ofx',
+  bankHint: string,
+  kindLabel: string,
+): string {
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const key = normalizeForMatch(trimmed);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    parts.push(trimmed);
+  };
+
+  pushUnique(format.toUpperCase());
+  pushUnique(bankHint);
+  pushUnique(kindLabel);
+  return parts.join(' · ');
+}
+
 function parseDcDirection(rawDc: string): StatementDirection | null {
   const norm = normalizeForMatch(rawDc);
   if (!norm) return null;

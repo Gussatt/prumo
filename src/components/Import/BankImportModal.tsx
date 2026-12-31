@@ -18,6 +18,7 @@ import {
   Tag as TagIcon,
   X,
 } from 'lucide-react-native';
+import * as DocumentPicker from 'expo-document-picker';
 import type { Transaction } from '../../db/db';
 import { useAuth } from '../../context/AuthContext';
 import { useFinanceData } from '../../context/FinanceDataContext';
@@ -30,6 +31,7 @@ import {
   BankImportError,
   buildBankImportPreview,
   decodeBankStatementBytes,
+  formatBankImportSourceLabel,
   parseBankStatement,
   summarizeBankImportPreview,
   type BankImportPreviewItem,
@@ -182,24 +184,55 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
     [creditCards, resolveErrorText, t, tagKeywords, tags, transactions]
   );
 
-  const handleChooseFileOnWeb = useCallback(() => {
-    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = '.csv,.ofx,.qfx,.txt,text/csv,application/x-ofx,text/plain';
-    input.onchange = async () => {
-      const file = input.files?.[0];
-      if (!file) return;
-      try {
-        const buffer = await file.arrayBuffer();
-        const decoded = decodeBankStatementBytes(buffer);
-        setRawInput(decoded);
-        await handleParseText(decoded, file.name);
-      } catch {
-        setErrorMessage(t('bank_import.err_read_failed'));
+  const handleChooseFile = useCallback(async () => {
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.csv,.ofx,.qfx,.txt,text/csv,application/x-ofx,text/plain';
+      input.onchange = async () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        try {
+          const buffer = await file.arrayBuffer();
+          const decoded = decodeBankStatementBytes(buffer);
+          setRawInput(decoded);
+          await handleParseText(decoded, file.name);
+        } catch {
+          setErrorMessage(t('bank_import.err_read_failed'));
+        }
+      };
+      input.click();
+      return;
+    }
+
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: [
+          'text/csv',
+          'text/comma-separated-values',
+          'text/plain',
+          'application/x-ofx',
+          'application/octet-stream',
+          '*/*',
+        ],
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+
+      if (result.canceled || !result.assets || result.assets.length === 0) {
+        return;
       }
-    };
-    input.click();
+
+      const asset = result.assets[0];
+      const buffer = asset.file
+        ? await asset.file.arrayBuffer()
+        : await (await fetch(asset.uri)).arrayBuffer();
+      const decoded = decodeBankStatementBytes(buffer);
+      setRawInput(decoded);
+      await handleParseText(decoded, asset.name || null);
+    } catch {
+      setErrorMessage(t('bank_import.err_read_failed'));
+    }
   }, [handleParseText, t]);
 
   const handleBatchOutflowTypeChange = useCallback(
@@ -732,27 +765,27 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
               {t('bank_import.modal_subtitle')}
             </Text>
 
-            {Platform.OS === 'web' && (
-              <Pressable
-                onPress={handleChooseFileOnWeb}
-                disabled={isParsing}
-                accessibilityRole="button"
-                accessibilityLabel={t('bank_import.choose_file')}
-                style={({ pressed }) => [
-                  styles.filePickerBtn,
-                  {
-                    borderColor: colors.primary,
-                    backgroundColor: colors.bg,
-                    opacity: pressed || isParsing ? 0.75 : 1,
-                  },
-                ]}
-              >
-                <FileUp size={19} color={colors.textPrimary} />
-                <Text style={[styles.filePickerText, { color: colors.textPrimary }]}>
-                  {t('bank_import.choose_file')}
-                </Text>
-              </Pressable>
-            )}
+            <Pressable
+              onPress={() => {
+                void handleChooseFile();
+              }}
+              disabled={isParsing}
+              accessibilityRole="button"
+              accessibilityLabel={t('bank_import.choose_file')}
+              style={({ pressed }) => [
+                styles.filePickerBtn,
+                {
+                  borderColor: colors.primary,
+                  backgroundColor: colors.bg,
+                  opacity: pressed || isParsing ? 0.75 : 1,
+                },
+              ]}
+            >
+              <FileUp size={19} color={colors.textPrimary} />
+              <Text style={[styles.filePickerText, { color: colors.textPrimary }]}>
+                {t('bank_import.choose_file')}
+              </Text>
+            </Pressable>
 
             <View style={{ gap: 6 }}>
               <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>
@@ -823,7 +856,11 @@ export const BankImportModal: React.FC<BankImportModalProps> = ({ visible, onClo
               <View style={styles.sourceBadgeRow}>
                 <View style={[styles.sourcePill, { backgroundColor: colors.brandSoft }]}>
                   <Text style={[styles.sourcePillText, { color: colors.brandText }]}>
-                    {parsedResult.format.toUpperCase()} · {parsedResult.bankHint} · {kindLabel}
+                    {formatBankImportSourceLabel(
+                      parsedResult.format,
+                      parsedResult.bankHint,
+                      kindLabel,
+                    )}
                   </Text>
                 </View>
                 {fileName && (

@@ -17,6 +17,7 @@ import {
   ArrowLeft,
   Bot,
   Camera,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -36,10 +37,13 @@ import { usePrivacy } from '../src/context/PrivacyContext';
 import { useAuth } from '../src/context/AuthContext';
 import { useFinanceData } from '../src/context/FinanceDataContext';
 import { AppIcon, type AppIconName } from '../src/components/AppIcon';
+import { ReceiptImageUploadButton } from '../src/components/Forms/ReceiptImageUploadButton';
 import { appAlert } from '../src/components/ui/AppAlertHost';
 import { showToast } from '../src/components/ui/ToastHost';
+import type { ReceiptVisionSuccess } from '../src/services/receiptVision';
 import { getContrastOnHex } from '../src/utils/color';
 import { toDateKey } from '../src/utils/dateKey';
+import { interpolate } from '../src/utils/interpolate';
 import { parsePastedReceiptText } from '../src/utils/receiptTextParser';
 import { createQuickTransaction, softDeleteTransactions } from '../src/hooks/useTransaction';
 import {
@@ -51,7 +55,24 @@ import {
   type TelegramImportItem,
   type TelegramLinkInfo,
 } from '../src/services/telegramLink';
-import type { TelegramTransactionType } from '../src/utils/telegramReceipt';
+import {
+  resolveTagAndCard,
+  type TelegramTransactionType,
+} from '../src/utils/telegramReceipt';
+
+interface VisionReviewItem {
+  key: string;
+  selected: boolean;
+  amount: number;
+  description: string;
+  dateYmd: string;
+  type: TelegramTransactionType;
+  tagId: string | null;
+  tagName: string | null;
+  cardId: string | null;
+  cardName: string | null;
+  installments: number | null;
+}
 
 const TYPE_OPTIONS: {
   type: TelegramTransactionType;
@@ -80,9 +101,13 @@ export default function TelegramIntegrationScreen() {
   const requestIdRef = useRef(0);
   const openingTxRef = useRef(false);
   const savingPasteRef = useRef(false);
+  const savingVisionRef = useRef(false);
 
   const [pasteInput, setPasteInput] = useState('');
   const [savingPaste, setSavingPaste] = useState(false);
+  const [visionItems, setVisionItems] = useState<VisionReviewItem[]>([]);
+  const [visionNotes, setVisionNotes] = useState<string | null>(null);
+  const [savingVision, setSavingVision] = useState(false);
 
   const [loading, setLoading] = useState(Boolean(userId));
   const [schemaMissing, setSchemaMissing] = useState(false);
@@ -325,6 +350,102 @@ export default function TelegramIntegrationScreen() {
       setSavingPaste(false);
     }
   };
+
+  const handleVisionExtracted = useCallback(
+    (result: ReceiptVisionSuccess) => {
+      const mapped: VisionReviewItem[] = result.items.map((item, idx) => {
+        const resolved = resolveTagAndCard(item, { tags, tagKeywords, creditCards });
+        return {
+          key: `${Date.now()}-${idx}-${item.amount}`,
+          selected: true,
+          amount: item.amount,
+          description: item.description,
+          dateYmd: item.date,
+          type: resolved.resolvedType,
+          tagId: resolved.tagId,
+          tagName: resolved.tagName,
+          cardId: resolved.cardId,
+          cardName: resolved.cardName,
+          installments: item.installments ?? null,
+        };
+      });
+      setVisionItems(mapped);
+      setVisionNotes(result.notes ?? null);
+    },
+    [creditCards, tagKeywords, tags],
+  );
+
+  const handleToggleVisionItem = useCallback((key: string) => {
+    setVisionItems((prev) =>
+      prev.map((item) => (item.key === key ? { ...item, selected: !item.selected } : item)),
+    );
+  }, []);
+
+  const handleDiscardVision = useCallback(() => {
+    if (savingVisionRef.current) return;
+    setVisionItems([]);
+    setVisionNotes(null);
+  }, []);
+
+  const selectedVisionCount = useMemo(
+    () => visionItems.filter((item) => item.selected).length,
+    [visionItems],
+  );
+
+  const handleSaveVisionItems = useCallback(async () => {
+    if (savingVisionRef.current) return;
+    const chosen = visionItems.filter((item) => item.selected);
+    if (chosen.length === 0) return;
+
+    savingVisionRef.current = true;
+    setSavingVision(true);
+    const createdIds: string[] = [];
+    try {
+      for (const item of chosen) {
+        const ids = await createQuickTransaction({
+          amount: item.amount,
+          type: item.type,
+          dateYmd: item.dateYmd,
+          description: item.description,
+          tagId: item.tagId,
+          cardId: item.cardId,
+          installments: item.installments,
+        });
+        createdIds.push(...ids);
+      }
+
+      if (user) {
+        void syncNow();
+      }
+
+      setVisionItems([]);
+      setVisionNotes(null);
+
+      const message =
+        chosen.length === 1
+          ? t('import_vis_saved_one')
+          : interpolate(t('import_vis_saved_many'), { count: chosen.length });
+
+      showToast({
+        message,
+        actionLabel: t('toast.undo'),
+        durationMs: 7000,
+        onAction: () => {
+          void softDeleteTransactions(createdIds).then(() => {
+            if (user) void syncNow();
+          });
+        },
+      });
+    } catch {
+      if (createdIds.length > 0) {
+        await softDeleteTransactions(createdIds).catch(() => {});
+      }
+      showToast({ message: t('tx.save_error') });
+    } finally {
+      savingVisionRef.current = false;
+      setSavingVision(false);
+    }
+  }, [syncNow, t, user, visionItems]);
 
   const renderStatusPill = (status: TelegramImportItem['status']) => {
     const bg =
@@ -809,6 +930,172 @@ export default function TelegramIntegrationScreen() {
           )}
         </View>
 
+        {/* In-App Receipt Screenshot / Photo Upload */}
+        <View style={[styles.card, { backgroundColor: colors.surface }]}>
+          <View style={styles.heroHeader}>
+            <Camera size={18} color={colors.textSecondary} />
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
+                {t('import_vis_section_title')}
+              </Text>
+              <Text style={[styles.cardSubtitle, { color: colors.textSecondary }]}>
+                {t('import_vis_section_subtitle')}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.visionUploaderWrap}>
+            <ReceiptImageUploadButton
+              defaultType={link?.defaultType ?? 'daily'}
+              tags={tags}
+              creditCards={creditCards}
+              caption={pasteInput.trim() || undefined}
+              disabled={savingVision}
+              enableGlobalWebPaste
+              onExtracted={handleVisionExtracted}
+            />
+          </View>
+
+          {visionItems.length > 0 && (
+            <View style={[styles.visionReviewWrap, { borderTopColor: colors.border }]}>
+              <Text style={[styles.sectionLabel, { color: colors.textSecondary }]}>
+                {visionItems.length === 1
+                  ? t('import_vis_review_count_one')
+                  : interpolate(t('import_vis_review_count'), { count: visionItems.length })}
+              </Text>
+              {visionNotes && (
+                <Text style={[styles.importProvider, { color: colors.textMuted, marginBottom: 6 }]}>
+                  {visionNotes}
+                </Text>
+              )}
+
+              <View style={styles.visionItemsList}>
+                {visionItems.map((item) => {
+                  const typeMeta = TYPE_OPTIONS.find((opt) => opt.type === item.type);
+                  const typeLabel = typeMeta
+                    ? isPt
+                      ? typeMeta.shortPt
+                      : typeMeta.shortEn
+                    : item.type;
+                  const [yy, mm, dd] = item.dateYmd.split('-');
+                  const displayDate =
+                    yy && mm && dd
+                      ? isPt
+                        ? `${dd}/${mm}/${yy}`
+                        : `${mm}/${dd}/${yy}`
+                      : item.dateYmd;
+                  const metaParts = [
+                    formatMoney(item.amount, language),
+                    typeLabel,
+                    displayDate,
+                  ];
+                  if (item.tagName) metaParts.push(item.tagName);
+                  if (item.cardName) metaParts.push(item.cardName);
+                  if (item.installments && item.installments >= 2) {
+                    metaParts.push(`${item.installments}x`);
+                  }
+                  return (
+                    <Pressable
+                      key={item.key}
+                      onPress={() => handleToggleVisionItem(item.key)}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: item.selected }}
+                      accessibilityLabel={interpolate(t('import_vis_a11y_toggle_item'), {
+                        description: item.description,
+                      })}
+                      style={({ pressed }) => [
+                        styles.visionItemRow,
+                        {
+                          backgroundColor: colors.bg,
+                          opacity: pressed ? 0.8 : item.selected ? 1 : 0.65,
+                        },
+                      ]}
+                    >
+                      <View
+                        style={[
+                          styles.visionCheckbox,
+                          {
+                            borderColor: item.selected ? colors.brand : colors.textSecondary,
+                            backgroundColor: item.selected ? colors.brand : 'transparent',
+                          },
+                        ]}
+                      >
+                        {item.selected && (
+                          <Check size={13} color={colors.brandOn} strokeWidth={3} />
+                        )}
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.importDesc, { color: colors.textPrimary }]}
+                        >
+                          {item.description}
+                        </Text>
+                        <Text
+                          numberOfLines={2}
+                          style={[
+                            styles.importProvider,
+                            styles.pastePreviewMeta,
+                            { color: colors.textSecondary },
+                          ]}
+                        >
+                          {metaParts.join(' · ')}
+                        </Text>
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <View style={styles.actionRow}>
+                <Pressable
+                  onPress={() => void handleSaveVisionItems()}
+                  disabled={selectedVisionCount === 0 || savingVision}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [
+                    styles.primaryBtn,
+                    styles.actionRowBtn,
+                    {
+                      backgroundColor: colors.brand,
+                      opacity:
+                        selectedVisionCount === 0 || savingVision ? 0.5 : pressed ? 0.85 : 1,
+                    },
+                  ]}
+                >
+                  {savingVision ? (
+                    <ActivityIndicator size="small" color={colors.brandOn} />
+                  ) : (
+                    <Text style={[styles.primaryBtnText, { color: colors.brandOn }]}>
+                      {selectedVisionCount === 1
+                        ? t('import_vis_save_selected_one')
+                        : interpolate(t('import_vis_save_selected'), {
+                            count: selectedVisionCount,
+                          })}
+                    </Text>
+                  )}
+                </Pressable>
+                <Pressable
+                  onPress={handleDiscardVision}
+                  disabled={savingVision}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [
+                    styles.secondaryBtn,
+                    styles.actionRowSideBtn,
+                    {
+                      backgroundColor: colors.bg,
+                      opacity: savingVision ? 0.5 : pressed ? 0.8 : 1,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.secondaryBtnText, { color: colors.textPrimary }]}>
+                    {t('import_vis_discard')}
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          )}
+        </View>
+
         {/* Collapsible Setup & Usage Guide */}
         <View style={[styles.card, { backgroundColor: colors.surface }]}>
           <Pressable
@@ -1061,4 +1348,33 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   pasteSaveText: { fontSize: 13, fontWeight: '700' },
+  visionUploaderWrap: {
+    marginTop: 12,
+  },
+  visionReviewWrap: {
+    marginTop: 14,
+    paddingTop: 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  visionItemsList: {
+    gap: 8,
+  },
+  visionItemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 44,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  visionCheckbox: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
 });

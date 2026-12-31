@@ -5,6 +5,7 @@ import {
   BankImportError,
   buildBankImportPreview,
   decodeBankStatementBytes,
+  formatBankImportSourceLabel,
   mergeImportedStatementRefs,
   parseBankStatement,
   parseImportedStatementRefs,
@@ -775,5 +776,47 @@ describe('Malformed inputs & local ref helpers', () => {
     );
     expect(Object.keys(merged)).toEqual(['c', 'a', 'd']);
     expect(merged.a).toBe('tx-1-new');
+  });
+});
+
+describe('formatBankImportSourceLabel', () => {
+  it('deduplicates redundant format tokens when bankHint falls back to CSV or OFX', () => {
+    expect(formatBankImportSourceLabel('csv', 'CSV', 'Conta')).toBe('CSV · Conta');
+    expect(formatBankImportSourceLabel('csv', 'csv', 'Conta')).toBe('CSV · Conta');
+    expect(formatBankImportSourceLabel('ofx', 'OFX', 'Conta')).toBe('OFX · Conta');
+    expect(formatBankImportSourceLabel('csv', '', 'Conta')).toBe('CSV · Conta');
+  });
+
+  it('preserves named banks and distinct dialect hints', () => {
+    expect(formatBankImportSourceLabel('csv', 'Nubank', 'Conta')).toBe('CSV · Nubank · Conta');
+    expect(formatBankImportSourceLabel('csv', 'Prumo CSV', 'Exportação Prumo')).toBe(
+      'CSV · Prumo CSV · Exportação Prumo',
+    );
+    expect(formatBankImportSourceLabel('ofx', 'Itaú Cartão', 'Cartão de crédito')).toBe(
+      'OFX · Itaú Cartão · Cartão de crédito',
+    );
+  });
+
+  it('never renders "CSV · CSV · Conta" for generic split-column or fallback CSV statements', () => {
+    const genericSplit = [
+      'Data;Historico;Debito;Credito',
+      '10/05/2026;Padaria;25,00;',
+    ].join('\n');
+    const parsedSplit = parseBankStatement(genericSplit);
+    expect(parsedSplit.bankHint).toBe('CSV');
+    expect(formatBankImportSourceLabel(parsedSplit.format, parsedSplit.bankHint, 'Conta')).toBe(
+      'CSV · Conta',
+    );
+
+    const genericOfx = [
+      '<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><BANKTRANLIST>',
+      '<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20260510<TRNAMT>-25.00<FITID>1<MEMO>Cafe</STMTTRN>',
+      '</BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>',
+    ].join('\n');
+    const parsedOfx = parseBankStatement(genericOfx);
+    expect(parsedOfx.bankHint).toBe('OFX');
+    expect(formatBankImportSourceLabel(parsedOfx.format, parsedOfx.bankHint, 'Conta')).toBe(
+      'OFX · Conta',
+    );
   });
 });
