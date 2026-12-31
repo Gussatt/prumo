@@ -653,7 +653,10 @@ export default function TagsScreen() {
                             style={[styles.tagCount, { color: colors.textMuted }]}
                             numberOfLines={1}
                           >
-                            {stats.count} {t('tags.tx_count')}
+                            {stats.count}{' '}
+                            {stats.count === 1
+                              ? t('ui_qa_tags_tx_count_one')
+                              : t('tags.tx_count')}
                           </Text>
                         )}
                       </View>

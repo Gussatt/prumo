@@ -1418,6 +1418,10 @@ export const translations = {
     'cards_qa_per_month_amount': '+{amount}/mês',
     'cards_qa_previous_year': 'Ano anterior',
     'cards_qa_next_year': 'Próximo ano',
+    // UI & MCP QA polish
+    'ui_qa_mcp_items_many': '{count} lançamentos',
+    'ui_qa_mcp_scroll_hint': 'Deslize para o lado para ver o JSON completo',
+    'ui_qa_tags_tx_count_one': 'movimentação',
   },
   en: {
     // Tabs
@@ -2833,6 +2837,10 @@ export const translations = {
     'cards_qa_per_month_amount': '+{amount}/mo',
     'cards_qa_previous_year': 'Previous year',
     'cards_qa_next_year': 'Next year',
+    // UI & MCP QA polish
+    'ui_qa_mcp_items_many': '{count} transactions',
+    'ui_qa_mcp_scroll_hint': 'Scroll sideways for full JSON',
+    'ui_qa_tags_tx_count_one': 'transaction',
   },
 } as const;
 
