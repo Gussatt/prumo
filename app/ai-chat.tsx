@@ -307,7 +307,9 @@ export default function AiChatScreen() {
   const listRef = useRef<FlatList<ChatMessage>>(null);
   const messagesRef = useRef<ChatMessage[]>(messages);
   const prevMsgCountRef = useRef(0);
+  const pendingToastScrollRef = useRef(false);
   const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
   const saveToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -320,6 +322,9 @@ export default function AiChatScreen() {
       mountedRef.current = false;
       if (scrollTimerRef.current !== null) {
         clearTimeout(scrollTimerRef.current);
+      }
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
       }
       if (saveToastTimerRef.current !== null) {
         clearTimeout(saveToastTimerRef.current);
@@ -554,12 +559,28 @@ export default function AiChatScreen() {
       }
     }, 5200);
     if (messagesRef.current[messagesRef.current.length - 1]?.id === msgId) {
+      pendingToastScrollRef.current = true;
       if (scrollTimerRef.current !== null) {
         clearTimeout(scrollTimerRef.current);
       }
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = requestAnimationFrame(() => {
+          scrollRafRef.current = null;
+          if (mountedRef.current && saveToastTimerRef.current !== null) {
+            listRef.current?.scrollToEnd({ animated: false });
+          }
+        });
+      });
       scrollTimerRef.current = setTimeout(() => {
-        listRef.current?.scrollToEnd({ animated: true });
-      }, 60);
+        scrollTimerRef.current = null;
+        if (mountedRef.current && pendingToastScrollRef.current) {
+          pendingToastScrollRef.current = false;
+          listRef.current?.scrollToEnd({ animated: false });
+        }
+      }, 120);
     }
   }, []);
 
@@ -573,6 +594,15 @@ export default function AiChatScreen() {
     setSimSelectionByMsgId({});
     setSelectedBillIdByMsgId({});
     setSaveToastClearance(false);
+    pendingToastScrollRef.current = false;
+    if (scrollTimerRef.current !== null) {
+      clearTimeout(scrollTimerRef.current);
+      scrollTimerRef.current = null;
+    }
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
     if (saveToastTimerRef.current !== null) {
       clearTimeout(saveToastTimerRef.current);
       saveToastTimerRef.current = null;
@@ -885,6 +915,11 @@ export default function AiChatScreen() {
   );
 
   const handleContentSizeChange = useCallback(() => {
+    if (pendingToastScrollRef.current) {
+      pendingToastScrollRef.current = false;
+      listRef.current?.scrollToEnd({ animated: false });
+      return;
+    }
     if (messages.length > prevMsgCountRef.current) {
       prevMsgCountRef.current = messages.length;
       if (scrollTimerRef.current !== null) {
@@ -1899,20 +1934,22 @@ export default function AiChatScreen() {
             keyExtractor={(item) => item.id}
             renderItem={renderMessage}
             style={styles.flex1}
-            contentContainerStyle={[
-              styles.listContent,
-              saveToastClearance && styles.listContentToastClearance,
-            ]}
+            contentContainerStyle={styles.listContent}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="on-drag"
             onContentSizeChange={handleContentSizeChange}
             ListFooterComponent={
-              isSending ? (
-                <View style={styles.thinkingRow}>
-                  <ActivityIndicator size="small" color={colors.brandText} />
-                  <Text style={[styles.thinkingText, { color: colors.textMuted }]}>
-                    {t('aiChat.thinking')}
-                  </Text>
+              isSending || saveToastClearance ? (
+                <View>
+                  {isSending ? (
+                    <View style={styles.thinkingRow}>
+                      <ActivityIndicator size="small" color={colors.brandText} />
+                      <Text style={[styles.thinkingText, { color: colors.textMuted }]}>
+                        {t('aiChat.thinking')}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {saveToastClearance ? <View style={styles.toastClearanceSpacer} /> : null}
                 </View>
               ) : null
             }
@@ -2352,8 +2389,8 @@ const styles = StyleSheet.create({
     paddingBottom: 16,
     gap: 14,
   },
-  listContentToastClearance: {
-    paddingBottom: 96,
+  toastClearanceSpacer: {
+    height: 112,
   },
   userMsgWrap: {
     alignItems: 'flex-end',
