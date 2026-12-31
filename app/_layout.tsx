@@ -12,6 +12,7 @@ import { COLOR_SCHEMES } from '../src/styles/theme';
 import { AppAlertHost } from '../src/components/ui/AppAlertHost';
 import { ToastHost } from '../src/components/ui/ToastHost';
 import { ResetPasswordModal } from '../src/components/Auth/ResetPasswordModal';
+import { PrumoAiFab } from '../src/components/ui/PrumoAiFab';
 import { ErrorBoundary } from '../src/components/ui/ErrorBoundary';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -198,6 +199,7 @@ function RootNavigator() {
         <Stack.Screen name="annual-report" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="recurring" options={{ animation: 'slide_from_right' }} />
       </Stack>
+      <PrumoAiFab />
       <ResetPasswordModal />
       <AppAlertHost />
       <ToastHost />

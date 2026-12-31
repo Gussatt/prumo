@@ -9,7 +9,6 @@ import {
   Platform,
   useWindowDimensions,
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { setConfigValue, useConfigValue, type Transaction } from '../../src/db/db';
 import { useFinanceData } from '../../src/context/FinanceDataContext';
 import {
@@ -26,7 +25,7 @@ import { FilterSheet, type FilterType } from '../../src/components/Ledger/Filter
 import { AppIcon } from '../../src/components/AppIcon';
 import { OnboardingModal } from '../../src/components/Onboarding/OnboardingModal';
 import { OnboardingNudgeBanner } from '../../src/components/Onboarding/OnboardingNudgeBanner';
-import { ChevronLeft, ChevronRight, ChevronDown, Eye, EyeOff, MessageCircle, Rows2, Rows3, Search } from 'lucide-react-native';
+import { ChevronLeft, ChevronRight, ChevronDown, Eye, EyeOff, Rows2, Rows3, Search } from 'lucide-react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FadeSlideIn } from '../../src/components/ui/Motion';
@@ -71,7 +70,12 @@ import {
   type UpcomingBillItem,
 } from '../../src/utils/upcomingBills';
 
-const COMPACT_DAYS_KEY = '@prumo_mobile_compact_days';
+import {
+  readCompactDaysPreference,
+  readInitialWebCompactDays,
+  setCompactDaysPreference,
+  subscribeCompactDays,
+} from '../../src/utils/compactDaysBus';
 const SINGLE_FILTER_ROW_HEIGHT = 49;
 
 interface DailyEntry {
@@ -100,18 +104,7 @@ export default function LedgerScreen() {
   const [currentDate, setCurrentDate] = useState(() => startOfMonth(new Date()));
   const [filter, setFilter] = useState<FilterType>('all');
   const [isFilterOpen, setIsFilterOpen] = useState(false);
-  const [compactDays, setCompactDays] = useState<boolean>(() => {
-    if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
-      try {
-        const saved = localStorage.getItem(COMPACT_DAYS_KEY);
-        if (saved === 'false') return false;
-        if (saved === 'true') return true;
-      } catch {
-        // Ignore storage read errors
-      }
-    }
-    return true;
-  });
+  const [compactDays, setCompactDays] = useState<boolean>(readInitialWebCompactDays);
   const [shouldScrollToToday, setShouldScrollToToday] = useState<boolean>(
     () => !isDesktop && initialJumpPending
   );
@@ -146,6 +139,7 @@ export default function LedgerScreen() {
     }
   }
 
+  const { user, syncNow, isPasswordRecovery } = useAuth();
   const { isDbHydrated, txCount, shouldAutoOpenWizard, nudgeKind, markSeen, dismissNudge } =
     useOnboardingState(manualWizardOpen || latchedAutoOpenSession);
 
@@ -154,6 +148,7 @@ export default function LedgerScreen() {
     shouldAutoOpenWizard,
     dismissedAutoOpenSession,
     latchedAutoOpenSession,
+    isPasswordRecovery,
   });
   if (nextLatchedAutoOpen !== latchedAutoOpenSession) {
     setLatchedAutoOpenSession(nextLatchedAutoOpen);
@@ -165,6 +160,7 @@ export default function LedgerScreen() {
     shouldAutoOpenWizard,
     dismissedAutoOpenSession,
     latchedAutoOpenSession: nextLatchedAutoOpen,
+    isPasswordRecovery,
   });
 
   useEffect(() => {
@@ -200,34 +196,29 @@ export default function LedgerScreen() {
   }, [jumpToToday]);
 
   useEffect(() => {
-    if (Platform.OS === 'web') return;
-    let cancelled = false;
-    AsyncStorage.getItem(COMPACT_DAYS_KEY)
-      .then((saved) => {
-        if (cancelled) return;
-        if (saved === 'false') setCompactDays(false);
-        else if (saved === 'true') setCompactDays(true);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
+    const unsub = subscribeCompactDays((next) => {
+      setCompactDays(next);
+    });
+    if (Platform.OS !== 'web') {
+      let cancelled = false;
+      readCompactDaysPreference()
+        .then((saved) => {
+          if (!cancelled) setCompactDays(saved);
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+        unsub();
+      };
+    }
+    return unsub;
   }, []);
 
   const toggleCompactDays = useCallback(() => {
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     setCompactDays((prev) => {
       const next = !prev;
-      const serialized = next ? 'true' : 'false';
-      if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
-        try {
-          localStorage.setItem(COMPACT_DAYS_KEY, serialized);
-        } catch {
-          // Ignore storage write errors
-        }
-      } else {
-        AsyncStorage.setItem(COMPACT_DAYS_KEY, serialized).catch(() => {});
-      }
+      setCompactDaysPreference(next);
       return next;
     });
   }, []);
@@ -244,7 +235,6 @@ export default function LedgerScreen() {
     futureBalances9: futureBalances,
   } = useFinanceData();
 
-  const { user, syncNow } = useAuth();
   const rawConfirmedBills = useConfigValue(CONFIRMED_BILLS_CONFIG_KEY, '{}');
   const confirmedBills = useMemo(
     () => parseConfirmedBillsConfig(rawConfirmedBills),
@@ -543,7 +533,7 @@ export default function LedgerScreen() {
   }, [dismissNudge]);
 
   const onboardingBanner =
-    !effectiveWizardOpen && nudgeKind ? (
+    !isPasswordRecovery && !effectiveWizardOpen && nudgeKind ? (
       <OnboardingNudgeBanner
         kind={nudgeKind}
         onAction={handleOpenWizardAtStep}
@@ -552,7 +542,7 @@ export default function LedgerScreen() {
     ) : null;
 
   const onboardingModal =
-    isDbHydrated || effectiveWizardOpen ? (
+    !isPasswordRecovery && (isDbHydrated || effectiveWizardOpen) ? (
       <OnboardingModal
         key={wizardSessionKey}
         visible={effectiveWizardOpen}
@@ -696,18 +686,6 @@ export default function LedgerScreen() {
             accessibilityLabel={t('search.trigger')}
           >
             <Search size={19} color={colors.textPrimary} />
-          </Pressable>
-          <Pressable
-            onPress={() => router.push('/ai-chat')}
-            hitSlop={6}
-            style={({ pressed }) => [
-              styles.headerIconBtn,
-              { opacity: pressed ? 0.65 : 1 },
-            ]}
-            accessibilityRole="button"
-            accessibilityLabel={t('aiChat.open_a11y')}
-          >
-            <MessageCircle size={19} color={colors.textPrimary} strokeWidth={2} />
           </Pressable>
           <Pressable
             onPress={() => router.push('/horizonte')}

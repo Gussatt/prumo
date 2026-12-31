@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Tabs, usePathname, useRouter } from 'expo-router';
 import {
+  AccessibilityInfo,
   Animated,
   Easing,
   View,
@@ -48,9 +49,134 @@ const DESKTOP_BREAKPOINT = 900;
 const SIDEBAR_EXPANDED_W = 180;
 const SIDEBAR_COLLAPSED_W = 60;
 const SIDEBAR_STORAGE_KEY = 'sheeting-sidebar-collapsed';
+const USE_NATIVE_DRIVER = Platform.OS !== 'web';
 
 type WebPressableState = PressableStateCallbackType & { hovered?: boolean };
 type WebSidebarStyle = ViewStyle & { transition?: string; willChange?: string };
+
+function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = useState<boolean>(() => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    }
+    return false;
+  });
+
+  useEffect(() => {
+    if (Platform.OS === 'web') {
+      if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+      const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+      const onChange = (e: MediaQueryListEvent) => setReduced(e.matches);
+      mq.addEventListener?.('change', onChange);
+      return () => mq.removeEventListener?.('change', onChange);
+    }
+    let cancelled = false;
+    AccessibilityInfo.isReduceMotionEnabled()
+      .then((val) => {
+        if (!cancelled) setReduced(Boolean(val));
+      })
+      .catch(() => {});
+    const sub = AccessibilityInfo.addEventListener('reduceMotionChanged', (val) => {
+      setReduced(Boolean(val));
+    });
+    return () => {
+      cancelled = true;
+      sub.remove();
+    };
+  }, []);
+
+  return reduced;
+}
+
+function AnimatedTabIcon({
+  name,
+  size,
+  color,
+  focused,
+  reduceMotion,
+}: {
+  name: 'ledger' | 'totais' | 'tags' | 'menu';
+  size: number;
+  color: string;
+  focused: boolean;
+  reduceMotion: boolean;
+}) {
+  const { colors } = useAppTheme();
+  const focusAnim = useRef(new Animated.Value(focused ? 1 : 0)).current;
+  const popAnim = useRef(new Animated.Value(1)).current;
+  const prevFocusedRef = useRef(focused);
+
+  useEffect(() => {
+    if (reduceMotion) {
+      focusAnim.setValue(focused ? 1 : 0);
+      popAnim.setValue(1);
+      prevFocusedRef.current = focused;
+      return;
+    }
+
+    Animated.timing(focusAnim, {
+      toValue: focused ? 1 : 0,
+      duration: focused ? 220 : 150,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: USE_NATIVE_DRIVER,
+    }).start();
+
+    if (focused && !prevFocusedRef.current) {
+      popAnim.setValue(0.86);
+      Animated.spring(popAnim, {
+        toValue: 1,
+        speed: 22,
+        bounciness: 11,
+        useNativeDriver: USE_NATIVE_DRIVER,
+      }).start();
+    }
+    prevFocusedRef.current = focused;
+  }, [focused, reduceMotion, focusAnim, popAnim]);
+
+  return (
+    <View style={styles.tabIconWrap}>
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.tabIconPillBg,
+          {
+            backgroundColor: colors.brandSoft,
+            opacity: focusAnim,
+            transform: [
+              {
+                scale: focusAnim.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [0.78, 1],
+                }),
+              },
+            ],
+          },
+        ]}
+      />
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.topActiveBar,
+          {
+            backgroundColor: colors.brand,
+            opacity: focusAnim,
+            transform: [
+              {
+                scaleX: focusAnim.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [0.35, 1],
+                }),
+              },
+            ],
+          },
+        ]}
+      />
+      <Animated.View style={{ transform: [{ scale: popAnim }] }}>
+        <AppIcon name={name} size={size} color={color} />
+      </Animated.View>
+    </View>
+  );
+}
 
 /**
  * Desktop-only sidebar item for Horizonte 3-band preview.
@@ -119,6 +245,7 @@ export default function TabLayout() {
   const pathname = usePathname();
   const { width } = useWindowDimensions();
   const { hideBalances, togglePrivacy } = usePrivacy();
+  const reduceMotion = usePrefersReducedMotion();
 
   const [isPaletteOpen, setIsPaletteOpen] = useState(false);
   const [movementModal, setMovementModal] = useState<{
@@ -589,6 +716,14 @@ export default function TabLayout() {
         <Tabs
           screenOptions={{
             headerShown: false,
+            animation: reduceMotion ? 'none' : 'shift',
+            transitionSpec: {
+              animation: 'timing',
+              config: {
+                duration: 220,
+                easing: Easing.out(Easing.cubic),
+              },
+            },
             tabBarStyle: isDesktop
               ? { display: 'none' }
               : {
@@ -626,10 +761,13 @@ export default function TabLayout() {
             options={{
               title: t('tabs.ledger'),
               tabBarIcon: ({ color, focused }) => (
-                <View style={[styles.tabIconWrap, focused && { backgroundColor: colors.brandSoft }]}>
-                  {focused && <View style={[styles.topActiveBar, { backgroundColor: colors.brand }]} />}
-                  <AppIcon name="ledger" size={22} color={color as string} />
-                </View>
+                <AnimatedTabIcon
+                  name="ledger"
+                  size={22}
+                  color={color as string}
+                  focused={focused}
+                  reduceMotion={reduceMotion}
+                />
               ),
             }}
           />
@@ -638,10 +776,13 @@ export default function TabLayout() {
             options={{
               title: t('tabs.totals'),
               tabBarIcon: ({ color, focused }) => (
-                <View style={[styles.tabIconWrap, focused && { backgroundColor: colors.brandSoft }]}>
-                  {focused && <View style={[styles.topActiveBar, { backgroundColor: colors.brand }]} />}
-                  <AppIcon name="totais" size={22} color={color as string} />
-                </View>
+                <AnimatedTabIcon
+                  name="totais"
+                  size={22}
+                  color={color as string}
+                  focused={focused}
+                  reduceMotion={reduceMotion}
+                />
               ),
             }}
           />
@@ -676,10 +817,13 @@ export default function TabLayout() {
             options={{
               title: t('tabs.tags'),
               tabBarIcon: ({ color, focused }) => (
-                <View style={[styles.tabIconWrap, focused && { backgroundColor: colors.brandSoft }]}>
-                  {focused && <View style={[styles.topActiveBar, { backgroundColor: colors.brand }]} />}
-                  <AppIcon name="tags" size={23} color={color as string} />
-                </View>
+                <AnimatedTabIcon
+                  name="tags"
+                  size={23}
+                  color={color as string}
+                  focused={focused}
+                  reduceMotion={reduceMotion}
+                />
               ),
             }}
           />
@@ -688,10 +832,13 @@ export default function TabLayout() {
             options={{
               title: t('tabs.menu'),
               tabBarIcon: ({ color, focused }) => (
-                <View style={[styles.tabIconWrap, focused && { backgroundColor: colors.brandSoft }]}>
-                  {focused && <View style={[styles.topActiveBar, { backgroundColor: colors.brand }]} />}
-                  <AppIcon name="menu" size={22} color={color as string} />
-                </View>
+                <AnimatedTabIcon
+                  name="menu"
+                  size={22}
+                  color={color as string}
+                  focused={focused}
+                  reduceMotion={reduceMotion}
+                />
               ),
             }}
           />
@@ -841,6 +988,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     width: 52,
     height: 30,
+    borderRadius: 12,
+  },
+  tabIconPillBg: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     borderRadius: 12,
   },
   tabBarLabelText: {

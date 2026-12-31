@@ -158,7 +158,7 @@ export function useOnboardingState(isWizardOpen: boolean): {
   markSeen: () => Promise<void>;
   dismissNudge: () => Promise<void>;
 } {
-  const { loading: authLoading, syncState, lastSyncedAt } = useAuth();
+  const { loading: authLoading, syncState, lastSyncedAt, isPasswordRecovery } = useAuth();
   const [isDbHydrated, setIsDbHydrated] = useState(false);
   const [settledSyncedAt, setSettledSyncedAt] = useState<string | null>(lastSyncedAt ?? null);
   const [requiredPostSyncSeq, setRequiredPostSyncSeq] = useState(0);
@@ -284,6 +284,7 @@ export function useOnboardingState(isWizardOpen: boolean): {
     onboardingSeen: snapshot.onboardingSeen,
     nudgeDismissed: snapshot.nudgeDismissed,
     isWizardOpen,
+    isPasswordRecovery,
   });
 
   return {

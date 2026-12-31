@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { PrumoAiAvatar } from '../src/components/ui/PrumoAiAvatar';
 import { ResponsiveModal } from '../src/components/ui/ResponsiveModal';
 import { showToast } from '../src/components/ui/ToastHost';
 import {
@@ -36,6 +37,7 @@ import { useAuth } from '../src/context/AuthContext';
 import { useFinanceData } from '../src/context/FinanceDataContext';
 import { useLanguage } from '../src/context/LanguageContext';
 import { usePrivacy } from '../src/context/PrivacyContext';
+import { useTheme, type ColorSchemeId, type Theme } from '../src/context/ThemeContext';
 import type { Language } from '../src/context/translations';
 import { db, nowIso, setConfigValue, useConfigValue } from '../src/db/db';
 import {
@@ -54,10 +56,11 @@ import {
   type AiProviderConfig,
   type AiProviderId,
 } from '../src/services/aiProvider';
-import { useAppTheme, type AppColors } from '../src/styles/theme';
+import { COLOR_SCHEMES, useAppTheme, type AppColors } from '../src/styles/theme';
 import type {
   AiAssistantContext,
   AiAssistantReply,
+  AiSettingChange,
   AiTransactionDraft,
   AiTransactionType,
   BillPaymentCandidate,
@@ -68,10 +71,18 @@ import {
   compositeHex,
   ensureBadgeTextTone,
 } from '../src/utils/color';
+import {
+  readCompactDaysPreference,
+  setCompactDaysPreference,
+} from '../src/utils/compactDaysBus';
 import { parseDateKey, toDateKey, toLocalNoonIso } from '../src/utils/dateKey';
 import { formatMonthShort, getDateLocale, MASKED_CURRENCY } from '../src/utils/format';
 import { interpolate } from '../src/utils/interpolate';
-import { parseTagBudgetsConfig, TAG_BUDGETS_CONFIG_KEY } from '../src/utils/tagBudgets';
+import {
+  parseTagBudgetsConfig,
+  serializeTagBudgetsConfig,
+  TAG_BUDGETS_CONFIG_KEY,
+} from '../src/utils/tagBudgets';
 import {
   CONFIRMED_BILLS_CONFIG_KEY,
   makeBillConfirmationKey,
@@ -96,6 +107,22 @@ interface CardSaveState {
   savedIds: string[];
   billConfirm?: BillConfirmSnapshot;
   alreadyConfirmed?: boolean;
+}
+
+interface SettingApplySnapshot {
+  prevTheme?: Theme;
+  prevColorScheme?: ColorSchemeId;
+  prevLanguage?: Language;
+  prevPrivacy?: boolean;
+  prevCompactDays?: boolean;
+  prevDailyDivisor?: string;
+  prevUserName?: string;
+  prevTagBudgetsRaw?: string;
+}
+
+interface SettingCardState {
+  status: 'applied' | 'undone';
+  snapshot: SettingApplySnapshot;
 }
 
 function getBillCandidateConfirmationKey(candidate: BillPaymentCandidate): string {
@@ -239,8 +266,9 @@ export default function AiChatScreen() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { colors, isDark } = useAppTheme();
-  const { language, t } = useLanguage();
-  const { hideBalances, formatMoney } = usePrivacy();
+  const { theme, colorScheme, setTheme, setColorScheme } = useTheme();
+  const { language, setLanguage, t } = useLanguage();
+  const { hideBalances, setHideBalances, formatMoney } = usePrivacy();
   const { user, syncNow } = useAuth();
   const {
     saldosTransactions,
@@ -251,6 +279,8 @@ export default function AiChatScreen() {
     dailyAllowance,
   } = useFinanceData();
 
+  const rawDailyDivisor = useConfigValue('daily_divisor', '30');
+  const rawUserName = useConfigValue('user_name', '');
   const rawTagBudgets = useConfigValue(TAG_BUDGETS_CONFIG_KEY, '{}');
   const tagBudgetsByTagId = useMemo(
     () => parseTagBudgetsConfig(rawTagBudgets),
@@ -282,6 +312,7 @@ export default function AiChatScreen() {
   const [inputText, setInputText] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [saveStateByMsgId, setSaveStateByMsgId] = useState<Record<string, CardSaveState>>({});
+  const [settingStateByMsgId, setSettingStateByMsgId] = useState<Record<string, SettingCardState>>({});
   const [busyMsgIds, setBusyMsgIds] = useState<Record<string, boolean>>({});
   const [simSelectionByMsgId, setSimSelectionByMsgId] = useState<
     Record<string, SimPresetSelection>
@@ -386,8 +417,9 @@ export default function AiChatScreen() {
       { icon: 'breakdown', text: t('aiChat.starter_breakdown') },
       { icon: 'bill_check', text: t('aiChat.starter_bill') },
       { icon: 'quick_log', text: t('aiChat.starter_compound') },
+      { icon: isDark ? 'theme_light' : 'theme_dark', text: t('aiChat.starter_setting') },
     ],
-    [t],
+    [t, isDark],
   );
 
   const activeProviderLabel = useMemo(() => {
@@ -627,6 +659,7 @@ export default function AiChatScreen() {
     setIsSending(false);
     setMessages([]);
     setSaveStateByMsgId({});
+    setSettingStateByMsgId({});
     setBusyMsgIds({});
     setSimSelectionByMsgId({});
     setSelectedBillIdByMsgId({});
@@ -646,6 +679,145 @@ export default function AiChatScreen() {
     }
     prevMsgCountRef.current = 0;
   }, []);
+
+  const applySettingChanges = useCallback(
+    async (msgId: string, changes: readonly AiSettingChange[]) => {
+      if (changes.length === 0) return;
+      const snapshot: SettingApplySnapshot = {};
+      let needsDbSync = false;
+      let nextBudgetsMap: Record<string, number> | null = null;
+
+      for (const ch of changes) {
+        switch (ch.key) {
+          case 'theme':
+            if (snapshot.prevTheme === undefined) snapshot.prevTheme = theme;
+            setTheme(ch.value);
+            break;
+          case 'colorScheme':
+            if (snapshot.prevColorScheme === undefined) snapshot.prevColorScheme = colorScheme;
+            setColorScheme(ch.value);
+            break;
+          case 'language':
+            if (snapshot.prevLanguage === undefined) snapshot.prevLanguage = language;
+            setLanguage(ch.value);
+            break;
+          case 'privacy':
+            if (snapshot.prevPrivacy === undefined) snapshot.prevPrivacy = hideBalances;
+            setHideBalances(ch.value);
+            break;
+          case 'compactDays':
+            if (snapshot.prevCompactDays === undefined) {
+              snapshot.prevCompactDays = await readCompactDaysPreference();
+            }
+            setCompactDaysPreference(ch.value);
+            break;
+          case 'dailyDivisor':
+            if (snapshot.prevDailyDivisor === undefined) snapshot.prevDailyDivisor = rawDailyDivisor;
+            await setConfigValue('daily_divisor', String(ch.value), user?.id ?? null);
+            needsDbSync = true;
+            break;
+          case 'userName':
+            if (snapshot.prevUserName === undefined) snapshot.prevUserName = rawUserName;
+            await setConfigValue('user_name', ch.value, user?.id ?? null);
+            needsDbSync = true;
+            break;
+          case 'tagBudget':
+            if (snapshot.prevTagBudgetsRaw === undefined) {
+              snapshot.prevTagBudgetsRaw = rawTagBudgets;
+            }
+            if (nextBudgetsMap === null) {
+              nextBudgetsMap = { ...parseTagBudgetsConfig(rawTagBudgets) };
+            }
+            nextBudgetsMap[ch.tagId] = ch.limit;
+            needsDbSync = true;
+            break;
+        }
+      }
+
+      if (nextBudgetsMap !== null) {
+        await setConfigValue(
+          TAG_BUDGETS_CONFIG_KEY,
+          serializeTagBudgetsConfig(nextBudgetsMap),
+          user?.id ?? null,
+        );
+      }
+
+      if (needsDbSync && user) {
+        void syncNow();
+      }
+
+      if (mountedRef.current) {
+        setSettingStateByMsgId((prev) => ({
+          ...prev,
+          [msgId]: { status: 'applied', snapshot },
+        }));
+      }
+      showToast({ message: t('aiChat.setting_applied_toast') });
+    },
+    [
+      theme,
+      colorScheme,
+      language,
+      hideBalances,
+      rawDailyDivisor,
+      rawUserName,
+      rawTagBudgets,
+      user,
+      syncNow,
+      setTheme,
+      setColorScheme,
+      setLanguage,
+      setHideBalances,
+      t,
+    ],
+  );
+
+  const handleUndoSettings = useCallback(
+    async (msgId: string) => {
+      const entry = settingStateByMsgId[msgId];
+      if (!entry || entry.status !== 'applied') return;
+      const snap = entry.snapshot;
+      let needsDbSync = false;
+
+      if (snap.prevTheme !== undefined) setTheme(snap.prevTheme);
+      if (snap.prevColorScheme !== undefined) setColorScheme(snap.prevColorScheme);
+      if (snap.prevLanguage !== undefined) setLanguage(snap.prevLanguage);
+      if (snap.prevPrivacy !== undefined) setHideBalances(snap.prevPrivacy);
+      if (snap.prevCompactDays !== undefined) setCompactDaysPreference(snap.prevCompactDays);
+      if (snap.prevDailyDivisor !== undefined) {
+        await setConfigValue('daily_divisor', snap.prevDailyDivisor, user?.id ?? null);
+        needsDbSync = true;
+      }
+      if (snap.prevUserName !== undefined) {
+        await setConfigValue('user_name', snap.prevUserName, user?.id ?? null);
+        needsDbSync = true;
+      }
+      if (snap.prevTagBudgetsRaw !== undefined) {
+        await setConfigValue(TAG_BUDGETS_CONFIG_KEY, snap.prevTagBudgetsRaw, user?.id ?? null);
+        needsDbSync = true;
+      }
+      if (needsDbSync && user) {
+        void syncNow();
+      }
+      if (mountedRef.current) {
+        setSettingStateByMsgId((prev) => ({
+          ...prev,
+          [msgId]: { ...entry, status: 'undone' },
+        }));
+      }
+      showToast({ message: t('aiChat.setting_undone_toast') });
+    },
+    [
+      settingStateByMsgId,
+      setTheme,
+      setColorScheme,
+      setLanguage,
+      setHideBalances,
+      user,
+      syncNow,
+      t,
+    ],
+  );
 
   const handleSendMessage = useCallback(
     async (overrideText?: string) => {
@@ -681,8 +853,9 @@ export default function AiChatScreen() {
         });
         if (!mountedRef.current || chatEpochRef.current !== requestEpoch) return;
 
+        const assistantId = `assistant-${Crypto.randomUUID()}`;
         const assistantMsg: ChatMessage = {
-          id: `assistant-${Crypto.randomUUID()}`,
+          id: assistantId,
           role: 'assistant',
           text: result.reply.message,
           reply: result.reply,
@@ -690,6 +863,14 @@ export default function AiChatScreen() {
           fallbackReason: result.usedFallback ? result.fallbackReason : undefined,
         };
         setMessages((prev) => [...prev, assistantMsg]);
+
+        if (
+          result.reply.intent === 'change_setting' &&
+          result.reply.settingChanges &&
+          result.reply.settingChanges.length > 0
+        ) {
+          void applySettingChanges(assistantId, result.reply.settingChanges);
+        }
       } catch {
         if (!mountedRef.current || chatEpochRef.current !== requestEpoch) return;
         const errMsg: ChatMessage = {
@@ -707,7 +888,7 @@ export default function AiChatScreen() {
         }
       }
     },
-    [inputText, messages, assistantContext, t],
+    [inputText, messages, assistantContext, applySettingChanges, t],
   );
 
   const handleSaveDrafts = useCallback(
@@ -1750,6 +1931,130 @@ export default function AiChatScreen() {
         reply.billMatch.candidates.length > 0;
       const showConfigAction =
         item.fallbackReason === 'missing_api_key' || item.fallbackReason === 'missing_session';
+      const showSettingCard =
+        reply &&
+        reply.intent === 'change_setting' &&
+        reply.settingChanges &&
+        reply.settingChanges.length > 0;
+
+      const renderSettingChangesCard = (
+        msgId: string,
+        changes: readonly AiSettingChange[],
+      ) => {
+        const state = settingStateByMsgId[msgId];
+        const isUndone = state?.status === 'undone';
+        const iconFor = (ch: AiSettingChange): VividFeatureIconName => {
+          switch (ch.key) {
+            case 'theme':
+              return ch.value === 'dark' ? 'theme_dark' : 'theme_light';
+            case 'colorScheme':
+              return 'palette';
+            case 'language':
+              return 'language';
+            case 'privacy':
+              return 'safe_spend';
+            case 'compactDays':
+              return 'breakdown';
+            case 'dailyDivisor':
+              return 'daily_prediction';
+            case 'userName':
+              return 'onboarding';
+            case 'tagBudget':
+              return 'bill_check';
+          }
+        };
+        const labelFor = (ch: AiSettingChange): string => {
+          switch (ch.key) {
+            case 'theme':
+              return ch.value === 'dark'
+                ? t('aiChat.setting_theme_dark')
+                : t('aiChat.setting_theme_light');
+            case 'colorScheme': {
+              const def = COLOR_SCHEMES[ch.value];
+              const name = language === 'pt' ? def.ptName : def.enName;
+              return interpolate(t('aiChat.setting_palette_label'), { value: name });
+            }
+            case 'language':
+              return ch.value === 'en'
+                ? t('aiChat.setting_lang_en')
+                : t('aiChat.setting_lang_pt');
+            case 'privacy':
+              return ch.value
+                ? t('aiChat.setting_privacy_on')
+                : t('aiChat.setting_privacy_off');
+            case 'compactDays':
+              return ch.value
+                ? t('aiChat.setting_compact_on')
+                : t('aiChat.setting_compact_off');
+            case 'dailyDivisor':
+              return interpolate(t('aiChat.setting_divisor_label'), {
+                value: String(ch.value),
+              });
+            case 'userName':
+              return interpolate(t('aiChat.setting_name_label'), { value: ch.value });
+            case 'tagBudget':
+              return interpolate(t('aiChat.setting_budget_label'), {
+                tag: ch.tagName,
+                amount: formatMoney(ch.limit, language),
+              });
+          }
+        };
+
+        return (
+          <View style={[styles.actionCard, { backgroundColor: colors.cardBg, marginTop: 8 }]}>
+            <View style={styles.settingCardHeader}>
+              <Text style={[styles.settingCardTitle, { color: colors.textPrimary }]}>
+                {t('aiChat.setting_card_title')}
+              </Text>
+              <Text
+                style={[
+                  styles.settingStatusText,
+                  { color: isUndone ? colors.textMuted : successColor },
+                ]}
+              >
+                {isUndone ? t('aiChat.undone_badge') : t('aiChat.setting_applied_badge')}
+              </Text>
+            </View>
+            <View style={{ gap: 8 }}>
+              {changes.map((ch, idx) => (
+                <View key={`${ch.key}-${idx}`} style={styles.settingChangeRow}>
+                  <VividFeatureIcon name={iconFor(ch)} size={26} />
+                  <Text
+                    style={[
+                      styles.settingChangeLabel,
+                      {
+                        color: isUndone ? colors.textMuted : colors.textPrimary,
+                        textDecorationLine: isUndone ? 'line-through' : 'none',
+                      },
+                    ]}
+                  >
+                    {labelFor(ch)}
+                  </Text>
+                </View>
+              ))}
+            </View>
+            {!isUndone && state?.status === 'applied' ? (
+              <Pressable
+                onPress={() => void handleUndoSettings(msgId)}
+                accessibilityRole="button"
+                accessibilityLabel={t('aiChat.undo')}
+                style={({ pressed }) => [
+                  styles.settingUndoBtn,
+                  {
+                    backgroundColor: colors.surface,
+                    opacity: pressed ? 0.75 : 1,
+                  },
+                ]}
+              >
+                <RotateCcw size={14} color={colors.textPrimary} />
+                <Text style={[styles.settingUndoText, { color: colors.textPrimary }]}>
+                  {t('aiChat.undo')}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        );
+      };
 
       return (
         <View style={styles.assistantMsgWrap}>
@@ -1785,6 +2090,9 @@ export default function AiChatScreen() {
             ) : null}
           </View>
 
+          {showSettingCard && reply.settingChanges
+            ? renderSettingChangesCard(item.id, reply.settingChanges)
+            : null}
           {showPurchaseDrafts && renderDraftsCard(item.id, reply.drafts)}
           {reply?.safeToSpend ? renderSafeToSpendCard(item, reply.safeToSpend) : null}
           {reply?.spendingBreakdown
@@ -1808,6 +2116,7 @@ export default function AiChatScreen() {
       hideBalances,
       formatMoney,
       saveStateByMsgId,
+      settingStateByMsgId,
       busyMsgIds,
       simSelectionByMsgId,
       selectedBillIdByMsgId,
@@ -1817,6 +2126,7 @@ export default function AiChatScreen() {
       handleSaveDrafts,
       handleConfirmBillPaid,
       handleUndoSaved,
+      handleUndoSettings,
       t,
     ],
   );
@@ -1848,26 +2158,29 @@ export default function AiChatScreen() {
             <ArrowLeft size={21} color={colors.textPrimary} />
           </Pressable>
 
-          <View style={styles.headerTitleCol}>
-            <Text
-              style={[styles.headerTitle, { color: colors.textPrimary }]}
-              numberOfLines={1}
-            >
-              {t('aiChat.title')}
-            </Text>
-            <Pressable
-              onPress={openSettingsModal}
-              accessibilityRole="button"
-              accessibilityLabel={t('aiChat.settings_a11y')}
-              hitSlop={{ top: 12, bottom: 16, left: 6, right: 6 }}
-            >
+          <View style={styles.headerTitleRow}>
+            <PrumoAiAvatar size={32} animated />
+            <View style={styles.headerTitleCol}>
               <Text
-                style={[styles.headerSubtitle, { color: colors.textMuted }]}
+                style={[styles.headerTitle, { color: colors.textPrimary }]}
                 numberOfLines={1}
               >
-                {activeProviderLabel}
+                {t('aiChat.title')}
               </Text>
-            </Pressable>
+              <Pressable
+                onPress={openSettingsModal}
+                accessibilityRole="button"
+                accessibilityLabel={t('aiChat.settings_a11y')}
+                hitSlop={{ top: 12, bottom: 16, left: 6, right: 6 }}
+              >
+                <Text
+                  style={[styles.headerSubtitle, { color: colors.textMuted }]}
+                  numberOfLines={1}
+                >
+                  {activeProviderLabel}
+                </Text>
+              </Pressable>
+            </View>
           </View>
 
           <View style={styles.headerRight}>
@@ -1926,7 +2239,7 @@ export default function AiChatScreen() {
           >
             <View style={[styles.emptyCard, { backgroundColor: colors.cardBg }]}>
               <View style={styles.emptyTitleRow}>
-                <VividFeatureIcon name="ai_chat" size={28} />
+                <PrumoAiAvatar size={38} animated />
                 <Text style={[styles.emptyTitle, { color: colors.textPrimary }]}>
                   {t('aiChat.empty_title')}
                 </Text>
@@ -2343,9 +2656,59 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     flexShrink: 0,
   },
+  headerTitleRow: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
   headerTitleCol: {
     flex: 1,
     minWidth: 0,
+  },
+  actionCard: {
+    borderRadius: 16,
+    padding: 14,
+    gap: 10,
+  },
+  settingCardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  settingCardTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  settingStatusText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  settingChangeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  settingChangeLabel: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  settingUndoBtn: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 36,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 10,
+  },
+  settingUndoText: {
+    fontSize: 13,
+    fontWeight: '600',
   },
   headerTitle: {
     fontSize: 18,

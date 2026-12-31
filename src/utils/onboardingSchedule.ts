@@ -178,6 +178,7 @@ export interface DecideOnboardingVisibilityInput {
   onboardingSeen: boolean;
   nudgeDismissed: boolean;
   isWizardOpen: boolean;
+  isPasswordRecovery?: boolean;
 }
 
 export function decideOnboardingVisibility({
@@ -189,11 +190,12 @@ export function decideOnboardingVisibility({
   onboardingSeen,
   nudgeDismissed,
   isWizardOpen,
+  isPasswordRecovery = false,
 }: DecideOnboardingVisibilityInput): {
   shouldAutoOpenWizard: boolean;
   nudgeKind: OnboardingNudgeKind;
 } {
-  if (!isDbHydrated || authLoading || isSyncing || isWizardOpen) {
+  if (!isDbHydrated || authLoading || isSyncing || isWizardOpen || isPasswordRecovery) {
     return { shouldAutoOpenWizard: false, nudgeKind: null };
   }
 
@@ -364,7 +366,9 @@ export function shouldLatchOnboardingAutoOpen(params: {
   shouldAutoOpenWizard: boolean;
   dismissedAutoOpenSession: boolean;
   latchedAutoOpenSession: boolean;
+  isPasswordRecovery?: boolean;
 }): boolean {
+  if (params.isPasswordRecovery) return false;
   if (params.dismissedAutoOpenSession) return false;
   if (params.latchedAutoOpenSession) return true;
   return params.isDbHydrated && params.shouldAutoOpenWizard;
@@ -376,12 +380,15 @@ export function canDisplayOnboardingWizard(params: {
   shouldAutoOpenWizard: boolean;
   dismissedAutoOpenSession: boolean;
   latchedAutoOpenSession?: boolean;
+  isPasswordRecovery?: boolean;
 }): boolean {
+  if (params.isPasswordRecovery) return false;
   const autoLatched = shouldLatchOnboardingAutoOpen({
     isDbHydrated: params.isDbHydrated,
     shouldAutoOpenWizard: params.shouldAutoOpenWizard,
     dismissedAutoOpenSession: params.dismissedAutoOpenSession,
     latchedAutoOpenSession: Boolean(params.latchedAutoOpenSession),
+    isPasswordRecovery: params.isPasswordRecovery,
   });
   if (autoLatched) return true;
   if (!params.isDbHydrated) return false;

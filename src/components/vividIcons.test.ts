@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('react-native', () => ({ View: 'View' }));
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { isReduceMotionEnabled: vi.fn(), addEventListener: vi.fn() },
+  Animated: { View: 'AnimatedView' },
+  Easing: { inOut: vi.fn(), sin: vi.fn() },
+  Platform: { OS: 'web' },
+  View: 'View',
+}));
 vi.mock('react-native-svg', () => ({
   default: 'Svg',
   Circle: 'Circle',

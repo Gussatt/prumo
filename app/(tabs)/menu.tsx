@@ -125,10 +125,10 @@ const SettingItem = ({
         {vividIcon ? (
           spinning ? (
             <SpinningView spinning>
-              <VividFeatureIcon name={vividIcon} size={32} />
+              <VividFeatureIcon name={vividIcon} size={36} />
             </SpinningView>
           ) : (
-            <VividFeatureIcon name={vividIcon} size={32} />
+            <VividFeatureIcon name={vividIcon} size={36} />
           )
         ) : Icon ? (
           <Icon size={21} color={color || colors.textSecondary} />
@@ -709,7 +709,7 @@ export default function MenuScreen() {
             />
             <View style={{ borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingTop: 12 }}>
-                <VividFeatureIcon name="palette" size={32} />
+                <VividFeatureIcon name="palette" size={36} />
                 <Text style={{ fontSize: 15, fontWeight: '600', color: colors.textPrimary }}>
                   {t('menu.color_palette')}
                 </Text>

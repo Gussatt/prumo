@@ -362,4 +362,52 @@ describe('onboardingSchedule', () => {
     expect(consumePendingOnboardingReset()).toBe(false);
     unsub();
   });
+
+  it('suppresses onboarding visibility, latch, and display while password recovery is active', () => {
+    expect(
+      decideOnboardingVisibility({
+        isDbHydrated: true,
+        authLoading: false,
+        isSyncing: false,
+        txCount: 0,
+        budgetCount: 0,
+        onboardingSeen: false,
+        nudgeDismissed: false,
+        isWizardOpen: false,
+        isPasswordRecovery: true,
+      })
+    ).toEqual({ shouldAutoOpenWizard: false, nudgeKind: null });
+
+    expect(
+      shouldLatchOnboardingAutoOpen({
+        isDbHydrated: true,
+        shouldAutoOpenWizard: true,
+        dismissedAutoOpenSession: false,
+        latchedAutoOpenSession: true,
+        isPasswordRecovery: true,
+      })
+    ).toBe(false);
+
+    expect(
+      canDisplayOnboardingWizard({
+        isDbHydrated: true,
+        manualWizardOpen: true,
+        shouldAutoOpenWizard: true,
+        dismissedAutoOpenSession: false,
+        latchedAutoOpenSession: true,
+        isPasswordRecovery: true,
+      })
+    ).toBe(false);
+
+    expect(
+      canDisplayOnboardingWizard({
+        isDbHydrated: true,
+        manualWizardOpen: false,
+        shouldAutoOpenWizard: true,
+        dismissedAutoOpenSession: false,
+        latchedAutoOpenSession: false,
+        isPasswordRecovery: false,
+      })
+    ).toBe(true);
+  });
 });

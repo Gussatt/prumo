@@ -48,11 +48,22 @@ export interface AiAssistantContext {
   confirmedBillKeys?: Readonly<Record<string, string>> | ReadonlySet<string>;
 }
 
+export type AiSettingChange =
+  | { key: 'theme'; value: 'light' | 'dark' }
+  | { key: 'colorScheme'; value: 'mango' | 'berry' | 'terracotta' | 'cobalt' | 'matcha' }
+  | { key: 'language'; value: 'pt' | 'en' }
+  | { key: 'privacy'; value: boolean }
+  | { key: 'dailyDivisor'; value: 28 | 30 | 31 }
+  | { key: 'compactDays'; value: boolean }
+  | { key: 'userName'; value: string }
+  | { key: 'tagBudget'; tagId: string; tagName: string; limit: number };
+
 export type AiAssistantIntent =
   | 'add_purchase'
   | 'safe_to_spend'
   | 'spending_breakdown'
   | 'confirm_bill_paid'
+  | 'change_setting'
   | 'undo'
   | 'help';
 
@@ -159,6 +170,7 @@ export interface AiAssistantReply {
   spendingBreakdown?: SpendingBreakdownSummary;
   billMatch?: BillPaymentMatchResult;
   simulation?: TomorrowSpendSimulation;
+  settingChanges?: AiSettingChange[];
   requiresConfirmation: boolean;
 }
 
@@ -167,6 +179,7 @@ const VALID_INTENTS = new Set<AiAssistantIntent>([
   'safe_to_spend',
   'spending_breakdown',
   'confirm_bill_paid',
+  'change_setting',
   'undo',
   'help',
 ]);
@@ -1599,11 +1612,300 @@ function formatPurchaseDraftsReply(
     : `Preparei ${drafts.length} rascunhos: ${list}. Confira e toque em Salvar.`;
 }
 
+const VALID_COLOR_SCHEMES = new Set<'mango' | 'berry' | 'terracotta' | 'cobalt' | 'matcha'>([
+  'mango',
+  'berry',
+  'terracotta',
+  'cobalt',
+  'matcha',
+]);
+
+const VALID_DIVISORS = new Set<number>([28, 30, 31]);
+
+const PALETTE_LABELS: Record<'mango' | 'berry' | 'terracotta' | 'cobalt' | 'matcha', { pt: string; en: string }> = {
+  mango: { pt: 'Manga & Café', en: 'Mango & Espresso' },
+  berry: { pt: 'Framboesa & Ameixa', en: 'Berry & Plum' },
+  terracotta: { pt: 'Terracota & Areia', en: 'Terracotta & Sand' },
+  cobalt: { pt: 'Cobalto & Limão', en: 'Cobalt & Citrus' },
+  matcha: { pt: 'Matcha & Menta', en: 'Matcha & Mint' },
+};
+
+/**
+ * Detect natural-language app setting changes (PT-BR & EN) with careful guards
+ * so ordinary purchases (e.g. "gastei 50 no mercado") never trigger settings mutations.
+ */
+export function parseAppSettingsIntent(
+  text: string,
+  ctx: AiAssistantContext,
+): AiSettingChange[] {
+  const trimmed = (text || '').trim();
+  if (!trimmed) return [];
+  const norm = normalizeText(trimmed);
+  const changes: AiSettingChange[] = [];
+  const seenKeys = new Set<string>();
+
+  const pushUnique = (change: AiSettingChange) => {
+    const dedupeKey = change.key === 'tagBudget' ? `tagBudget:${change.tagId}` : change.key;
+    if (seenKeys.has(dedupeKey)) return;
+    seenKeys.add(dedupeKey);
+    changes.push(change);
+  };
+
+  // Theme (dark / light) — guard against purchase verbs without explicit theme/mode wording
+  const hasThemeWord = /\b(?:modo|tema|theme|mode|aparencia|appearance|dark\s+mode|light\s+mode)\b/.test(norm);
+  const hasPurchaseOnlyCue = /\b(?:gastei|comprei|paguei|custou|spent|bought|paid)\b/.test(norm);
+  if (hasThemeWord && !hasPurchaseOnlyCue) {
+    if (/\b(?:escuro|dark|noturno|night)\b/.test(norm)) {
+      pushUnique({ key: 'theme', value: 'dark' });
+    } else if (/\b(?:claro|light|diurno|day)\b/.test(norm)) {
+      pushUnique({ key: 'theme', value: 'light' });
+    }
+  }
+
+  // Color scheme / palette
+  const hasPaletteCue = /\b(?:paleta|palette|cor(?:es)?\s+do\s+app|esquema\s+de\s+cor|color\s+scheme|muda(?:r)?\s+(?:a\s+)?(?:paleta|cor)|troca(?:r)?\s+(?:a\s+)?(?:paleta|cor)|usa(?:r)?\s+(?:a\s+)?paleta|set\s+palette|switch\s+to\s+(?:mango|berry|terracotta|cobalt|matcha)|use\s+(?:mango|berry|terracotta|cobalt|matcha))\b/.test(norm);
+  if (hasPaletteCue && !hasPurchaseOnlyCue) {
+    if (/\b(?:framboesa|ameixa|berry|plum)\b/.test(norm)) {
+      pushUnique({ key: 'colorScheme', value: 'berry' });
+    } else if (/\b(?:terracota|terracotta|areia|sand)\b/.test(norm)) {
+      pushUnique({ key: 'colorScheme', value: 'terracotta' });
+    } else if (/\b(?:cobalto|cobalt|limao|citrus)\b/.test(norm)) {
+      pushUnique({ key: 'colorScheme', value: 'cobalt' });
+    } else if (/\b(?:matcha|menta|mint)\b/.test(norm)) {
+      pushUnique({ key: 'colorScheme', value: 'matcha' });
+    } else if (/\b(?:manga|mango|cafe|espresso)\b/.test(norm)) {
+      pushUnique({ key: 'colorScheme', value: 'mango' });
+    }
+  }
+
+  // Language (PT / EN)
+  const hasLangCue = /\b(?:idioma|language|lingua|muda(?:r)?\s+(?:pro|para|o|a)?\s*(?:ingles|portugues|english|portuguese)|troca(?:r)?\s+(?:pro|para)?\s*(?:ingles|portugues|english|portuguese)|coloca(?:r)?\s+(?:em|no)?\s*(?:ingles|portugues|english|portuguese)|switch\s+to\s+(?:english|portuguese)|change\s+(?:app\s+)?language)\b/.test(norm);
+  if (hasLangCue && !hasPurchaseOnlyCue) {
+    if (/\b(?:ingles|english)\b/.test(norm)) {
+      pushUnique({ key: 'language', value: 'en' });
+    } else if (/\b(?:portugues|portuguese|pt-?br)\b/.test(norm)) {
+      pushUnique({ key: 'language', value: 'pt' });
+    }
+  }
+
+  // Privacy mode (hide / show balances)
+  const hasPrivacyOff = /\b(?:desativa(?:r)?|desliga(?:r)?|tira(?:r)?|disable|turn\s+off|off)\b.*\b(?:privacidade|discreto|privacy)\b|\b(?:mostra(?:r)?|exibi(?:r)?|show|unhide|reveal)\b.*\b(?:saldos?|valores?|balances?|amounts?|money)\b/.test(norm);
+  const hasPrivacyOn = /\b(?:ativa(?:r)?|liga(?:r)?|coloca(?:r)?|entra(?:r)?|enable|turn\s+on|on)\b.*\b(?:privacidade|discreto|privacy)\b|\b(?:esconde(?:r)?|oculta(?:r)?|hide|mask)\b.*\b(?:saldos?|valores?|balances?|amounts?|money)\b/.test(norm);
+  if (hasPrivacyOff && !hasPurchaseOnlyCue) {
+    pushUnique({ key: 'privacy', value: false });
+  } else if (hasPrivacyOn && !hasPurchaseOnlyCue) {
+    pushUnique({ key: 'privacy', value: true });
+  }
+
+  // Compact days toggle
+  const hasCompactOff = /\b(?:desativa(?:r)?|desliga(?:r)?|tira(?:r)?|disable|turn\s+off)\b.*\b(?:compacto|compact)\b|\b(?:modo\s+expandido|expanded\s+mode)\b/.test(norm);
+  const hasCompactOn = /\b(?:ativa(?:r)?|liga(?:r)?|coloca(?:r)?|enable|turn\s+on|use)\b.*\b(?:compacto|compact)\b|\b(?:dias\s+compactos|compact\s+days)\b/.test(norm);
+  if (hasCompactOff && !hasPurchaseOnlyCue) {
+    pushUnique({ key: 'compactDays', value: false });
+  } else if (hasCompactOn && !hasPurchaseOnlyCue) {
+    pushUnique({ key: 'compactDays', value: true });
+  }
+
+  // Daily divisor (28 / 30 / 31)
+  const divisorMatch = norm.match(/\b(?:divisor(?:\s+diario)?|daily\s+divisor|dividir\s+por|divide\s+by)\b[^0-9]{0,18}(28|30|31)\b/);
+  if (divisorMatch && !hasPurchaseOnlyCue) {
+    const val = Number(divisorMatch[1]) as 28 | 30 | 31;
+    if (VALID_DIVISORS.has(val)) {
+      pushUnique({ key: 'dailyDivisor', value: val });
+    }
+  }
+
+  // User display name
+  const nameMatch = trimmed.match(/(?:muda(?:r)?\s+(?:o\s+)?meu\s+nome\s+(?:para|pra)|troca(?:r)?\s+(?:o\s+)?meu\s+nome\s+(?:para|pra)|meu\s+nome\s+(?:agora\s+)?(?:e|é)|change\s+my\s+name\s+to|set\s+my\s+name\s+to)\s+["']?([A-Za-zÀ-ÖØ-öø-ÿ0-9 .'-]{2,40})["']?/i);
+  if (nameMatch && !hasPurchaseOnlyCue) {
+    const cleanName = nameMatch[1].replace(/[.!?]+$/, '').trim();
+    if (cleanName.length >= 2) {
+      pushUnique({ key: 'userName', value: cleanName });
+    }
+  }
+
+  // Tag monthly budget cap (e.g. "define limite de 600 pra Alimentação" or "set Food budget to 500")
+  const activeTags = (ctx.tags ?? []).filter(
+    (t) => t != null && t.deletedAt == null && t.name.trim().length > 0,
+  );
+  if (activeTags.length > 0 && !hasPurchaseOnlyCue) {
+    const ptBudgetMatch = norm.match(
+      /\b(?:defini(?:r)?|define|coloca(?:r)?|ajusta(?:r)?|muda(?:r)?|bota(?:r)?)\s+(?:o\s+|um\s+)?(?:limite|orcamento|teto|meta)(?:\s+mensal)?\s+(?:de\s+)?(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s+(?:para|pra|em|na|no)\s+(.+)$/i,
+    );
+    const enBudgetMatch = norm.match(
+      /\b(?:set|change|update)\s+(.+?)\s+(?:budget|limit|cap)\s+to\s+(?:r\$\s*|\$\s*)?(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:[.,]\d{1,2})?)/i,
+    );
+
+    let rawAmount: string | null = null;
+    let rawTagQuery: string | null = null;
+    if (ptBudgetMatch) {
+      rawAmount = ptBudgetMatch[1];
+      rawTagQuery = ptBudgetMatch[2].replace(/[.!?]+$/, '').trim();
+    } else if (enBudgetMatch) {
+      rawTagQuery = enBudgetMatch[1].replace(/^(?:the|my)\s+/i, '').trim();
+      rawAmount = enBudgetMatch[2];
+    }
+
+    if (rawAmount && rawTagQuery) {
+      const parsedLimit = parseSafeAmount(rawAmount);
+      if (parsedLimit !== null && parsedLimit > 0) {
+        const matchTag =
+          activeTags.find((t) => normalizeText(t.name) === rawTagQuery) ??
+          activeTags.find((t) => normalizeText(t.name).includes(rawTagQuery!)) ??
+          activeTags.find((t) => rawTagQuery!.includes(normalizeText(t.name)));
+        if (matchTag) {
+          pushUnique({
+            key: 'tagBudget',
+            tagId: matchTag.id,
+            tagName: matchTag.name,
+            limit: parsedLimit,
+          });
+        }
+      }
+    }
+  }
+
+  return changes;
+}
+
+function formatSettingChangeLabel(change: AiSettingChange, lang: AiLanguage): string {
+  switch (change.key) {
+    case 'theme':
+      if (lang === 'en') {
+        return change.value === 'dark' ? 'Dark mode enabled' : 'Light mode enabled';
+      }
+      return change.value === 'dark' ? 'Modo escuro ativado' : 'Modo claro ativado';
+    case 'colorScheme': {
+      const label = PALETTE_LABELS[change.value][lang];
+      return lang === 'en' ? `Palette set to ${label}` : `Paleta alterada para ${label}`;
+    }
+    case 'language':
+      if (lang === 'en') {
+        return change.value === 'en' ? 'Language set to English' : 'Language set to Portuguese';
+      }
+      return change.value === 'en' ? 'Idioma alterado para inglês' : 'Idioma alterado para português';
+    case 'privacy':
+      if (lang === 'en') {
+        return change.value ? 'Privacy mode enabled' : 'Privacy mode disabled';
+      }
+      return change.value ? 'Modo privacidade ativado' : 'Modo privacidade desativado';
+    case 'compactDays':
+      if (lang === 'en') {
+        return change.value ? 'Compact days enabled' : 'Expanded days enabled';
+      }
+      return change.value ? 'Dias compactos ativados' : 'Dias expandidos ativados';
+    case 'dailyDivisor':
+      return lang === 'en'
+        ? `Daily divisor set to ${change.value} days`
+        : `Divisor diário ajustado para ${change.value} dias`;
+    case 'userName':
+      return lang === 'en'
+        ? `Display name set to ${change.value}`
+        : `Nome atualizado para ${change.value}`;
+    case 'tagBudget':
+      return lang === 'en'
+        ? `Budget for ${change.tagName} set to ${formatCurrency(change.limit, 'en')}`
+        : `Limite de ${change.tagName} definido para ${formatCurrency(change.limit, 'pt')}`;
+  }
+}
+
+function formatSettingChangesReply(changes: AiSettingChange[], lang: AiLanguage): string {
+  const parts = changes.map((c) => formatSettingChangeLabel(c, lang));
+  if (lang === 'en') {
+    return `Done! ${parts.join(' · ')}. Tap Undo if you want to revert.`;
+  }
+  return `Pronto! ${parts.join(' · ')}. Toque em Desfazer se quiser voltar atrás.`;
+}
+
+function normalizeLlmSettingChanges(
+  rawList: unknown,
+  ctx: AiAssistantContext,
+): AiSettingChange[] {
+  if (!Array.isArray(rawList)) return [];
+  const activeTags = (ctx.tags ?? []).filter(
+    (t) => t != null && t.deletedAt == null && t.name.trim().length > 0,
+  );
+  const out: AiSettingChange[] = [];
+  const seen = new Set<string>();
+
+  for (const item of rawList) {
+    if (out.length >= 6) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const key = typeof obj.key === 'string' ? obj.key.trim() : '';
+
+    if (key === 'theme' && (obj.value === 'light' || obj.value === 'dark')) {
+      if (!seen.has('theme')) {
+        seen.add('theme');
+        out.push({ key: 'theme', value: obj.value });
+      }
+    } else if (
+      key === 'colorScheme' &&
+      typeof obj.value === 'string' &&
+      VALID_COLOR_SCHEMES.has(obj.value as 'mango' | 'berry' | 'terracotta' | 'cobalt' | 'matcha')
+    ) {
+      if (!seen.has('colorScheme')) {
+        seen.add('colorScheme');
+        out.push({
+          key: 'colorScheme',
+          value: obj.value as 'mango' | 'berry' | 'terracotta' | 'cobalt' | 'matcha',
+        });
+      }
+    } else if (key === 'language' && (obj.value === 'pt' || obj.value === 'en')) {
+      if (!seen.has('language')) {
+        seen.add('language');
+        out.push({ key: 'language', value: obj.value });
+      }
+    } else if (key === 'privacy' && typeof obj.value === 'boolean') {
+      if (!seen.has('privacy')) {
+        seen.add('privacy');
+        out.push({ key: 'privacy', value: obj.value });
+      }
+    } else if (key === 'compactDays' && typeof obj.value === 'boolean') {
+      if (!seen.has('compactDays')) {
+        seen.add('compactDays');
+        out.push({ key: 'compactDays', value: obj.value });
+      }
+    } else if (key === 'dailyDivisor') {
+      const n = Number(obj.value);
+      if (VALID_DIVISORS.has(n) && !seen.has('dailyDivisor')) {
+        seen.add('dailyDivisor');
+        out.push({ key: 'dailyDivisor', value: n as 28 | 30 | 31 });
+      }
+    } else if (key === 'userName' && typeof obj.value === 'string') {
+      const cleanName = sanitizePromptLabel(obj.value).slice(0, 40);
+      if (cleanName.length >= 2 && !seen.has('userName')) {
+        seen.add('userName');
+        out.push({ key: 'userName', value: cleanName });
+      }
+    } else if (key === 'tagBudget') {
+      const limit = parseSafeAmount(obj.limit ?? obj.value);
+      const tagQuery = normalizeText(String(obj.tagName ?? ''));
+      if (limit !== null && limit > 0 && tagQuery) {
+        const matchTag =
+          activeTags.find((t) => normalizeText(t.name) === tagQuery) ??
+          activeTags.find((t) => normalizeText(t.name).includes(tagQuery));
+        if (matchTag && !seen.has(`tagBudget:${matchTag.id}`)) {
+          seen.add(`tagBudget:${matchTag.id}`);
+          out.push({
+            key: 'tagBudget',
+            tagId: matchTag.id,
+            tagName: matchTag.name,
+            limit,
+          });
+        }
+      }
+    }
+  }
+
+  return out;
+}
+
 function buildHelpMessage(lang: AiLanguage): string {
   if (lang === 'en') {
-    return 'Try: "spent 32 on uber and 18 at bakery", "how much can I spend today?", "where am I spending most?", or "paid Netflix".';
+    return 'I’m Prumo! Try: "spent 32 on uber and 18 at bakery", "how much can I spend today?", "paid Netflix", or "switch to dark mode".';
   }
-  return 'Tente: "gastei 32 no uber e 18 na padaria", "quanto posso gastar hoje?", "onde eu tô gastando mais?" ou "paguei a Claro agora".';
+  return 'Sou o Prumo! Tente: "gastei 32 no uber e 18 na padaria", "quanto posso gastar hoje?", "paguei a Claro agora" ou "coloca no modo escuro".';
 }
 
 function hasBillPaymentCue(norm: string): boolean {
@@ -1613,7 +1915,7 @@ function hasBillPaymentCue(norm: string): boolean {
 }
 
 /**
- * Deterministic offline financial assistant router.
+ * Deterministic offline financial & app-settings assistant router.
  * Works completely offline without network or LLM dependencies.
  */
 export function runLocalAssistantTurn(
@@ -1642,6 +1944,18 @@ export function runLocalAssistantTurn(
           ? 'Tap undo on the last action to revert it.'
           : 'Toque em desfazer na última ação para revertê-la.',
       drafts: [],
+      requiresConfirmation: false,
+    };
+  }
+
+  // 1.5 App settings control (theme, palette, language, privacy, compact days, divisor, name, tag budget)
+  const settingChanges = parseAppSettingsIntent(trimmed, ctx);
+  if (settingChanges.length > 0) {
+    return {
+      intent: 'change_setting',
+      message: formatSettingChangesReply(settingChanges, lang),
+      drafts: [],
+      settingChanges,
       requiresConfirmation: false,
     };
   }
@@ -1764,7 +2078,7 @@ function hasNumericOrCurrencyClaim(message: string): boolean {
 /**
  * Build a compact, privacy-conscious system prompt for any LLM provider.
  * Includes tag names, card names, precomputed safe-to-spend and breakdown snapshots,
- * and strict JSON schema instructions.
+ * supported app settings, and strict JSON schema instructions.
  */
 export function buildAiChatSystemPrompt(ctx: AiAssistantContext): string {
   const lang = getLang(ctx);
@@ -1803,7 +2117,7 @@ export function buildAiChatSystemPrompt(ctx: AiAssistantContext): string {
       : '(none)';
 
   return [
-    'You are Prumo AI, a concise personal finance assistant inside the Prumo app.',
+    'You are Prumo, a concise personal finance and app assistant inside the Prumo app.',
     `Preferred reply language: ${lang === 'en' ? 'English' : 'Portuguese (PT-BR)'}.`,
     `Today's date: ${safe.todayYmd}.`,
     `User tags: ${tagNames}.`,
@@ -1811,10 +2125,11 @@ export function buildAiChatSystemPrompt(ctx: AiAssistantContext): string {
     `Snapshot safe-to-spend: dailyTarget=${safe.dailyTarget.toFixed(2)}, spentToday=${safe.spentToday.toFixed(2)}, safeToday=${safe.safeToSpendToday.toFixed(2)}, safeTomorrow=${safe.safeToSpendTomorrow.toFixed(2)}, upcomingBillsRemaining=${safe.upcomingBillsRemainingTotal.toFixed(2)}.`,
     `Snapshot month spending (${breakdown.monthKey}): total=${breakdown.totalSpent.toFixed(2)}, prevMonth=${breakdown.previousMonthSpent.toFixed(2)}, topTags=[${topTagSummary}].`,
     `Upcoming/open bills: ${billNames}.`,
+    'Supported app settings for intent="change_setting": theme ("light"|"dark"), colorScheme ("mango"|"berry"|"terracotta"|"cobalt"|"matcha"), language ("pt"|"en"), privacy (boolean), compactDays (boolean), dailyDivisor (28|30|31), userName (string), tagBudget ({ key: "tagBudget", tagName, limit }).',
     '',
     'Respond ONLY with a single valid JSON object matching this exact schema (no markdown fences):',
     '{',
-    '  "intent": "add_purchase | safe_to_spend | spending_breakdown | confirm_bill_paid | undo | help",',
+    '  "intent": "add_purchase | safe_to_spend | spending_breakdown | confirm_bill_paid | change_setting | undo | help",',
     '  "message": "Short helpful reply in user language",',
     '  "drafts": [',
     '    {',
@@ -1828,6 +2143,9 @@ export function buildAiChatSystemPrompt(ctx: AiAssistantContext): string {
     '      "isRecurring": false,',
     '      "recurringFrequency": "monthly | weekly | yearly | daily | null"',
     '    }',
+    '  ],',
+    '  "settingChanges": [',
+    '    { "key": "theme", "value": "dark" }',
     '  ],',
     '  "billQuery": "Bill or card name if confirm_bill_paid else null",',
     '  "billAmount": null,',
@@ -1867,7 +2185,7 @@ function extractJsonObject(rawText: string): Record<string, unknown> | null {
 
 /**
  * Validate and enrich an LLM's JSON response against Prumo's deterministic domain engine
- * so financial math, tags, cards, and bill matches are always accurate and grounded.
+ * so financial math, tags, cards, bill matches, and app settings are always accurate and safe.
  */
 export function parseAiChatStructuredResponse(
   rawText: string,
@@ -1907,6 +2225,29 @@ export function parseAiChatStructuredResponse(
     typeof parsed.message === 'string' && parsed.message.trim()
       ? parsed.message.trim().slice(0, 1000)
       : '';
+
+  if (intent === 'change_setting') {
+    const normalized = normalizeLlmSettingChanges(parsed.settingChanges, ctx);
+    const changes = normalized.length > 0 ? normalized : parseAppSettingsIntent(llmMessage, ctx);
+    if (changes.length > 0) {
+      return {
+        intent: 'change_setting',
+        message:
+          llmMessage && !hasNumericOrCurrencyClaim(llmMessage)
+            ? llmMessage
+            : formatSettingChangesReply(changes, lang),
+        drafts: [],
+        settingChanges: changes,
+        requiresConfirmation: false,
+      };
+    }
+    return {
+      intent: 'help',
+      message: llmMessage || buildHelpMessage(lang),
+      drafts: [],
+      requiresConfirmation: false,
+    };
+  }
 
   if (intent === 'safe_to_spend') {
     const safeToSpend = computeSafeToSpendToday(ctx);

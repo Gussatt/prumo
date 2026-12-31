@@ -772,6 +772,74 @@ describe('buildAiChatSystemPrompt & parseAiChatStructuredResponse', () => {
       tagId: 'tag-transport',
       tagName: 'Transporte',
     });
+
+    const parsedSetting = parseAiChatStructuredResponse(
+      JSON.stringify({
+        intent: 'change_setting',
+        message: 'Atualizando sua aparência.',
+        settingChanges: [
+          { key: 'theme', value: 'dark' },
+          { key: 'colorScheme', value: 'cobalt' },
+          { key: 'privacy', value: true },
+          { key: 'dailyDivisor', value: 99 },
+          { key: 'tagBudget', tagName: 'Alimentação', limit: 750 },
+        ],
+      }),
+      ctx,
+    );
+    expect(parsedSetting.intent).toBe('change_setting');
+    expect(parsedSetting.settingChanges).toEqual([
+      { key: 'theme', value: 'dark' },
+      { key: 'colorScheme', value: 'cobalt' },
+      { key: 'privacy', value: true },
+      { key: 'tagBudget', tagId: 'tag-food', tagName: 'Alimentação', limit: 750 },
+    ]);
+  });
+
+  it('handles offline PT/EN app setting commands without false positives on purchases', () => {
+    const ctx = makeContext();
+
+    const ptRes = runLocalAssistantTurn(
+      'Coloca no modo escuro, ativa privacidade e muda idioma pra inglês',
+      ctx,
+    );
+    expect(ptRes.intent).toBe('change_setting');
+    expect(ptRes.settingChanges).toEqual([
+      { key: 'theme', value: 'dark' },
+      { key: 'language', value: 'en' },
+      { key: 'privacy', value: true },
+    ]);
+
+    expect(runLocalAssistantTurn('muda a paleta pra framboesa', ctx).settingChanges).toEqual([
+      { key: 'colorScheme', value: 'berry' },
+    ]);
+    expect(runLocalAssistantTurn('ajusta divisor diário pra 31', ctx).settingChanges).toEqual([
+      { key: 'dailyDivisor', value: 31 },
+    ]);
+    expect(runLocalAssistantTurn('ativa modo compacto', ctx).settingChanges).toEqual([
+      { key: 'compactDays', value: true },
+    ]);
+    expect(runLocalAssistantTurn('desativa modo compacto', ctx).settingChanges).toEqual([
+      { key: 'compactDays', value: false },
+    ]);
+    expect(runLocalAssistantTurn('muda meu nome pra Gustavo', ctx).settingChanges).toEqual([
+      { key: 'userName', value: 'Gustavo' },
+    ]);
+
+    expect(
+      runLocalAssistantTurn('define limite de 600 pra Alimentação', ctx).settingChanges,
+    ).toEqual([{ key: 'tagBudget', tagId: 'tag-food', tagName: 'Alimentação', limit: 600 }]);
+    expect(
+      runLocalAssistantTurn('set Transporte budget to 450', { ...ctx, language: 'en' })
+        .settingChanges,
+    ).toEqual([{ key: 'tagBudget', tagId: 'tag-transport', tagName: 'Transporte', limit: 450 }]);
+
+    expect(runLocalAssistantTurn('mostra meus saldos', ctx).settingChanges).toEqual([
+      { key: 'privacy', value: false },
+    ]);
+
+    expect(runLocalAssistantTurn('gastei 50 no mercado', ctx).intent).toBe('add_purchase');
+    expect(runLocalAssistantTurn('comprei capa tema escuro 45', ctx).intent).toBe('add_purchase');
   });
 
   it('guards against index-desync, bad types, 0.004, prototype keys, unknown card/tag, and hallucinated numbers', () => {
