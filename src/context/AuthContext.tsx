@@ -12,12 +12,9 @@ import * as ExpoLinking from 'expo-linking';
 import type { Session, User } from '@supabase/supabase-js';
 import { authSessionStorage, supabase, isSupabaseConfigured } from '../lib/supabase';
 import { db, dbEvents } from '../db/db';
-import { runCloudSync } from '../services/syncAdapters';
+import { runCloudSync, runDirtyCloudPush } from '../services/syncAdapters';
 import type { SyncResult } from '../services/sync';
-import {
-  createAutoSyncScheduler,
-  type AutoSyncScheduler,
-} from '../utils/autoSyncScheduler';
+import { createSyncScheduler, type SyncScheduler } from '../utils/syncScheduler';
 import {
   claimAuthRedirectUrl,
   isRecoveryRedirectUrl,
@@ -122,9 +119,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const rateLimiter = useRef(getSharedAuthRateLimiter(AUTH_RATE_LIMIT_STORAGE_KEY));
   const signupRateLimiter = useRef(getSharedAuthRateLimiter(SIGNUP_RATE_LIMIT_STORAGE_KEY));
-  const isSyncingRef = useRef(false);
-  const authGenRef = useRef(0);
-  const pendingSyncUserRef = useRef<string | null>(null);
+  const syncSchedulerRef = useRef<SyncScheduler | null>(null);
   const processedUrlsRef = useRef<Set<string>>(new Set());
   const activeRedirectsRef = useRef(0);
   const rememberMeRef = useRef<boolean>(rememberMe);
@@ -133,49 +128,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const pendingWebRecoveryRef = useRef<boolean>(
     INITIAL_WEB_RECOVERY || hasLiveWebRecoveryUrl()
   );
-  const autoSyncSchedulerRef = useRef<AutoSyncScheduler | null>(null);
 
   rememberMeRef.current = rememberMe;
   sessionRef.current = session;
 
   const loading = sessionLoading || redirectLoading;
-
-  const syncNowForUser = useCallback(async (userId: string): Promise<SyncResult | null> => {
-    if (!isSupabaseConfigured) return null;
-    if (isSyncingRef.current) {
-      pendingSyncUserRef.current = userId;
-      return null;
-    }
-    const execute = async (targetUserId: string): Promise<SyncResult | null> => {
-      const gen = authGenRef.current;
-      isSyncingRef.current = true;
-      setSyncState('syncing');
-      setSyncError(null);
-      autoSyncSchedulerRef.current?.beginRemoteApply();
-      try {
-        const result = await runCloudSync(targetUserId);
-        if (gen !== authGenRef.current) return null;
-        setLastSyncedAt(result.syncedAt);
-        setSyncState('synced');
-        return result;
-      } catch (err: unknown) {
-        if (gen !== authGenRef.current) return null;
-        const message = err instanceof Error && err.message ? err.message : 'Sync failed';
-        setSyncError(message);
-        setSyncState('error');
-        return null;
-      } finally {
-        autoSyncSchedulerRef.current?.endRemoteApply();
-        isSyncingRef.current = false;
-        const queuedUserId = pendingSyncUserRef.current;
-        pendingSyncUserRef.current = null;
-        if (queuedUserId && gen === authGenRef.current) {
-          void execute(queuedUserId);
-        }
-      }
-    };
-    return execute(userId);
-  }, []);
 
   useEffect(() => {
     void rateLimiter.current.hydrateFromAsyncStorage();
@@ -202,29 +159,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const client = supabase;
 
-    const scheduler = createAutoSyncScheduler({
-      debounceMs: 2500,
-      maxBackoffMs: 60000,
-      onTrigger: async () => {
-        const uid = sessionRef.current?.user?.id;
-        if (!uid || !isSupabaseConfigured) return true;
-        if (isSyncingRef.current) {
-          pendingSyncUserRef.current = uid;
-          return true;
+    const scheduler = createSyncScheduler({
+      runFullSync: runCloudSync,
+      runDirtyPush: runDirtyCloudPush,
+      isOnline: () =>
+        Platform.OS !== 'web' || typeof navigator === 'undefined' || navigator.onLine !== false,
+      onStateChange: (snapshot) => {
+        if (!mounted) return;
+        setSyncState(snapshot.state);
+        if (snapshot.lastSyncedAt !== undefined) {
+          setLastSyncedAt(snapshot.lastSyncedAt);
         }
-        const res = await syncNowForUser(uid);
-        return res !== null || sessionRef.current?.user?.id !== uid;
+        if (snapshot.error !== undefined) {
+          setSyncError(snapshot.error);
+        }
       },
     });
-    autoSyncSchedulerRef.current = scheduler;
+    syncSchedulerRef.current = scheduler;
 
-    const dbSub = dbEvents.subscribe((changedTables) => {
-      if (!sessionRef.current?.user?.id) return;
-      if (changedTables?.has('transactions')) {
-        scheduler.notifyImmediateMutation();
-      } else {
-        scheduler.notifyLocalMutation();
-      }
+    // Global auto-sync listener: ignores sync-originated writes and local-only config keys
+    const dbSub = dbEvents.subscribe((changedTables, origin) => {
+      if (origin !== 'local') return;
+      scheduler.onLocalChange(changedTables, {
+        immediate: Boolean(changedTables?.has('transactions')),
+      });
     });
 
     const handleNativeRedirectUrl = async (rawUrl: string | null | undefined): Promise<void> => {
@@ -305,12 +263,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       if (nextSession?.user?.id) {
-        void syncNowForUser(nextSession.user.id);
+        scheduler.setUser(nextSession.user.id);
+        if (event === 'SIGNED_IN') {
+          void scheduler.requestFullSync({ force: true, reason: 'signin' });
+        } else if (event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') {
+          void scheduler.requestFullSync({ reason: 'resume' });
+        }
       } else {
-        authGenRef.current += 1;
-        pendingSyncUserRef.current = null;
-        setSyncState('idle');
-        setSyncError(null);
+        scheduler.setUser(null);
       }
     });
 
@@ -331,7 +291,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setIsPasswordRecovery(true);
         }
         if (data.session?.user?.id) {
-          void syncNowForUser(data.session.user.id);
+          scheduler.setUser(data.session.user.id);
+          void scheduler.requestFullSync({ reason: 'resume' });
         }
       })
       .catch(() => {});
@@ -356,7 +317,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           })
         : null;
 
-    // Foreground/resume/online token auto-refresh keeps remembered sessions alive
+    // Foreground/resume/online token auto-refresh & cloud sync
     let cleanupResume: () => void = () => {};
     if (Platform.OS !== 'web') {
       if (AppState.currentState === 'active') {
@@ -365,13 +326,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const appStateSub = AppState.addEventListener('change', (nextState) => {
         if (nextState === 'active') {
           void client.auth.startAutoRefresh();
-          if (sessionRef.current?.user?.id) {
-            scheduler.notifyReconnect();
-          }
+          void scheduler.onForeground();
         } else {
-          if (sessionRef.current?.user?.id) {
-            scheduler.flushPending();
-          }
+          scheduler.flushPending();
           void client.auth.stopAutoRefresh();
         }
       });
@@ -383,13 +340,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const handleWebResume = () => {
         if (!mounted) return;
         if (document.visibilityState === 'hidden') {
-          if (sessionRef.current?.user?.id) {
-            scheduler.flushPending();
-          }
+          scheduler.flushPending();
           return;
         }
         if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
         void client.auth.startAutoRefresh();
+        void scheduler.onForeground();
         const now = Date.now();
         if (now - lastResumeRefreshRef.current < RESUME_REFRESH_THROTTLE_MS) return;
         const activeSession = sessionRef.current;
@@ -400,9 +356,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
 
       const handleWebOnline = () => {
-        handleWebResume();
-        if (mounted && sessionRef.current?.user?.id) {
-          scheduler.notifyReconnect();
+        if (!mounted) return;
+        void client.auth.startAutoRefresh();
+        void scheduler.onOnline();
+        const now = Date.now();
+        if (now - lastResumeRefreshRef.current < RESUME_REFRESH_THROTTLE_MS) return;
+        const activeSession = sessionRef.current;
+        if (activeSession && shouldRefreshSessionOnResume(activeSession.expires_at, now)) {
+          lastResumeRefreshRef.current = now;
+          void client.auth.refreshSession().catch(() => {});
         }
       };
 
@@ -421,14 +383,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       mounted = false;
       dbSub.unsubscribe();
       scheduler.dispose();
-      if (autoSyncSchedulerRef.current === scheduler) {
-        autoSyncSchedulerRef.current = null;
-      }
+      syncSchedulerRef.current = null;
       listener.subscription.unsubscribe();
       urlSubscription?.remove();
       cleanupResume();
     };
-  }, [syncNowForUser]);
+  }, []);
 
   const setRememberMe = useCallback(async (value: boolean): Promise<void> => {
     const nextValue = Boolean(value);
@@ -733,8 +693,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const signOut = useCallback(async () => {
-    authGenRef.current += 1;
-    pendingSyncUserRef.current = null;
+    syncSchedulerRef.current?.setUser(null);
     pendingWebRecoveryRef.current = false;
     setIsPasswordRecovery(false);
     if (!rememberMeRef.current) {
@@ -765,8 +724,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (error) {
         return { ok: false, error: mapSupabaseAuthErrorCode(error.message) };
       }
-      authGenRef.current += 1;
-      pendingSyncUserRef.current = null;
+      syncSchedulerRef.current?.setUser(null);
       pendingWebRecoveryRef.current = false;
       setIsPasswordRecovery(false);
       setRememberedEmailState('');
@@ -777,6 +735,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setSession(null);
       setSyncState('idle');
       setLastSyncedAt(null);
+      setSyncError(null);
       return { ok: true };
     } catch {
       return { ok: false, error: 'auth.generic_error' };
@@ -784,9 +743,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [session]);
 
   const syncNow = useCallback(async (): Promise<SyncResult | null> => {
-    if (!session?.user?.id) return null;
-    return syncNowForUser(session.user.id);
-  }, [session, syncNowForUser]);
+    if (!session?.user?.id || !syncSchedulerRef.current) return null;
+    syncSchedulerRef.current.setUser(session.user.id);
+    return syncSchedulerRef.current.requestFullSync({ force: true, reason: 'manual' });
+  }, [session]);
 
   const value = useMemo<AuthContextType>(
     () => ({

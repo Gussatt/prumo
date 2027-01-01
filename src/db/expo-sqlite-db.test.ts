@@ -25,7 +25,7 @@ vi.mock('expo-sqlite', () => ({
   openDatabaseAsync: vi.fn().mockRejectedValue(new Error('force WebStorageSQLFallback in test')),
 }));
 
-import { db, dbEvents, setConfigValue } from './expo-sqlite-db';
+import { db, dbEvents, runWithSyncWriteOrigin, setConfigValue } from './expo-sqlite-db';
 
 describe('SheetingSQLiteDB withTransactionAsync event emission', () => {
   beforeEach(async () => {
@@ -91,9 +91,9 @@ describe('SheetingSQLiteDB withTransactionAsync event emission', () => {
       await db.clearAllLocalData();
 
       expect(globalListener).toHaveBeenCalledTimes(1);
-      expect(globalListener).toHaveBeenCalledWith(undefined);
+      expect(globalListener).toHaveBeenCalledWith(undefined, 'local_only');
       expect(txListener).toHaveBeenCalledTimes(1);
-      expect(txListener).toHaveBeenCalledWith(undefined);
+      expect(txListener).toHaveBeenCalledWith(undefined, 'local_only');
     } finally {
       subGlobal.unsubscribe();
       subTx.unsubscribe();
@@ -118,11 +118,11 @@ describe('SheetingSQLiteDB withTransactionAsync event emission', () => {
       });
 
       expect(globalListener).toHaveBeenCalledTimes(1);
-      expect(globalListener).toHaveBeenCalledWith(undefined);
+      expect(globalListener).toHaveBeenCalledWith(undefined, 'local');
       expect(txListener).toHaveBeenCalledTimes(1);
-      expect(txListener).toHaveBeenCalledWith(undefined);
+      expect(txListener).toHaveBeenCalledWith(undefined, 'local');
       expect(tagsListener).toHaveBeenCalledTimes(1);
-      expect(tagsListener).toHaveBeenCalledWith(undefined);
+      expect(tagsListener).toHaveBeenCalledWith(undefined, 'local');
     } finally {
       subGlobal.unsubscribe();
       subTx.unsubscribe();
@@ -225,9 +225,9 @@ describe('SheetingSQLiteDB withTransactionAsync event emission', () => {
       });
 
       expect(globalListener).toHaveBeenCalledTimes(1);
-      expect(globalListener).toHaveBeenCalledWith(undefined);
+      expect(globalListener).toHaveBeenCalledWith(undefined, 'local');
       expect(txListener).toHaveBeenCalledTimes(1);
-      expect(txListener).toHaveBeenCalledWith(undefined);
+      expect(txListener).toHaveBeenCalledWith(undefined, 'local');
     } finally {
       subGlobal.unsubscribe();
       subTx.unsubscribe();
@@ -410,15 +410,50 @@ describe('SheetingSQLiteDB withTransactionAsync event emission', () => {
       ]);
 
       expect(globalListener).toHaveBeenCalledTimes(1);
-      expect(globalListener).toHaveBeenCalledWith(undefined);
+      expect(globalListener).toHaveBeenCalledWith(undefined, 'local');
       expect(txListener).toHaveBeenCalledTimes(1);
-      expect(txListener).toHaveBeenCalledWith(undefined);
+      expect(txListener).toHaveBeenCalledWith(undefined, 'local');
       expect(tagsListener).toHaveBeenCalledTimes(1);
-      expect(tagsListener).toHaveBeenCalledWith(undefined);
+      expect(tagsListener).toHaveBeenCalledWith(undefined, 'local');
     } finally {
       subGlobal.unsubscribe();
       subTx.unsubscribe();
       subTags.unsubscribe();
+    }
+  });
+
+  it('tags dbEvents origin as local, sync, or local_only accurately', async () => {
+    const events: Array<{ tables: string[] | undefined; origin: string | undefined }> = [];
+    const sub = dbEvents.subscribe((changed, origin) => {
+      events.push({ tables: changed ? Array.from(changed) : undefined, origin });
+    });
+
+    try {
+      await db.exec(
+        'INSERT INTO tags (id, name, color, updated_at, deleted_at) VALUES (?, ?, ?, ?, NULL)',
+        ['tag-origin-local', 'Local', '#457753', '2027-01-01T12:00:00.000Z'],
+      );
+      await runWithSyncWriteOrigin(async () => {
+        await db.exec(
+          'INSERT INTO tags (id, name, color, updated_at, deleted_at) VALUES (?, ?, ?, ?, NULL)',
+          ['tag-origin-sync', 'Sync', '#457753', '2027-01-01T12:00:00.000Z'],
+        );
+      });
+      await setConfigValue('onboarding_seen', '1');
+      await setConfigValue('daily_divisor', '20');
+      await runWithSyncWriteOrigin(async () => {
+        await setConfigValue('onboarding_seen', '1');
+      });
+
+      expect(events).toEqual([
+        { tables: ['tags'], origin: 'local' },
+        { tables: ['tags'], origin: 'sync' },
+        { tables: ['config'], origin: 'local_only' },
+        { tables: ['config'], origin: 'local' },
+        { tables: ['config'], origin: 'sync' },
+      ]);
+    } finally {
+      sub.unsubscribe();
     }
   });
 });
