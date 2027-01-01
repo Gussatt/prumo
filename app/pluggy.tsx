@@ -13,6 +13,7 @@ import {
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
+  AlertTriangle,
   ArrowLeft,
   Check,
   ChevronDown,
@@ -20,12 +21,14 @@ import {
   CreditCard as CardIcon,
   ExternalLink,
   Landmark,
+  Layers,
   Lock,
   Plus,
   RefreshCw,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react-native';
-import type { Transaction } from '../src/db/db';
+import { db, setConfigValue, type Transaction } from '../src/db/db';
 import { useAppTheme } from '../src/styles/theme';
 import { useAuth } from '../src/context/AuthContext';
 import { useFinanceData } from '../src/context/FinanceDataContext';
@@ -64,10 +67,41 @@ import {
   type PluggySyncRangeDays,
   type StoredPluggyItem,
 } from '../src/utils/pluggyPassport';
+import {
+  PLUGGY_ACCOUNTS_SNAPSHOT_CONFIG_KEY,
+  buildPluggyAccountsSnapshot,
+  classifyPluggyTransaction,
+  detectCrossAccountMirrorPairs,
+  detectDuplicatePluggyItems,
+  inferPluggyBankName,
+  parsePluggyAccountsSnapshot,
+  resolvePluggyCategoryHintToTagName,
+  runWithConcurrency,
+  type PluggyAccountsSnapshotV1,
+  type PluggyTxClassification,
+} from '../src/utils/pluggySmart';
 
 type PreviewFilter = 'all' | 'new' | 'duplicates';
+type PreviewMode = 'none' | 'single' | 'batch';
+
+interface FetchedAccountBundle {
+  account: PluggyAccountSummary;
+  bankName: string;
+  cardId: string | null;
+  transactions: PluggyRawTransaction[];
+  truncated: boolean;
+}
+
+interface SmartPreviewItem extends BankImportPreviewItem {
+  accountId: string;
+  inferredBankName: string;
+  classification: PluggyTxClassification;
+  isMirrorPair: boolean;
+  isShielded: boolean;
+}
 
 const OUTFLOW_OPTIONS: ('daily' | 'expense')[] = ['daily', 'expense'];
+const BATCH_FETCH_CONCURRENCY = 2;
 
 function formatSyncTime(iso: string | null, language: 'pt' | 'en'): string {
   if (!iso) return '';
@@ -83,6 +117,35 @@ function formatSyncTime(iso: string | null, language: 'pt' | 'en'): string {
   } catch {
     return iso.slice(0, 16);
   }
+}
+
+function snapshotToSyncedItems(snap: PluggyAccountsSnapshotV1): PluggyItemSummary[] {
+  return snap.items.map((item) => ({
+    id: item.id,
+    status: item.status,
+    executionStatus: item.executionStatus ?? null,
+    connector: item.connectorName
+      ? { id: 0, name: item.connectorName }
+      : null,
+    lastUpdatedAt: item.lastUpdatedAt ?? null,
+    consentExpiresAt: item.consentExpiresAt ?? null,
+  }));
+}
+
+function snapshotToAccounts(snap: PluggyAccountsSnapshotV1): PluggyAccountSummary[] {
+  return snap.accounts.map((acc) => ({
+    id: acc.id,
+    itemId: acc.itemId,
+    type: acc.type,
+    subtype: acc.subtype ?? null,
+    number: acc.number ?? null,
+    name: acc.name,
+    marketingName: acc.marketingName ?? null,
+    balance: acc.balance,
+    currencyCode: acc.currencyCode,
+    updatedAt: acc.updatedAt ?? null,
+    creditData: acc.creditData ?? null,
+  }));
 }
 
 export default function PluggyPassportScreen() {
@@ -107,6 +170,8 @@ export default function PluggyPassportScreen() {
 
   const [syncedItems, setSyncedItems] = useState<PluggyItemSummary[]>([]);
   const [accounts, setAccounts] = useState<PluggyAccountSummary[]>([]);
+  const [snapshot, setSnapshot] = useState<PluggyAccountsSnapshotV1 | null>(null);
+  const [isShowingCachedSnapshot, setIsShowingCachedSnapshot] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -114,20 +179,37 @@ export default function PluggyPassportScreen() {
   const [rangeDays, setRangeDays] = useState<PluggySyncRangeDays>(30);
   const [includePending, setIncludePending] = useState(false);
   const [defaultOutflowType, setDefaultOutflowType] = useState<'daily' | 'expense'>('daily');
+  const [previewMode, setPreviewMode] = useState<PreviewMode>('none');
   const [selectedAccount, setSelectedAccount] = useState<PluggyAccountSummary | null>(null);
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
-  const [rawTransactions, setRawTransactions] = useState<PluggyRawTransaction[]>([]);
+  const [fetchedBundles, setFetchedBundles] = useState<FetchedAccountBundle[]>([]);
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
+  const [batchFailedCount, setBatchFailedCount] = useState(0);
+  const [batchSkippedDupesCount, setBatchSkippedDupesCount] = useState(0);
+  const [isBatchFetching, setIsBatchFetching] = useState(false);
   const [knownRefs, setKnownRefs] = useState<Record<string, string>>({});
-  const [txTruncated, setTxTruncated] = useState(false);
   const [isFetchingTx, setIsFetchingTx] = useState(false);
   const [previewFilter, setPreviewFilter] = useState<PreviewFilter>('all');
   const [selectionOverrides, setSelectionOverrides] = useState<Record<string, boolean>>({});
   const [isImporting, setIsImporting] = useState(false);
   const importingRef = useRef(false);
 
-  const dangerColor = isDark ? '#FB7185' : '#BE123C';
-  const okColor = isDark ? '#34D399' : '#047857';
-  const warnColor = isDark ? '#FBBF24' : '#B45309';
+  const dangerBase = isDark ? '#FB7185' : '#BE123C';
+  const okBase = isDark ? '#34D399' : '#047857';
+  const warnBase = isDark ? '#FBBF24' : '#B45309';
+
+  const dangerColor = useMemo(
+    () => ensureBadgeTextTone(dangerBase, colors.cardBg, isDark),
+    [colors.cardBg, dangerBase, isDark],
+  );
+  const okColor = useMemo(
+    () => ensureBadgeTextTone(okBase, colors.cardBg, isDark),
+    [colors.cardBg, isDark, okBase],
+  );
+  const warnColor = useMemo(
+    () => ensureBadgeTextTone(warnBase, colors.cardBg, isDark),
+    [colors.cardBg, isDark, warnBase],
+  );
 
   const formatError = useCallback(
     (err: unknown): string => {
@@ -142,19 +224,54 @@ export default function PluggyPassportScreen() {
     [t],
   );
 
-  // Load local item IDs and server status strictly for the authorized owner.
+  const persistSnapshot = useCallback(
+    async (
+      nextItems: readonly PluggyItemSummary[],
+      nextAccounts: readonly PluggyAccountSummary[],
+      nextStoredItems: readonly StoredPluggyItem[],
+      nextSyncedAt: string,
+    ) => {
+      const nextSnap = buildPluggyAccountsSnapshot(
+        nextItems,
+        nextAccounts,
+        nextStoredItems,
+        nextSyncedAt,
+      );
+      setSnapshot(nextSnap);
+      try {
+        await setConfigValue(PLUGGY_ACCOUNTS_SNAPSHOT_CONFIG_KEY, JSON.stringify(nextSnap));
+      } catch {
+        // Ignore non-fatal local snapshot cache write errors.
+      }
+    },
+    [],
+  );
+
+  // Load local item IDs, offline cached accounts snapshot, and server status strictly for owner.
   useEffect(() => {
     if (authLoading || !isOwner) return;
     let cancelled = false;
     (async () => {
       try {
-        const [localItems, refs] = await Promise.all([
+        const [localItems, refs, snapRows] = await Promise.all([
           loadStoredPluggyItems(),
           loadImportedStatementRefs(),
+          db.query<{ value: string }>(
+            'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
+            [PLUGGY_ACCOUNTS_SNAPSHOT_CONFIG_KEY],
+          ),
         ]);
         if (!cancelled) {
           setStoredItems(localItems);
           setKnownRefs(refs);
+          const parsedSnap = parsePluggyAccountsSnapshot(snapRows[0]?.value);
+          if (parsedSnap) {
+            setSnapshot(parsedSnap);
+            setSyncedItems((prev) => (prev.length > 0 ? prev : snapshotToSyncedItems(parsedSnap)));
+            setAccounts((prev) => (prev.length > 0 ? prev : snapshotToAccounts(parsedSnap)));
+            setLastSyncedAt((prev) => prev ?? parsedSnap.syncedAt);
+            setIsShowingCachedSnapshot(true);
+          }
         }
       } catch {
         // Ignore initial local read errors cleanly.
@@ -181,6 +298,43 @@ export default function PluggyPassportScreen() {
     };
   }, [authLoading, formatError, isOwner]);
 
+  const duplicateInfo = useMemo(
+    () => detectDuplicatePluggyItems(syncedItems, accounts),
+    [accounts, syncedItems],
+  );
+
+  const duplicateItemSet = useMemo(
+    () => new Set(duplicateInfo.duplicateItemIds.map((id) => id.toLowerCase())),
+    [duplicateInfo.duplicateItemIds],
+  );
+
+  const inferredBankByItemId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of storedItems) {
+      const idLower = entry.itemId.toLowerCase();
+      const synced = syncedItems.find((it) => it.id.toLowerCase() === idLower);
+      const itemAccounts = accounts.filter((acc) => acc.itemId.toLowerCase() === idLower);
+      map.set(idLower, inferPluggyBankName(synced, itemAccounts, entry.nickname));
+    }
+    return map;
+  }, [accounts, storedItems, syncedItems]);
+
+  const nonDuplicateAccounts = useMemo(
+    () => accounts.filter((acc) => !duplicateItemSet.has(acc.itemId.toLowerCase())),
+    [accounts, duplicateItemSet],
+  );
+
+  const activeTotals = useMemo(() => {
+    if (snapshot) return snapshot;
+    if (accounts.length === 0) return null;
+    return buildPluggyAccountsSnapshot(
+      syncedItems,
+      accounts,
+      storedItems,
+      lastSyncedAt ?? new Date().toISOString(),
+    );
+  }, [accounts, lastSyncedAt, snapshot, storedItems, syncedItems]);
+
   const handleSyncAll = useCallback(
     async (itemsOverride?: StoredPluggyItem[]) => {
       if (!isOwner) return;
@@ -195,14 +349,16 @@ export default function PluggyPassportScreen() {
         setSyncedItems(res.items);
         setAccounts(res.accounts);
         setLastSyncedAt(res.syncedAt);
+        setIsShowingCachedSnapshot(false);
         setServerConfigured(true);
+        await persistSnapshot(res.items, res.accounts, targetItems, res.syncedAt);
       } catch (err) {
         setStatusError(formatError(err));
       } finally {
         setIsSyncing(false);
       }
     },
-    [formatError, isOwner, storedItems],
+    [formatError, isOwner, persistSnapshot, storedItems],
   );
 
   const handleAddItem = useCallback(async () => {
@@ -238,17 +394,34 @@ export default function PluggyPassportScreen() {
 
   const handleRemoveItem = useCallback(
     async (itemId: string) => {
-      const nextItems = storedItems.filter((item) => item.itemId !== itemId);
+      const targetLower = itemId.toLowerCase();
+      const nextItems = storedItems.filter((item) => item.itemId.toLowerCase() !== targetLower);
+      const nextSyncedItems = syncedItems.filter((item) => item.id.toLowerCase() !== targetLower);
+      const nextAccounts = accounts.filter((acc) => acc.itemId.toLowerCase() !== targetLower);
+
       setStoredItems(nextItems);
-      setSyncedItems((prev) => prev.filter((item) => item.id.toLowerCase() !== itemId));
-      setAccounts((prev) => prev.filter((acc) => acc.itemId.toLowerCase() !== itemId));
-      if (selectedAccount && selectedAccount.itemId.toLowerCase() === itemId) {
+      setSyncedItems(nextSyncedItems);
+      setAccounts(nextAccounts);
+
+      if (selectedAccount && selectedAccount.itemId.toLowerCase() === targetLower) {
         setSelectedAccount(null);
-        setRawTransactions([]);
+        setPreviewMode('none');
+        setFetchedBundles([]);
+      } else {
+        setFetchedBundles((prev) =>
+          prev.filter((bundle) => bundle.account.itemId.toLowerCase() !== targetLower),
+        );
       }
+
       await saveStoredPluggyItems(nextItems);
+      await persistSnapshot(
+        nextSyncedItems,
+        nextAccounts,
+        nextItems,
+        lastSyncedAt ?? new Date().toISOString(),
+      );
     },
-    [selectedAccount, storedItems],
+    [accounts, lastSyncedAt, persistSnapshot, selectedAccount, storedItems, syncedItems],
   );
 
   const handleUseServerItems = useCallback(async () => {
@@ -271,9 +444,16 @@ export default function PluggyPassportScreen() {
       if (!isOwner) return;
       const days = overrideDays ?? rangeDays;
       const { dateFrom, dateTo } = computePluggyDateRange(days);
+      const suggestedCard = suggestCreditCardForPluggyAccount(account, creditCards);
+      const bankName =
+        inferredBankByItemId.get(account.itemId.toLowerCase()) ??
+        inferPluggyBankName(null, [account]);
 
+      setPreviewMode('single');
       setSelectedAccount(account);
-      setSelectedCardId(suggestCreditCardForPluggyAccount(account, creditCards));
+      setSelectedCardId(suggestedCard);
+      setBatchFailedCount(0);
+      setBatchSkippedDupesCount(0);
       setSelectionOverrides({});
       setPreviewFilter('all');
       setIsFetchingTx(true);
@@ -289,83 +469,277 @@ export default function PluggyPassportScreen() {
           loadImportedStatementRefs(),
         ]);
         setKnownRefs(refs);
-        setRawTransactions(txRes.transactions);
-        setTxTruncated(txRes.truncated);
+        setFetchedBundles([
+          {
+            account,
+            bankName,
+            cardId: suggestedCard,
+            transactions: txRes.transactions,
+            truncated: txRes.truncated,
+          },
+        ]);
       } catch (err) {
-        setRawTransactions([]);
-        setTxTruncated(false);
+        setFetchedBundles([]);
         setStatusError(formatError(err));
       } finally {
         setIsFetchingTx(false);
       }
     },
-    [creditCards, formatError, isOwner, rangeDays],
+    [creditCards, formatError, inferredBankByItemId, isOwner, rangeDays],
   );
 
-  const mappedStatement = useMemo(() => {
-    if (!selectedAccount) return null;
-    return mapPluggyTransactionsToStatementResult(selectedAccount, rawTransactions, {
-      includePending,
-      defaultOutflowType,
-      creditCardId: selectedCardId,
-    });
-  }, [defaultOutflowType, includePending, rawTransactions, selectedAccount, selectedCardId]);
+  const handleBatchSyncAll = useCallback(
+    async (overrideDays?: PluggySyncRangeDays) => {
+      if (!isOwner || nonDuplicateAccounts.length === 0) return;
+      const days = overrideDays ?? rangeDays;
+      const { dateFrom, dateTo } = computePluggyDateRange(days);
 
-  const expandedKnownRefs = useMemo(() => {
-    if (!mappedStatement) return knownRefs;
-    const out: Record<string, string> = { ...knownRefs };
-    for (const [primary, fallback] of Object.entries(mappedStatement.fallbackExternalIds)) {
-      if (!out[primary] && knownRefs[fallback]) {
-        out[primary] = knownRefs[fallback];
+      setPreviewMode('batch');
+      setSelectedAccount(null);
+      setSelectedCardId(null);
+      setSelectionOverrides({});
+      setPreviewFilter('all');
+      setBatchFailedCount(0);
+      setBatchSkippedDupesCount(duplicateInfo.duplicateItemIds.length);
+      setBatchProgress({ done: 0, total: nonDuplicateAccounts.length });
+      setIsBatchFetching(true);
+      setIsFetchingTx(true);
+      setStatusError(null);
+
+      try {
+        const refs = await loadImportedStatementRefs();
+        setKnownRefs(refs);
+
+        let doneCount = 0;
+        let failCount = 0;
+
+        const results = await runWithConcurrency(
+          nonDuplicateAccounts,
+          BATCH_FETCH_CONCURRENCY,
+          async (account): Promise<FetchedAccountBundle | null> => {
+            try {
+              const txRes = await fetchPluggyAccountTransactions({
+                accountId: account.id,
+                dateFrom,
+                dateTo,
+              });
+              const bankName =
+                inferredBankByItemId.get(account.itemId.toLowerCase()) ??
+                inferPluggyBankName(null, [account]);
+              return {
+                account,
+                bankName,
+                cardId: suggestCreditCardForPluggyAccount(account, creditCards),
+                transactions: txRes.transactions,
+                truncated: txRes.truncated,
+              };
+            } catch {
+              failCount += 1;
+              return null;
+            } finally {
+              doneCount += 1;
+              setBatchProgress({ done: doneCount, total: nonDuplicateAccounts.length });
+            }
+          },
+        );
+
+        const validBundles = results.filter(
+          (entry): entry is FetchedAccountBundle => entry !== null,
+        );
+        setFetchedBundles(validBundles);
+        setBatchFailedCount(failCount);
+        if (validBundles.length === 0 && failCount > 0) {
+          setStatusError(t('pluggy.err_generic'));
+        }
+      } catch (err) {
+        setFetchedBundles([]);
+        setStatusError(formatError(err));
+      } finally {
+        setBatchProgress(null);
+        setIsBatchFetching(false);
+        setIsFetchingTx(false);
       }
-    }
-    return out;
-  }, [knownRefs, mappedStatement]);
-
-  const previewItems = useMemo<BankImportPreviewItem[]>(() => {
-    if (!mappedStatement) return [];
-    const { items } = buildBankImportPreview(mappedStatement.result, {
-      existingTransactions,
-      tags,
-      tagKeywords,
+    },
+    [
       creditCards,
-      defaultOutflowType,
-      knownExternalIdToTxId: expandedKnownRefs,
-    });
-    return items.map((item) => {
-      const override = selectionOverrides[item.key];
-      const cardId =
-        item.type === 'credit'
-          ? selectedAccount?.type === 'CREDIT'
-            ? selectedCardId
-            : item.cardId
-          : null;
+      duplicateInfo.duplicateItemIds.length,
+      formatError,
+      inferredBankByItemId,
+      isOwner,
+      nonDuplicateAccounts,
+      rangeDays,
+      t,
+    ],
+  );
+
+  const previewData = useMemo(() => {
+    if (fetchedBundles.length === 0) {
       return {
-        ...item,
-        cardId,
-        selected: override !== undefined ? override : item.selected,
+        items: [] as SmartPreviewItem[],
+        skippedCount: 0,
+        pendingSkippedCount: 0,
+        truncated: false,
+        shieldedCount: 0,
+        feeAlertCount: 0,
+      };
+    }
+
+    let skippedCount = 0;
+    let pendingSkippedCount = 0;
+    let truncated = false;
+
+    const draftItems: Omit<SmartPreviewItem, 'isMirrorPair' | 'isShielded'>[] = [];
+    const seenExternalIdsAcrossBundles = new Set<string>();
+
+    for (const bundle of fetchedBundles) {
+      if (bundle.truncated) truncated = true;
+      const effectiveCardId =
+        previewMode === 'single' && bundle.account.type === 'CREDIT'
+          ? selectedCardId
+          : bundle.cardId;
+
+      const mapped = mapPluggyTransactionsToStatementResult(
+        bundle.account,
+        bundle.transactions,
+        {
+          includePending,
+          defaultOutflowType,
+          creditCardId: effectiveCardId,
+        },
+      );
+
+      skippedCount += mapped.result.skipped.length;
+      pendingSkippedCount += mapped.pendingSkippedCount;
+
+      const expandedRefs: Record<string, string> = { ...knownRefs };
+      for (const [primary, fallback] of Object.entries(mapped.fallbackExternalIds)) {
+        if (!expandedRefs[primary] && knownRefs[fallback]) {
+          expandedRefs[primary] = knownRefs[fallback];
+        }
+      }
+
+      const enrichedRows = mapped.result.rows.map((row) => {
+        const mappedTagName = resolvePluggyCategoryHintToTagName(row.categoryHint, tags);
+        return mappedTagName ? { ...row, categoryHint: mappedTagName } : row;
+      });
+
+      const { items } = buildBankImportPreview(
+        { ...mapped.result, rows: enrichedRows },
+        {
+          existingTransactions,
+          tags,
+          tagKeywords,
+          creditCards,
+          defaultOutflowType,
+          knownExternalIdToTxId: expandedRefs,
+        },
+      );
+
+      items.forEach((item, idx) => {
+        const sourceRow = enrichedRows[idx];
+        const rawTx = sourceRow ? bundle.transactions[sourceRow.rowIndex] : undefined;
+        const classification: PluggyTxClassification = rawTx
+          ? classifyPluggyTransaction(rawTx)
+          : {
+              isSamePersonTransfer: false,
+              isBankFeeAlert: false,
+              feeKind: null,
+              isYieldOrRedemption: false,
+            };
+
+        const uniqueKey = `${bundle.account.id}:${item.key}`;
+        let isDuplicate = item.isDuplicate;
+        let duplicateReason = item.duplicateReason;
+
+        if (!isDuplicate && item.externalId) {
+          if (seenExternalIdsAcrossBundles.has(item.externalId)) {
+            isDuplicate = true;
+            duplicateReason = 'intra_file';
+          } else {
+            seenExternalIdsAcrossBundles.add(item.externalId);
+          }
+        }
+
+        const cardId =
+          item.type === 'credit'
+            ? bundle.account.type === 'CREDIT'
+              ? effectiveCardId
+              : item.cardId
+            : null;
+
+        draftItems.push({
+          ...item,
+          key: uniqueKey,
+          isDuplicate,
+          duplicateReason,
+          cardId,
+          accountId: bundle.account.id,
+          inferredBankName: bundle.bankName,
+          classification,
+        });
+      });
+    }
+
+    const mirrorKeySet = detectCrossAccountMirrorPairs(
+      draftItems.map((row) => ({
+        key: row.key,
+        accountId: row.accountId,
+        dateYmd: row.dateYmd,
+        amount: row.amount,
+        direction: row.direction,
+        externalId: row.externalId,
+      })),
+    );
+
+    let shieldedCount = 0;
+    let feeAlertCount = 0;
+
+    const finalItems: SmartPreviewItem[] = draftItems.map((row) => {
+      const isMirrorPair = mirrorKeySet.has(row.key);
+      const isShielded = row.classification.isSamePersonTransfer || isMirrorPair;
+      if (isShielded) shieldedCount += 1;
+      if (row.classification.isBankFeeAlert) feeAlertCount += 1;
+
+      const defaultSelected = !row.isDuplicate && !row.isBillPayment && !isShielded;
+      const override = selectionOverrides[row.key];
+
+      return {
+        ...row,
+        isMirrorPair,
+        isShielded,
+        selected: override !== undefined ? override : defaultSelected,
       };
     });
+
+    finalItems.sort((a, b) => b.dateYmd.localeCompare(a.dateYmd));
+
+    return {
+      items: finalItems,
+      skippedCount,
+      pendingSkippedCount,
+      truncated,
+      shieldedCount,
+      feeAlertCount,
+    };
   }, [
     creditCards,
     defaultOutflowType,
     existingTransactions,
-    expandedKnownRefs,
-    mappedStatement,
-    selectedAccount?.type,
+    fetchedBundles,
+    includePending,
+    knownRefs,
+    previewMode,
     selectedCardId,
     selectionOverrides,
     tagKeywords,
     tags,
   ]);
 
+  const previewItems = previewData.items;
+
   const summary = useMemo(
-    () =>
-      summarizeBankImportPreview(
-        previewItems,
-        mappedStatement?.result.skipped.length ?? 0,
-      ),
-    [mappedStatement, previewItems],
+    () => summarizeBankImportPreview(previewItems, previewData.skippedCount),
+    [previewData.skippedCount, previewItems],
   );
 
   const filteredPreview = useMemo(() => {
@@ -383,7 +757,9 @@ export default function PluggyPassportScreen() {
     if (summary.selectedCount > 0) {
       for (const item of previewItems) next[item.key] = false;
     } else {
-      for (const item of previewItems) next[item.key] = !item.isDuplicate && !item.isBillPayment;
+      for (const item of previewItems) {
+        next[item.key] = !item.isDuplicate && !item.isBillPayment && !item.isShielded;
+      }
     }
     setSelectionOverrides(next);
   }, [previewItems, summary.selectedCount]);
@@ -486,6 +862,10 @@ export default function PluggyPassportScreen() {
   }
 
   const headerTopPad = Platform.OS === 'web' ? 16 : Math.max(insets.top, 12);
+  const previewHeaderTitle =
+    previewMode === 'batch'
+      ? interpolate(t('pluggy_smart.batch_preview_title'), { count: fetchedBundles.length })
+      : `${t('pluggy.preview_title')} · ${selectedAccount?.marketingName || selectedAccount?.name || ''}`;
 
   return (
     <View style={[styles.container, { backgroundColor: colors.surface }]}>
@@ -547,9 +927,9 @@ export default function PluggyPassportScreen() {
                   {
                     backgroundColor:
                       serverConfigured === true
-                        ? okColor
+                        ? okBase
                         : serverConfigured === false
-                          ? warnColor
+                          ? warnBase
                           : colors.textMuted,
                   },
                 ]}
@@ -574,7 +954,7 @@ export default function PluggyPassportScreen() {
             <View
               style={[
                 styles.errorBanner,
-                { backgroundColor: hexToRgba(dangerColor, 0.1), borderColor: hexToRgba(dangerColor, 0.28) },
+                { backgroundColor: hexToRgba(dangerBase, 0.1), borderColor: hexToRgba(dangerBase, 0.28) },
               ]}
             >
               <Text style={[styles.errorText, { color: dangerColor }]}>{statusError}</Text>
@@ -615,6 +995,99 @@ export default function PluggyPassportScreen() {
             </View>
           ) : null}
         </View>
+
+        {/* Deduplicated Balance Summary & 1-Tap Batch Sync */}
+        {activeTotals && accounts.length > 0 ? (
+          <View style={[styles.card, { backgroundColor: colors.cardBg, borderColor: colors.border }]}>
+            <View style={styles.rowBetween}>
+              <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
+                {t('pluggy_smart.totals_dedup_note')}
+              </Text>
+              {isShowingCachedSnapshot ? (
+                <View
+                  style={[
+                    styles.pill,
+                    {
+                      backgroundColor: hexToRgba(warnBase, 0.14),
+                      borderColor: hexToRgba(warnBase, 0.35),
+                    },
+                  ]}
+                >
+                  <Text style={[styles.pillText, { color: warnColor }]}>
+                    {t('pluggy_smart.cached_snapshot_badge')}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+
+            <View style={styles.totalsGrid}>
+              <View style={[styles.totalBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                <Text style={[styles.metaText, { color: colors.textSecondary }]}>
+                  {t('pluggy_smart.totals_bank')}
+                </Text>
+                <Text
+                  style={[styles.totalValue, { color: colors.textPrimary }]}
+                  accessibilityLabel={`${t('pluggy_smart.totals_bank')}, ${formatMoney(activeTotals.totalBankBalance)}`}
+                >
+                  {formatMoney(activeTotals.totalBankBalance)}
+                </Text>
+              </View>
+              <View style={[styles.totalBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                <Text style={[styles.metaText, { color: colors.textSecondary }]}>
+                  {t('pluggy_smart.totals_credit_owed')}
+                </Text>
+                <Text
+                  style={[styles.totalValue, { color: colors.textPrimary }]}
+                  accessibilityLabel={`${t('pluggy_smart.totals_credit_owed')}, ${formatMoney(activeTotals.totalCreditBalance)}`}
+                >
+                  {formatMoney(activeTotals.totalCreditBalance)}
+                </Text>
+              </View>
+              <View style={[styles.totalBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                <Text style={[styles.metaText, { color: colors.textSecondary }]}>
+                  {t('pluggy_smart.totals_credit_limit')}
+                </Text>
+                <Text
+                  style={[styles.totalValue, { color: okColor }]}
+                  accessibilityLabel={`${t('pluggy_smart.totals_credit_limit')}, ${formatMoney(activeTotals.totalAvailableCreditLimit)}`}
+                >
+                  {formatMoney(activeTotals.totalAvailableCreditLimit)}
+                </Text>
+              </View>
+            </View>
+
+            <Pressable
+              accessibilityRole="button"
+              disabled={isBatchFetching || isFetchingTx || nonDuplicateAccounts.length === 0 || serverConfigured === false}
+              onPress={() => void handleBatchSyncAll()}
+              style={[
+                styles.primaryBtn,
+                {
+                  backgroundColor: colors.brand,
+                  marginTop: 12,
+                  opacity:
+                    isBatchFetching || isFetchingTx || nonDuplicateAccounts.length === 0 || serverConfigured === false
+                      ? 0.5
+                      : 1,
+                },
+              ]}
+            >
+              {isBatchFetching ? (
+                <ActivityIndicator size="small" color={colors.brandOn} />
+              ) : (
+                <Layers size={16} color={colors.brandOn} />
+              )}
+              <Text style={[styles.primaryBtnText, { color: colors.brandOn }]}>
+                {isBatchFetching && batchProgress
+                  ? interpolate(t('pluggy_smart.batch_syncing'), {
+                      done: batchProgress.done,
+                      total: batchProgress.total,
+                    })
+                  : t('pluggy_smart.batch_sync_cta')}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
 
         {/* Connected Banks (Items) */}
         <View style={[styles.card, { backgroundColor: colors.cardBg, borderColor: colors.border }]}>
@@ -657,7 +1130,7 @@ export default function PluggyPassportScreen() {
                 styles.input,
                 {
                   backgroundColor: colors.surface,
-                  borderColor: formError ? dangerColor : colors.border,
+                  borderColor: formError ? dangerBase : colors.border,
                   color: colors.textPrimary,
                 },
               ]}
@@ -729,12 +1202,20 @@ export default function PluggyPassportScreen() {
           ) : (
             <View style={styles.itemsList}>
               {storedItems.map((entry) => {
-                const synced = syncedItems.find(
-                  (it) => it.id.toLowerCase() === entry.itemId.toLowerCase(),
-                );
+                const entryIdLower = entry.itemId.toLowerCase();
+                const synced = syncedItems.find((it) => it.id.toLowerCase() === entryIdLower);
                 const itemAccounts = accounts.filter(
-                  (acc) => acc.itemId.toLowerCase() === entry.itemId.toLowerCase(),
+                  (acc) => acc.itemId.toLowerCase() === entryIdLower,
                 );
+                const displayBankName =
+                  inferredBankByItemId.get(entryIdLower) ??
+                  inferPluggyBankName(synced, itemAccounts, entry.nickname);
+                const rawConnectorName = synced?.connector?.name?.trim() || null;
+                const showRawConnector =
+                  rawConnectorName !== null &&
+                  rawConnectorName.toLowerCase() !== displayBankName.toLowerCase();
+                const isDuplicateItem = Boolean(duplicateInfo.duplicateOfMap[entryIdLower]);
+
                 const consentDays = getConsentDaysRemaining(synced?.consentExpiresAt);
                 const isExpired =
                   synced?.executionStatus === 'USER_AUTHORIZATION_EXPIRED' ||
@@ -759,20 +1240,52 @@ export default function PluggyPassportScreen() {
                     key={entry.itemId}
                     style={[
                       styles.itemBlock,
-                      { backgroundColor: colors.surface, borderColor: colors.border },
+                      {
+                        backgroundColor: colors.surface,
+                        borderColor: isDuplicateItem ? hexToRgba(warnBase, 0.5) : colors.border,
+                        opacity: isDuplicateItem ? 0.85 : 1,
+                      },
                     ]}
                   >
                     <View style={styles.rowBetween}>
                       <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text style={[styles.itemName, { color: colors.textPrimary }]} numberOfLines={1}>
-                          {entry.nickname || synced?.connector?.name || entry.itemId.slice(0, 8)}
-                        </Text>
+                        <View style={styles.titleRow}>
+                          <Text style={[styles.itemName, { color: colors.textPrimary }]} numberOfLines={1}>
+                            {displayBankName}
+                          </Text>
+                          {isDuplicateItem ? (
+                            <View
+                              style={[
+                                styles.pill,
+                                {
+                                  backgroundColor: hexToRgba(warnBase, 0.14),
+                                  borderColor: hexToRgba(warnBase, 0.35),
+                                },
+                              ]}
+                            >
+                              <AlertTriangle size={11} color={warnColor} />
+                              <Text style={[styles.pillText, { color: warnColor }]}>
+                                {t('pluggy_smart.duplicate_badge')}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+                        {showRawConnector ? (
+                          <Text style={[styles.connectorCaption, { color: colors.textMuted }]} numberOfLines={1}>
+                            {rawConnectorName}
+                          </Text>
+                        ) : null}
                         <Text style={[styles.itemMeta, { color: statusColor }]}>
                           {statusLabel}
                           {consentDays !== null && consentDays <= 30 && consentDays > 0
                             ? ` · ${interpolate(t('pluggy.consent_expiring'), { days: consentDays })}`
                             : ''}
                         </Text>
+                        {isDuplicateItem ? (
+                          <Text style={[styles.metaText, { color: warnColor, marginTop: 2 }]}>
+                            {t('pluggy_smart.duplicate_hint')}
+                          </Text>
+                        ) : null}
                       </View>
                       <Pressable
                         accessibilityRole="button"
@@ -794,7 +1307,8 @@ export default function PluggyPassportScreen() {
                               ? t('pluggy.account_savings')
                               : t('pluggy.account_checking');
                           const maskedBalance = formatMoney(acc.balance);
-                          const isSelected = selectedAccount?.id === acc.id;
+                          const isSelected =
+                            previewMode === 'single' && selectedAccount?.id === acc.id;
 
                           return (
                             <View
@@ -841,7 +1355,7 @@ export default function PluggyPassportScreen() {
                               ) : null}
                               <Pressable
                                 accessibilityRole="button"
-                                disabled={isFetchingTx}
+                                disabled={isFetchingTx || isBatchFetching}
                                 onPress={() => void handlePullTransactions(acc)}
                                 style={[
                                   styles.secondaryBtn,
@@ -871,12 +1385,50 @@ export default function PluggyPassportScreen() {
           )}
         </View>
 
-        {/* Transaction Import Preview */}
-        {selectedAccount ? (
+        {/* Transaction Import Preview (Single or Unified Batch) */}
+        {previewMode !== 'none' ? (
           <View style={[styles.card, { backgroundColor: colors.cardBg, borderColor: colors.border }]}>
             <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
-              {t('pluggy.preview_title')} · {selectedAccount.marketingName || selectedAccount.name}
+              {previewHeaderTitle}
             </Text>
+
+            {previewMode === 'batch' && batchSkippedDupesCount > 0 ? (
+              <Text style={[styles.metaText, { color: warnColor, marginTop: 6 }]}>
+                {interpolate(t('pluggy_smart.batch_skipped_dupes'), {
+                  count: batchSkippedDupesCount,
+                })}
+              </Text>
+            ) : null}
+
+            {previewMode === 'batch' && batchFailedCount > 0 ? (
+              <Text style={[styles.metaText, { color: dangerColor, marginTop: 4 }]}>
+                {interpolate(t('pluggy_smart.batch_partial_error'), {
+                  count: batchFailedCount,
+                })}
+              </Text>
+            ) : null}
+
+            {previewData.shieldedCount > 0 ? (
+              <View style={[styles.noticeRow, { marginTop: 8 }]}>
+                <ShieldCheck size={14} color={colors.brandText} />
+                <Text style={[styles.metaText, { color: colors.brandText }]}>
+                  {interpolate(t('pluggy_smart.shield_summary'), {
+                    count: previewData.shieldedCount,
+                  })}
+                </Text>
+              </View>
+            ) : null}
+
+            {previewData.feeAlertCount > 0 ? (
+              <View style={[styles.noticeRow, { marginTop: 4 }]}>
+                <AlertTriangle size={14} color={warnColor} />
+                <Text style={[styles.metaText, { color: warnColor }]}>
+                  {interpolate(t('pluggy_smart.fee_summary'), {
+                    count: previewData.feeAlertCount,
+                  })}
+                </Text>
+              </View>
+            ) : null}
 
             <View style={styles.chipSection}>
               <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>
@@ -891,7 +1443,11 @@ export default function PluggyPassportScreen() {
                       accessibilityRole="button"
                       onPress={() => {
                         setRangeDays(days);
-                        void handlePullTransactions(selectedAccount, days);
+                        if (previewMode === 'batch') {
+                          void handleBatchSyncAll(days);
+                        } else if (selectedAccount) {
+                          void handlePullTransactions(selectedAccount, days);
+                        }
                       }}
                       style={[
                         styles.chip,
@@ -935,7 +1491,7 @@ export default function PluggyPassportScreen() {
               </View>
             </View>
 
-            {selectedAccount.type === 'BANK' ? (
+            {previewMode === 'batch' || selectedAccount?.type === 'BANK' ? (
               <View style={styles.chipSection}>
                 <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>
                   {t('pluggy.default_outflow')}
@@ -1025,16 +1581,16 @@ export default function PluggyPassportScreen() {
               </View>
             ) : null}
 
-            {txTruncated ? (
+            {previewData.truncated ? (
               <Text style={[styles.metaText, { color: warnColor, marginTop: 8 }]}>
                 {t('pluggy.truncated_notice')}
               </Text>
             ) : null}
 
-            {mappedStatement && mappedStatement.pendingSkippedCount > 0 ? (
+            {previewData.pendingSkippedCount > 0 ? (
               <Text style={[styles.metaText, { color: colors.textMuted, marginTop: 4 }]}>
                 {interpolate(t('pluggy.pending_skipped'), {
-                  count: mappedStatement.pendingSkippedCount,
+                  count: previewData.pendingSkippedCount,
                 })}
               </Text>
             ) : null}
@@ -1099,18 +1655,27 @@ export default function PluggyPassportScreen() {
                   const tagTone = item.tagColor
                     ? ensureBadgeTextTone(item.tagColor, colors.cardBg, isDark)
                     : colors.textSecondary;
+                  const feeLabel =
+                    item.classification.feeKind === 'iof'
+                      ? t('pluggy_smart.badge_fee_iof')
+                      : item.classification.feeKind === 'overdraft'
+                        ? t('pluggy_smart.badge_fee_overdraft')
+                        : item.classification.feeKind === 'tarifa'
+                          ? t('pluggy_smart.badge_fee_tarifa')
+                          : null;
 
                   return (
                     <Pressable
                       key={item.key}
                       accessibilityRole="checkbox"
                       accessibilityState={{ checked: item.selected }}
+                      accessibilityLabel={`${item.description}, ${item.direction === 'inflow' ? '+' : '-'}${amountText}`}
                       onPress={() => handleToggleRow(item.key, item.selected)}
                       style={[
                         styles.previewRow,
                         {
                           borderBottomColor: colors.border,
-                          opacity: item.isDuplicate ? 0.62 : 1,
+                          opacity: item.isDuplicate || item.isShielded ? 0.66 : 1,
                         },
                       ]}
                     >
@@ -1134,7 +1699,8 @@ export default function PluggyPassportScreen() {
                         </Text>
                         <Text style={[styles.metaText, { color: colors.textSecondary }]}>
                           {item.dateYmd}
-                          {item.tagName ? ` · ` : ''}
+                          {previewMode === 'batch' ? ` · ${item.inferredBankName}` : ''}
+                          {item.tagName ? ' · ' : ''}
                           {item.tagName ? (
                             <Text style={{ color: tagTone, fontWeight: '600' }}>
                               {item.tagName}
@@ -1143,6 +1709,76 @@ export default function PluggyPassportScreen() {
                           {item.isDuplicate ? ` · ${t('pluggy.badge_duplicate')}` : ''}
                           {item.isBillPayment ? ` · ${t('pluggy.badge_bill_payment')}` : ''}
                         </Text>
+                        {item.classification.isSamePersonTransfer ||
+                        item.isMirrorPair ||
+                        feeLabel ||
+                        item.classification.isYieldOrRedemption ? (
+                          <View style={styles.badgeRow}>
+                            {item.classification.isSamePersonTransfer ? (
+                              <View
+                                style={[
+                                  styles.pill,
+                                  {
+                                    backgroundColor: colors.brandSoft,
+                                    borderColor: hexToRgba(colors.brand, 0.35),
+                                  },
+                                ]}
+                              >
+                                <ShieldCheck size={11} color={colors.brandText} />
+                                <Text style={[styles.pillText, { color: colors.brandText }]}>
+                                  {t('pluggy_smart.badge_self_transfer')}
+                                </Text>
+                              </View>
+                            ) : null}
+                            {item.isMirrorPair ? (
+                              <View
+                                style={[
+                                  styles.pill,
+                                  {
+                                    backgroundColor: colors.brandSoft,
+                                    borderColor: hexToRgba(colors.brand, 0.35),
+                                  },
+                                ]}
+                              >
+                                <ShieldCheck size={11} color={colors.brandText} />
+                                <Text style={[styles.pillText, { color: colors.brandText }]}>
+                                  {t('pluggy_smart.badge_mirror')}
+                                </Text>
+                              </View>
+                            ) : null}
+                            {feeLabel ? (
+                              <View
+                                style={[
+                                  styles.pill,
+                                  {
+                                    backgroundColor: hexToRgba(warnBase, 0.14),
+                                    borderColor: hexToRgba(warnBase, 0.35),
+                                  },
+                                ]}
+                              >
+                                <AlertTriangle size={11} color={warnColor} />
+                                <Text style={[styles.pillText, { color: warnColor }]}>
+                                  {feeLabel}
+                                </Text>
+                              </View>
+                            ) : null}
+                            {item.classification.isYieldOrRedemption ? (
+                              <View
+                                style={[
+                                  styles.pill,
+                                  {
+                                    backgroundColor: hexToRgba(okBase, 0.12),
+                                    borderColor: hexToRgba(okBase, 0.3),
+                                  },
+                                ]}
+                              >
+                                <Text style={[styles.pillText, { color: okColor }]}>
+                                  {t('pluggy_smart.badge_yield')}
+                                </Text>
+                              </View>
+                            ) : null}
+                          </View>
+                        ) : null}
                       </View>
                       <Text
                         style={[styles.previewAmount, { color: amountColor }]}
@@ -1229,11 +1865,24 @@ const styles = StyleSheet.create({
   cardTitle: { fontSize: 16, fontWeight: '700' },
   helperText: { fontSize: 13, lineHeight: 19, marginTop: 4 },
   metaText: { fontSize: 12, lineHeight: 17 },
+  connectorCaption: { fontSize: 11, lineHeight: 15, marginTop: 1 },
   rowBetween: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
+    flexWrap: 'wrap',
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  noticeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 },
   statusDot: { width: 10, height: 10, borderRadius: 5 },
@@ -1256,6 +1905,25 @@ const styles = StyleSheet.create({
   disclosureLabel: { fontSize: 13, fontWeight: '600' },
   guideBody: { gap: 6, marginTop: 6 },
   guideStep: { fontSize: 13, lineHeight: 19 },
+  totalsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 12,
+  },
+  totalBox: {
+    flex: 1,
+    minWidth: 120,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 10,
+    gap: 2,
+  },
+  totalValue: {
+    fontSize: 15,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
   formStack: { gap: 8, marginTop: 12 },
   inputLabel: { fontSize: 12, fontWeight: '600', marginTop: 4 },
   input: {
@@ -1314,15 +1982,34 @@ const styles = StyleSheet.create({
   chipSection: { marginTop: 12, gap: 6 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: {
-    minHeight: 36,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8,
+    minHeight: 44,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 10,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   chipText: { fontSize: 12, fontWeight: '600' },
+  badgeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 5,
+  },
+  pill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  pillText: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
   previewList: { marginTop: 10 },
   previewRow: {
     minHeight: 54,
