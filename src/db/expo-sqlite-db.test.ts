@@ -466,4 +466,16 @@ describe('setConfigValue user_id stamping', () => {
     expect(rows[0]?.userId).toBe('user-owner');
     expect(rows[0]?.value).toBe(JSON.stringify({ food: 450 }));
   });
+
+  it('keeps user_id null when updating last_signed_in_user_id repeatedly without recursion', async () => {
+    await setConfigValue('last_signed_in_user_id', 'user-1');
+    await setConfigValue('last_signed_in_user_id', 'user-2');
+
+    const rows = await db.query<{ userId: string | null; value: string }>(
+      'SELECT user_id, value FROM config WHERE key = ?',
+      ['last_signed_in_user_id']
+    );
+    expect(rows[0]?.userId).toBeNull();
+    expect(rows[0]?.value).toBe('user-2');
+  });
 });

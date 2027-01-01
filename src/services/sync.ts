@@ -1,4 +1,10 @@
-import { MERGEABLE_CONFIG_KEYS, mergeConfigBlobValue } from '../utils/syncConfigMerge';
+import {
+  LOCAL_ONLY_CONFIG_KEYS,
+  MERGEABLE_CONFIG_KEYS,
+  mergeConfigBlobValue,
+} from '../utils/syncConfigMerge';
+
+export { LOCAL_ONLY_CONFIG_KEYS };
 
 export type SyncValue = string | number | boolean | null | undefined;
 
@@ -43,16 +49,6 @@ export const LOCAL_TABLE_MAP: Record<SyncTableName, string> = {
   daily_status: 'daily_status',
   user_config: 'config',
 };
-
-// Keys that are device-local and should never be uploaded to cloud user_config
-export const LOCAL_ONLY_CONFIG_KEYS = new Set([
-  'cloud_migrated_user_id',
-  'last_signed_in_user_id',
-  'last_synced_at',
-  'onboarding_seen',
-  'onboarding_nudge_dismissed',
-  'imported_statement_refs',
-]);
 
 /**
  * Deterministic Last-Write-Wins conflict resolver with tombstone safety:

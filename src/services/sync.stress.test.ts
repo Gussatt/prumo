@@ -580,4 +580,77 @@ describe('Cloud Sync & Migration Stress Tests', () => {
     expect(res.pushedCount).toBe(0);
     expect(await local.getConfig('tag_budgets_v1')).toBe(JSON.stringify({ food: 500 }));
   });
+
+  it('preserves LWW tombstone semantics for deleted mergeable config blobs instead of resurrecting via merge', async () => {
+    const local = new InMemoryLocalStore();
+    const cloud = new InMemoryCloudStore();
+
+    // Local has an active blob; remote has a newer soft-deleted tombstone
+    await local.upsertRows('user_config', [
+      {
+        key: 'tag_budgets_v1',
+        user_id: 'user-A',
+        value: JSON.stringify({ food: 500 }),
+        updated_at: '2026-09-01T10:00:00.000Z',
+        deleted_at: null,
+      },
+    ]);
+    await cloud.upsertBatch(
+      'user_config',
+      [
+        {
+          key: 'tag_budgets_v1',
+          user_id: 'user-A',
+          value: JSON.stringify({ food: 500 }),
+          updated_at: '2026-09-01T10:05:00.000Z',
+          deleted_at: '2026-09-01T10:05:00.000Z',
+        },
+      ],
+      '2026-09-01T10:05:05.000Z'
+    );
+
+    await syncWithCloud('user-A', local, cloud, () => '2026-09-01T10:06:00.000Z');
+    const localRow = await local.getRowByKey('user_config', { key: 'tag_budgets_v1', updated_at: '' });
+    expect(localRow?.deleted_at).toBe('2026-09-01T10:05:00.000Z');
+  });
+
+  it('pushes merged config blob in Step 2 even when local updated_at was older than last_synced_at', async () => {
+    const local = new InMemoryLocalStore();
+    const cloud = new InMemoryCloudStore();
+
+    // Simulate an already-migrated device whose local edit has an older updated_at (e.g. clock skew)
+    await local.setConfig('last_signed_in_user_id', 'user-A');
+    await local.setConfig('cloud_migrated_user_id', 'user-A');
+    await local.setConfig('last_synced_at', '2026-09-01T10:05:00.000Z');
+
+    await local.upsertRows('user_config', [
+      {
+        key: 'tag_budgets_v1',
+        user_id: 'user-A',
+        value: JSON.stringify({ transport: 250 }),
+        updated_at: '2026-09-01T10:01:00.000Z', // older than last_synced_at
+        deleted_at: null,
+      },
+    ]);
+    await cloud.upsertBatch(
+      'user_config',
+      [
+        {
+          key: 'tag_budgets_v1',
+          user_id: 'user-A',
+          value: JSON.stringify({ food: 600 }),
+          updated_at: '2026-09-01T10:04:00.000Z',
+          deleted_at: null,
+        },
+      ],
+      '2026-09-01T10:06:00.000Z' // synced_at > last_synced_at so Step 1 pulls it
+    );
+
+    // Even with a slow client clock (10:03 < last_synced_at 10:05), mergedExtras must still push!
+    const res = await syncWithCloud('user-A', local, cloud, () => '2026-09-01T10:03:00.000Z');
+    expect(res.pushedCount).toBe(1);
+
+    const cloudRow = cloud.tables.get('user_config')!.get('user-A::tag_budgets_v1');
+    expect(JSON.parse(String(cloudRow?.value))).toEqual({ food: 600, transport: 250 });
+  });
 });

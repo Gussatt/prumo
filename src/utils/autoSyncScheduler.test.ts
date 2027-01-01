@@ -162,4 +162,146 @@ describe('createAutoSyncScheduler', () => {
 
     expect(onTrigger).not.toHaveBeenCalled();
   });
+
+  it('queues a follow-up trigger without overlap when a mutation debounce fires while in-flight', async () => {
+    let resolveFirst!: (ok: boolean) => void;
+    const onTrigger = vi
+      .fn<() => Promise<boolean>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockResolvedValueOnce(true);
+
+    const scheduler = createAutoSyncScheduler({
+      debounceMs: 1000,
+      maxBackoffMs: 60000,
+      onTrigger,
+    });
+
+    scheduler.notifyLocalMutation();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+
+    // Second mutation arrives and its debounce elapses while first trigger is still in-flight
+    scheduler.notifyLocalMutation();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+
+    // Resolving the first trigger flushes the queued follow-up immediately
+    resolveFirst(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onTrigger).toHaveBeenCalledTimes(2);
+
+    scheduler.dispose();
+  });
+
+  it('clears any pending retry timer when a debounced trigger succeeds before backoff elapses', async () => {
+    let resolveFirst!: (ok: boolean) => void;
+    const onTrigger = vi
+      .fn<() => Promise<boolean>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockResolvedValueOnce(true);
+
+    const scheduler = createAutoSyncScheduler({
+      debounceMs: 2500,
+      initialBackoffMs: 5000,
+      maxBackoffMs: 60000,
+      onTrigger,
+    });
+
+    scheduler.notifyLocalMutation();
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+
+    // A new local edit arrives while #1 is in-flight, scheduling debounce at +2500ms
+    scheduler.notifyLocalMutation();
+    // #1 fails immediately -> schedules retryTimer at +5000ms
+    resolveFirst(false);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Debounce fires at +2500ms and succeeds
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(onTrigger).toHaveBeenCalledTimes(2);
+
+    // Advancing past the old +5000ms retry deadline must NOT cause a spurious 3rd trigger
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(onTrigger).toHaveBeenCalledTimes(2);
+
+    scheduler.dispose();
+  });
+
+  it('immediately retries when notifyReconnect() arrives during a failing in-flight sync', async () => {
+    let resolveStale!: (ok: boolean) => void;
+    const onTrigger = vi
+      .fn<() => Promise<boolean>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveStale = resolve;
+          })
+      )
+      .mockResolvedValueOnce(true);
+
+    const scheduler = createAutoSyncScheduler({
+      debounceMs: 1000,
+      initialBackoffMs: 5000,
+      maxBackoffMs: 60000,
+      onTrigger,
+    });
+
+    scheduler.notifyLocalMutation();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+
+    // Network reconnects while stale offline request is still in-flight
+    scheduler.notifyReconnect();
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+
+    // Stale offline request fails -> must retry immediately instead of waiting 5s backoff
+    resolveStale(false);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onTrigger).toHaveBeenCalledTimes(2);
+
+    scheduler.dispose();
+  });
+
+  it('does not schedule backoff retries when disposed while a trigger is in-flight and fails', async () => {
+    let resolveFirst!: (ok: boolean) => void;
+    const onTrigger = vi.fn<() => Promise<boolean>>().mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveFirst = resolve;
+        })
+    );
+
+    const scheduler = createAutoSyncScheduler({
+      debounceMs: 1000,
+      initialBackoffMs: 5000,
+      maxBackoffMs: 60000,
+      onTrigger,
+    });
+
+    scheduler.notifyLocalMutation();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+
+    scheduler.dispose();
+    resolveFirst(false);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+  });
 });

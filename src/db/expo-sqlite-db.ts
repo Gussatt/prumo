@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 import * as SQLite from 'expo-sqlite';
 import { WebStorageSQLFallback, type SqlValue } from './webStorageFallback';
 import { sqlQueryCache, makeQueryCacheKey } from './queryCache';
-import { LOCAL_ONLY_CONFIG_KEYS } from '../services/sync';
+import { LOCAL_ONLY_CONFIG_KEYS } from '../utils/syncConfigMerge';
 
 export type SqlParam = SqlValue;
 

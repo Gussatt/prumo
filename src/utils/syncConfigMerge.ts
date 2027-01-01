@@ -1,3 +1,13 @@
+// Keys that are device-local and should never be uploaded to cloud user_config
+export const LOCAL_ONLY_CONFIG_KEYS: ReadonlySet<string> = new Set([
+  'cloud_migrated_user_id',
+  'last_signed_in_user_id',
+  'last_synced_at',
+  'onboarding_seen',
+  'onboarding_nudge_dismissed',
+  'imported_statement_refs',
+]);
+
 export const MERGEABLE_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'confirmed_bills_v1',
   'tag_budgets_v1',

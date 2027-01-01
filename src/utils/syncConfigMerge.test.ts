@@ -116,4 +116,34 @@ describe('mergeConfigBlobValue', () => {
     const mergedSubs = mergeConfigBlobValue('dismissed_subscriptions_v1', localRaw, remoteRaw, false);
     expect(JSON.parse(mergedSubs!)).toEqual(['sub-a', 'sub-b', 'sub-c']);
   });
+
+  it('falls back to preferRemoteOnConflict when updatedAt is invalid or tied in id-object arrays', () => {
+    const localGoals = JSON.stringify([
+      { id: 'g-invalid', name: 'Local Invalid Date', updatedAt: 'not-a-date' },
+      { id: 'g-tied', name: 'Local Tied', updatedAt: '2026-06-01T12:00:00.000Z' },
+    ]);
+    const remoteGoals = JSON.stringify([
+      { id: 'g-invalid', name: 'Remote Valid Date', updatedAt: '2026-06-01T12:00:00.000Z' },
+      { id: 'g-tied', name: 'Remote Tied', updatedAt: '2026-06-01T12:00:00.000Z' },
+    ]);
+
+    const preferRemote = JSON.parse(
+      mergeConfigBlobValue('savings_goals_v1', localGoals, remoteGoals, true)!
+    ) as Array<{ id: string; name: string }>;
+    expect(preferRemote.find((x) => x.id === 'g-invalid')?.name).toBe('Remote Valid Date');
+    expect(preferRemote.find((x) => x.id === 'g-tied')?.name).toBe('Remote Tied');
+
+    const preferLocal = JSON.parse(
+      mergeConfigBlobValue('savings_goals_v1', localGoals, remoteGoals, false)!
+    ) as Array<{ id: string; name: string }>;
+    expect(preferLocal.find((x) => x.id === 'g-invalid')?.name).toBe('Local Invalid Date');
+    expect(preferLocal.find((x) => x.id === 'g-tied')?.name).toBe('Local Tied');
+  });
+
+  it('returns null for mismatched JSON primitive/null types', () => {
+    expect(mergeConfigBlobValue('tag_budgets_v1', 'null', '{"a":1}', true)).toBeNull();
+    expect(mergeConfigBlobValue('tag_budgets_v1', '"string"', '{"a":1}', true)).toBeNull();
+    expect(mergeConfigBlobValue('savings_goals_v1', '123', '[]', true)).toBeNull();
+    expect(mergeConfigBlobValue('dismissed_subscriptions_v1', '{}', '["a"]', true)).toBeNull();
+  });
 });

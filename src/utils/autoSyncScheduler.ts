@@ -32,6 +32,7 @@ export function createAutoSyncScheduler(params: AutoSyncSchedulerParams): AutoSy
   let failureCount = 0;
   let inFlight = false;
   let pendingTriggerWhileInFlight = false;
+  let reconnectWhileInFlight = false;
 
   const clearDebounceTimer = () => {
     if (debounceTimer !== null) {
@@ -60,6 +61,7 @@ export function createAutoSyncScheduler(params: AutoSyncSchedulerParams): AutoSy
       return;
     }
 
+    clearRetryTimer();
     inFlight = true;
     let succeeded: boolean;
     try {
@@ -74,10 +76,19 @@ export function createAutoSyncScheduler(params: AutoSyncSchedulerParams): AutoSy
 
     if (succeeded) {
       failureCount = 0;
+      reconnectWhileInFlight = false;
+      clearRetryTimer();
       if (pendingTriggerWhileInFlight) {
         pendingTriggerWhileInFlight = false;
         void runTrigger();
       }
+      return;
+    }
+
+    if (reconnectWhileInFlight) {
+      reconnectWhileInFlight = false;
+      pendingTriggerWhileInFlight = false;
+      void runTrigger();
       return;
     }
 
@@ -106,6 +117,9 @@ export function createAutoSyncScheduler(params: AutoSyncSchedulerParams): AutoSy
       if (disposed || remoteApplyDepth > 0) return;
       failureCount = 0;
       clearAllTimers();
+      if (inFlight) {
+        reconnectWhileInFlight = true;
+      }
       void runTrigger();
     },
 
@@ -120,6 +134,7 @@ export function createAutoSyncScheduler(params: AutoSyncSchedulerParams): AutoSy
     dispose() {
       disposed = true;
       pendingTriggerWhileInFlight = false;
+      reconnectWhileInFlight = false;
       clearAllTimers();
     },
   };
