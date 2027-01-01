@@ -1745,8 +1745,6 @@ export const translations = {
     'pluggy_drift.banks_one': '1 banco',
     'pluggy_drift.banks_many': '{count} bancos',
     'pluggy_drift.aligned': 'Alinhado',
-    'pluggy_drift.diff_badge': 'Dif. {amount}',
-    'pluggy_drift.privacy_hidden': 'Valores ocultos',
     'pluggy_drift.a11y_aligned':
       'Bancos vs Prumo: {banks}, saldo alinhado. Toque para abrir Open Finance.',
     'pluggy_drift.a11y_drifted':
@@ -3498,8 +3496,6 @@ export const translations = {
     'pluggy_drift.banks_one': '1 bank',
     'pluggy_drift.banks_many': '{count} banks',
     'pluggy_drift.aligned': 'Aligned',
-    'pluggy_drift.diff_badge': 'Diff {amount}',
-    'pluggy_drift.privacy_hidden': 'Balances hidden',
     'pluggy_drift.a11y_aligned':
       'Banks vs Prumo: {banks}, balance aligned. Tap to open Open Finance.',
     'pluggy_drift.a11y_drifted':

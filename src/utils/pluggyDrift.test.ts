@@ -136,4 +136,78 @@ describe('computePluggyLedgerDrift', () => {
     expect(Object.is(result?.ledgerTodayCents, 0)).toBe(true);
     expect(Object.is(result?.driftCents, 0)).toBe(true);
   });
+
+  it('rejects 1e16 and MAX_SAFE_INTEGER ledger balances and skips unsafe account balances', () => {
+    const validAccounts = [makeAccount({ id: 'b1', itemId: 'item-1', balance: 500 })];
+    expect(computePluggyLedgerDrift(validAccounts, 1e16, null)).toBeNull();
+    expect(computePluggyLedgerDrift(validAccounts, -1e16, null)).toBeNull();
+    expect(computePluggyLedgerDrift(validAccounts, Number.MAX_SAFE_INTEGER, null)).toBeNull();
+    expect(computePluggyLedgerDrift(validAccounts, -Number.MAX_SAFE_INTEGER, null)).toBeNull();
+
+    const mixedAccounts = [
+      makeAccount({ id: 'b1', itemId: 'item-1', balance: 1e16 }),
+      makeAccount({ id: 'b2', itemId: 'item-2', balance: Number.MAX_SAFE_INTEGER }),
+      makeAccount({ id: 'b3', itemId: 'item-3', balance: -1e16 }),
+      makeAccount({ id: 'b4', itemId: 'item-4', balance: 250.5 }),
+    ];
+    const result = computePluggyLedgerDrift(mixedAccounts, 250.5, null);
+    expect(result).toEqual({
+      bankTotalCents: 25050,
+      ledgerTodayCents: 25050,
+      driftCents: 0,
+      accountCount: 1,
+      snapshotUpdatedAt: null,
+      isAligned: true,
+    });
+  });
+
+  it('clamps multi-account cent overflow to MAX_SAFE_INTEGER without NaN or unsafe floats', () => {
+    const accounts = [
+      makeAccount({ id: 'b1', itemId: 'item-1', balance: 6e13 }),
+      makeAccount({ id: 'b2', itemId: 'item-2', balance: 6e13 }),
+    ];
+    const result = computePluggyLedgerDrift(accounts, 0, null);
+    expect(result).not.toBeNull();
+    expect(result?.bankTotalCents).toBe(Number.MAX_SAFE_INTEGER);
+    expect(result?.driftCents).toBe(Number.MAX_SAFE_INTEGER);
+    expect(Number.isSafeInteger(result?.bankTotalCents)).toBe(true);
+    expect(Number.isSafeInteger(result?.driftCents)).toBe(true);
+    expect(result?.accountCount).toBe(2);
+    expect(result?.isAligned).toBe(false);
+  });
+
+  it('normalizes -0 and sub-cent negative balances to positive 0', () => {
+    const accounts = [
+      makeAccount({ id: 'b1', itemId: 'item-1', balance: -0 }),
+      makeAccount({ id: 'b2', itemId: 'item-2', balance: -0.004 }),
+    ];
+    const result = computePluggyLedgerDrift(accounts, -0.004, null);
+    expect(result).toEqual({
+      bankTotalCents: 0,
+      ledgerTodayCents: 0,
+      driftCents: 0,
+      accountCount: 2,
+      snapshotUpdatedAt: null,
+      isAligned: true,
+    });
+    expect(Object.is(result?.bankTotalCents, 0)).toBe(true);
+    expect(Object.is(result?.ledgerTodayCents, 0)).toBe(true);
+    expect(Object.is(result?.driftCents, 0)).toBe(true);
+  });
+
+  it('matches duplicateItemIds against whitespace-padded itemId and ignores blank entries', () => {
+    const accounts = [
+      makeAccount({ id: 'b1', itemId: '  item-dup  ', balance: 900 }),
+      makeAccount({ id: 'b2', itemId: 'item-keep', balance: 300 }),
+    ];
+    const result = computePluggyLedgerDrift(accounts, 300, null, ['', '   ', 'ITEM-DUP']);
+    expect(result).toEqual({
+      bankTotalCents: 30000,
+      ledgerTodayCents: 30000,
+      driftCents: 0,
+      accountCount: 1,
+      snapshotUpdatedAt: null,
+      isAligned: true,
+    });
+  });
 });

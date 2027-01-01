@@ -70,30 +70,29 @@ const PluggyDriftStripInner: React.FC<PluggyDriftStripProps> = ({
     const okBg = hexToRgba(healthyColor, pillAlpha);
     const okText = ensureBadgeTextTone(
       healthyColor,
-      compositeHex(healthyColor, colors.cardBg, pillAlpha),
+      compositeHex(healthyColor, colors.surface, pillAlpha),
       isDark,
     );
     const warnBg = hexToRgba(warningColor, pillAlpha);
     const warnText = ensureBadgeTextTone(
       warningColor,
-      compositeHex(warningColor, colors.cardBg, pillAlpha),
+      compositeHex(warningColor, colors.surface, pillAlpha),
       isDark,
     );
     const dangerBg = hexToRgba(dangerColor, pillAlpha);
     const dangerText = ensureBadgeTextTone(
       dangerColor,
-      compositeHex(dangerColor, colors.cardBg, pillAlpha),
+      compositeHex(dangerColor, colors.surface, pillAlpha),
       isDark,
     );
-    const neutralBg = colors.surface;
+    const neutralBg = hexToRgba(colors.textSecondary, pillAlpha);
     const neutralText = ensureBadgeTextTone(
       colors.textSecondary,
-      colors.surface,
+      compositeHex(colors.textSecondary, colors.surface, pillAlpha),
       isDark,
     );
     return { okBg, okText, warnBg, warnText, dangerBg, dangerText, neutralBg, neutralText };
   }, [
-    colors.cardBg,
     colors.surface,
     colors.textSecondary,
     dangerColor,
@@ -169,7 +168,7 @@ const PluggyDriftStripInner: React.FC<PluggyDriftStripProps> = ({
           styles.card,
           isCompact && styles.cardCompact,
           {
-            backgroundColor: colors.cardBg,
+            backgroundColor: colors.surface,
             opacity: pressed ? 0.76 : hovered ? 0.92 : 1,
           },
         ]}
