@@ -1,0 +1,1345 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Linking,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  CreditCard as CardIcon,
+  ExternalLink,
+  Landmark,
+  Lock,
+  Plus,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react-native';
+import type { Transaction } from '../src/db/db';
+import { useAppTheme } from '../src/styles/theme';
+import { useAuth } from '../src/context/AuthContext';
+import { useFinanceData } from '../src/context/FinanceDataContext';
+import { useLanguage } from '../src/context/LanguageContext';
+import { usePrivacy } from '../src/context/PrivacyContext';
+import { softDeleteTransactions } from '../src/hooks/useTransaction';
+import { commitBankImport, loadImportedStatementRefs } from '../src/services/bankImportCommit';
+import {
+  PluggyServiceError,
+  fetchPluggyAccountTransactions,
+  fetchPluggyStatus,
+  loadStoredPluggyItems,
+  saveStoredPluggyItems,
+  syncPluggyItems,
+} from '../src/services/pluggyPassport';
+import { showToast } from '../src/components/ui/ToastHost';
+import { ensureBadgeTextTone, hexToRgba } from '../src/utils/color';
+import {
+  buildBankImportPreview,
+  summarizeBankImportPreview,
+  type BankImportPreviewItem,
+} from '../src/utils/bankImport';
+import { interpolate } from '../src/utils/interpolate';
+import { isPluggyPassportOwner } from '../src/utils/pluggyAccess';
+import {
+  MAX_PLUGGY_ITEMS,
+  PLUGGY_SYNC_RANGE_OPTIONS,
+  computePluggyDateRange,
+  getConsentDaysRemaining,
+  isValidPluggyUuid,
+  mapPluggyTransactionsToStatementResult,
+  suggestCreditCardForPluggyAccount,
+  type PluggyAccountSummary,
+  type PluggyItemSummary,
+  type PluggyRawTransaction,
+  type PluggySyncRangeDays,
+  type StoredPluggyItem,
+} from '../src/utils/pluggyPassport';
+
+type PreviewFilter = 'all' | 'new' | 'duplicates';
+
+const OUTFLOW_OPTIONS: ('daily' | 'expense')[] = ['daily', 'expense'];
+
+function formatSyncTime(iso: string | null, language: 'pt' | 'en'): string {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso.slice(0, 10);
+  try {
+    return new Intl.DateTimeFormat(language === 'pt' ? 'pt-BR' : 'en-US', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(dt);
+  } catch {
+    return iso.slice(0, 16);
+  }
+}
+
+export default function PluggyPassportScreen() {
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const { colors, isDark } = useAppTheme();
+  const { user, loading: authLoading, syncNow } = useAuth();
+  const { language, t } = useLanguage();
+  const { formatMoney } = usePrivacy();
+  const { transactions: existingTransactions, tags, tagKeywords, creditCards } = useFinanceData();
+
+  const isOwner = useMemo(() => isPluggyPassportOwner(user), [user]);
+
+  const [serverConfigured, setServerConfigured] = useState<boolean | null>(null);
+  const [serverDefaultItemIds, setServerDefaultItemIds] = useState<string[]>([]);
+  const [guideOpen, setGuideOpen] = useState(false);
+
+  const [storedItems, setStoredItems] = useState<StoredPluggyItem[]>([]);
+  const [itemIdInput, setItemIdInput] = useState('');
+  const [nicknameInput, setNicknameInput] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const [syncedItems, setSyncedItems] = useState<PluggyItemSummary[]>([]);
+  const [accounts, setAccounts] = useState<PluggyAccountSummary[]>([]);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
+
+  const [rangeDays, setRangeDays] = useState<PluggySyncRangeDays>(30);
+  const [includePending, setIncludePending] = useState(false);
+  const [defaultOutflowType, setDefaultOutflowType] = useState<'daily' | 'expense'>('daily');
+  const [selectedAccount, setSelectedAccount] = useState<PluggyAccountSummary | null>(null);
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [rawTransactions, setRawTransactions] = useState<PluggyRawTransaction[]>([]);
+  const [knownRefs, setKnownRefs] = useState<Record<string, string>>({});
+  const [txTruncated, setTxTruncated] = useState(false);
+  const [isFetchingTx, setIsFetchingTx] = useState(false);
+  const [previewFilter, setPreviewFilter] = useState<PreviewFilter>('all');
+  const [selectionOverrides, setSelectionOverrides] = useState<Record<string, boolean>>({});
+  const [isImporting, setIsImporting] = useState(false);
+  const importingRef = useRef(false);
+
+  const dangerColor = isDark ? '#FB7185' : '#BE123C';
+  const okColor = isDark ? '#34D399' : '#047857';
+  const warnColor = isDark ? '#FBBF24' : '#B45309';
+
+  const formatError = useCallback(
+    (err: unknown): string => {
+      if (err instanceof PluggyServiceError) {
+        if (err.code === 'missing_session') return t('pluggy.err_missing_session');
+        if (err.code === 'forbidden') return t('pluggy.err_forbidden');
+        if (err.code === 'not_configured') return t('pluggy.status_missing_hint');
+        return err.message || t('pluggy.err_generic');
+      }
+      return t('pluggy.err_generic');
+    },
+    [t],
+  );
+
+  // Load local item IDs and server status strictly for the authorized owner.
+  useEffect(() => {
+    if (authLoading || !isOwner) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const [localItems, refs] = await Promise.all([
+          loadStoredPluggyItems(),
+          loadImportedStatementRefs(),
+        ]);
+        if (!cancelled) {
+          setStoredItems(localItems);
+          setKnownRefs(refs);
+        }
+      } catch {
+        // Ignore initial local read errors cleanly.
+      }
+      try {
+        const status = await fetchPluggyStatus();
+        if (!cancelled) {
+          setServerConfigured(status.configured);
+          setServerDefaultItemIds(status.defaultItemIds);
+          setStatusError(null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          if (err instanceof PluggyServiceError && err.code === 'not_configured') {
+            setServerConfigured(false);
+          } else {
+            setStatusError(formatError(err));
+          }
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authLoading, formatError, isOwner]);
+
+  const handleSyncAll = useCallback(
+    async (itemsOverride?: StoredPluggyItem[]) => {
+      if (!isOwner) return;
+      const targetItems = itemsOverride ?? storedItems;
+      const ids = targetItems.map((entry) => entry.itemId);
+      if (ids.length === 0) return;
+
+      setIsSyncing(true);
+      setStatusError(null);
+      try {
+        const res = await syncPluggyItems(ids);
+        setSyncedItems(res.items);
+        setAccounts(res.accounts);
+        setLastSyncedAt(res.syncedAt);
+        setServerConfigured(true);
+      } catch (err) {
+        setStatusError(formatError(err));
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [formatError, isOwner, storedItems],
+  );
+
+  const handleAddItem = useCallback(async () => {
+    setFormError(null);
+    const cleanedId = itemIdInput.trim().toLowerCase();
+    if (!isValidPluggyUuid(cleanedId)) {
+      setFormError(t('pluggy.invalid_uuid'));
+      return;
+    }
+    if (storedItems.some((item) => item.itemId === cleanedId)) {
+      setItemIdInput('');
+      setNicknameInput('');
+      return;
+    }
+    if (storedItems.length >= MAX_PLUGGY_ITEMS) {
+      setFormError(t('pluggy.max_items'));
+      return;
+    }
+
+    const nickname = nicknameInput.trim().slice(0, 48);
+    const nextItems: StoredPluggyItem[] = [
+      ...storedItems,
+      nickname ? { itemId: cleanedId, nickname } : { itemId: cleanedId },
+    ];
+    setStoredItems(nextItems);
+    setItemIdInput('');
+    setNicknameInput('');
+    await saveStoredPluggyItems(nextItems);
+    if (serverConfigured) {
+      void handleSyncAll(nextItems);
+    }
+  }, [handleSyncAll, itemIdInput, nicknameInput, serverConfigured, storedItems, t]);
+
+  const handleRemoveItem = useCallback(
+    async (itemId: string) => {
+      const nextItems = storedItems.filter((item) => item.itemId !== itemId);
+      setStoredItems(nextItems);
+      setSyncedItems((prev) => prev.filter((item) => item.id.toLowerCase() !== itemId));
+      setAccounts((prev) => prev.filter((acc) => acc.itemId.toLowerCase() !== itemId));
+      if (selectedAccount && selectedAccount.itemId.toLowerCase() === itemId) {
+        setSelectedAccount(null);
+        setRawTransactions([]);
+      }
+      await saveStoredPluggyItems(nextItems);
+    },
+    [selectedAccount, storedItems],
+  );
+
+  const handleUseServerItems = useCallback(async () => {
+    const existingIds = new Set(storedItems.map((entry) => entry.itemId));
+    const merged: StoredPluggyItem[] = [...storedItems];
+    for (const id of serverDefaultItemIds) {
+      if (existingIds.has(id) || merged.length >= MAX_PLUGGY_ITEMS) continue;
+      merged.push({ itemId: id });
+      existingIds.add(id);
+    }
+    setStoredItems(merged);
+    await saveStoredPluggyItems(merged);
+    if (merged.length > 0 && serverConfigured) {
+      void handleSyncAll(merged);
+    }
+  }, [handleSyncAll, serverConfigured, serverDefaultItemIds, storedItems]);
+
+  const handlePullTransactions = useCallback(
+    async (account: PluggyAccountSummary, overrideDays?: PluggySyncRangeDays) => {
+      if (!isOwner) return;
+      const days = overrideDays ?? rangeDays;
+      const { dateFrom, dateTo } = computePluggyDateRange(days);
+
+      setSelectedAccount(account);
+      setSelectedCardId(suggestCreditCardForPluggyAccount(account, creditCards));
+      setSelectionOverrides({});
+      setPreviewFilter('all');
+      setIsFetchingTx(true);
+      setStatusError(null);
+
+      try {
+        const [txRes, refs] = await Promise.all([
+          fetchPluggyAccountTransactions({
+            accountId: account.id,
+            dateFrom,
+            dateTo,
+          }),
+          loadImportedStatementRefs(),
+        ]);
+        setKnownRefs(refs);
+        setRawTransactions(txRes.transactions);
+        setTxTruncated(txRes.truncated);
+      } catch (err) {
+        setRawTransactions([]);
+        setTxTruncated(false);
+        setStatusError(formatError(err));
+      } finally {
+        setIsFetchingTx(false);
+      }
+    },
+    [creditCards, formatError, isOwner, rangeDays],
+  );
+
+  const mappedStatement = useMemo(() => {
+    if (!selectedAccount) return null;
+    return mapPluggyTransactionsToStatementResult(selectedAccount, rawTransactions, {
+      includePending,
+      defaultOutflowType,
+      creditCardId: selectedCardId,
+    });
+  }, [defaultOutflowType, includePending, rawTransactions, selectedAccount, selectedCardId]);
+
+  const expandedKnownRefs = useMemo(() => {
+    if (!mappedStatement) return knownRefs;
+    const out: Record<string, string> = { ...knownRefs };
+    for (const [primary, fallback] of Object.entries(mappedStatement.fallbackExternalIds)) {
+      if (!out[primary] && knownRefs[fallback]) {
+        out[primary] = knownRefs[fallback];
+      }
+    }
+    return out;
+  }, [knownRefs, mappedStatement]);
+
+  const previewItems = useMemo<BankImportPreviewItem[]>(() => {
+    if (!mappedStatement) return [];
+    const { items } = buildBankImportPreview(mappedStatement.result, {
+      existingTransactions,
+      tags,
+      tagKeywords,
+      creditCards,
+      defaultOutflowType,
+      knownExternalIdToTxId: expandedKnownRefs,
+    });
+    return items.map((item) => {
+      const override = selectionOverrides[item.key];
+      const cardId =
+        item.type === 'credit'
+          ? selectedAccount?.type === 'CREDIT'
+            ? selectedCardId
+            : item.cardId
+          : null;
+      return {
+        ...item,
+        cardId,
+        selected: override !== undefined ? override : item.selected,
+      };
+    });
+  }, [
+    creditCards,
+    defaultOutflowType,
+    existingTransactions,
+    expandedKnownRefs,
+    mappedStatement,
+    selectedAccount?.type,
+    selectedCardId,
+    selectionOverrides,
+    tagKeywords,
+    tags,
+  ]);
+
+  const summary = useMemo(
+    () =>
+      summarizeBankImportPreview(
+        previewItems,
+        mappedStatement?.result.skipped.length ?? 0,
+      ),
+    [mappedStatement, previewItems],
+  );
+
+  const filteredPreview = useMemo(() => {
+    if (previewFilter === 'new') return previewItems.filter((item) => !item.isDuplicate);
+    if (previewFilter === 'duplicates') return previewItems.filter((item) => item.isDuplicate);
+    return previewItems;
+  }, [previewFilter, previewItems]);
+
+  const handleToggleRow = useCallback((key: string, currentSelected: boolean) => {
+    setSelectionOverrides((prev) => ({ ...prev, [key]: !currentSelected }));
+  }, []);
+
+  const handleSelectToggleAll = useCallback(() => {
+    const next: Record<string, boolean> = {};
+    if (summary.selectedCount > 0) {
+      for (const item of previewItems) next[item.key] = false;
+    } else {
+      for (const item of previewItems) next[item.key] = !item.isDuplicate && !item.isBillPayment;
+    }
+    setSelectionOverrides(next);
+  }, [previewItems, summary.selectedCount]);
+
+  const handleUndoImport = useCallback(
+    async (ids: string[]) => {
+      try {
+        await softDeleteTransactions(ids);
+        if (user) void syncNow();
+        showToast({ message: t('pluggy.toast_undone') });
+      } catch {
+        showToast({ message: t('common.error') });
+      }
+    },
+    [syncNow, t, user],
+  );
+
+  const handleCommit = useCallback(async () => {
+    if (importingRef.current) return;
+    const selectedRows = previewItems.filter((item) => item.selected);
+    if (selectedRows.length === 0) return;
+
+    importingRef.current = true;
+    setIsImporting(true);
+    setStatusError(null);
+    try {
+      const result = await commitBankImport(
+        selectedRows.map((item) => ({
+          dateYmd: item.dateYmd,
+          amount: item.amount,
+          type: item.type as Transaction['type'],
+          description: item.description,
+          tagId: item.tagId,
+          cardId: item.type === 'credit' ? item.cardId : null,
+          externalId: item.externalId,
+        })),
+        { userId: user?.id ?? null },
+      );
+
+      const updatedRefs = await loadImportedStatementRefs();
+      setKnownRefs(updatedRefs);
+      setSelectionOverrides({});
+      if (user) void syncNow();
+
+      const msg =
+        result.insertedCount === 1
+          ? t('pluggy.toast_imported_one')
+          : interpolate(t('pluggy.toast_imported'), { count: result.insertedCount });
+
+      if (result.insertedIds.length > 0) {
+        showToast({
+          message: msg,
+          actionLabel: t('toast.undo'),
+          durationMs: 7000,
+          onAction: () => {
+            void handleUndoImport(result.insertedIds);
+          },
+        });
+      }
+    } catch {
+      setStatusError(t('pluggy.err_generic'));
+    } finally {
+      importingRef.current = false;
+      setIsImporting(false);
+    }
+  }, [handleUndoImport, previewItems, syncNow, t, user]);
+
+  // Strict owner gate before rendering any private UI.
+  if (authLoading) {
+    return (
+      <View style={[styles.centered, { backgroundColor: colors.bg }]}>
+        <ActivityIndicator color={colors.brand} />
+      </View>
+    );
+  }
+
+  if (!isOwner) {
+    return (
+      <View style={[styles.centered, { backgroundColor: colors.bg, padding: 24 }]}>
+        <View style={[styles.restrictedCard, { backgroundColor: colors.cardBg, borderColor: colors.border }]}>
+          <Lock size={28} color={colors.textSecondary} />
+          <Text style={[styles.restrictedTitle, { color: colors.textPrimary }]}>
+            {t('pluggy.restricted_title')}
+          </Text>
+          <Text style={[styles.restrictedBody, { color: colors.textSecondary }]}>
+            {t('pluggy.restricted_body')}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => router.replace('/')}
+            style={[styles.primaryBtn, { backgroundColor: colors.brand }]}
+          >
+            <Text style={[styles.primaryBtnText, { color: colors.brandOn }]}>
+              {t('pluggy.back_home')}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
+
+  const headerTopPad = Platform.OS === 'web' ? 16 : Math.max(insets.top, 12);
+
+  return (
+    <View style={[styles.container, { backgroundColor: colors.surface }]}>
+      <View
+        style={[
+          styles.header,
+          {
+            paddingTop: headerTopPad,
+            backgroundColor: colors.bg,
+            borderBottomColor: colors.border,
+          },
+        ]}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('common.back')}
+          onPress={() => (router.canGoBack() ? router.back() : router.replace('/menu'))}
+          style={styles.iconBtn}
+        >
+          <ArrowLeft size={22} color={colors.textPrimary} />
+        </Pressable>
+        <View style={styles.headerTitleWrap}>
+          <Text style={[styles.headerTitle, { color: colors.textPrimary }]} numberOfLines={1}>
+            {t('pluggy.title')}
+          </Text>
+          <Text style={[styles.headerSub, { color: colors.brandText }]} numberOfLines={1}>
+            {t('pluggy.private_badge')}
+          </Text>
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('pluggy.sync_all')}
+          disabled={isSyncing || storedItems.length === 0 || serverConfigured === false}
+          onPress={() => void handleSyncAll()}
+          style={[styles.iconBtn, { opacity: storedItems.length === 0 ? 0.4 : 1 }]}
+        >
+          {isSyncing ? (
+            <ActivityIndicator size="small" color={colors.brandText} />
+          ) : (
+            <RefreshCw size={20} color={colors.textPrimary} />
+          )}
+        </Pressable>
+      </View>
+
+      <ScrollView
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: Math.max(insets.bottom, 24) + 72 },
+        ]}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* Server Status & Setup Guide */}
+        <View style={[styles.card, { backgroundColor: colors.cardBg, borderColor: colors.border }]}>
+          <View style={styles.rowBetween}>
+            <View style={styles.statusRow}>
+              <View
+                style={[
+                  styles.statusDot,
+                  {
+                    backgroundColor:
+                      serverConfigured === true
+                        ? okColor
+                        : serverConfigured === false
+                          ? warnColor
+                          : colors.textMuted,
+                  },
+                ]}
+              />
+              <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
+                {serverConfigured === true
+                  ? t('pluggy.status_configured')
+                  : serverConfigured === false
+                    ? t('pluggy.status_missing')
+                    : t('pluggy.title')}
+              </Text>
+            </View>
+          </View>
+
+          {serverConfigured === false ? (
+            <Text style={[styles.helperText, { color: colors.textSecondary }]}>
+              {t('pluggy.status_missing_hint')}
+            </Text>
+          ) : null}
+
+          {statusError ? (
+            <View
+              style={[
+                styles.errorBanner,
+                { backgroundColor: hexToRgba(dangerColor, 0.1), borderColor: hexToRgba(dangerColor, 0.28) },
+              ]}
+            >
+              <Text style={[styles.errorText, { color: dangerColor }]}>{statusError}</Text>
+            </View>
+          ) : null}
+
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setGuideOpen((prev) => !prev)}
+            style={[styles.disclosureBtn, { borderTopColor: colors.border }]}
+          >
+            <Text style={[styles.disclosureLabel, { color: colors.textSecondary }]}>
+              {t('pluggy.guide_toggle')}
+            </Text>
+            {guideOpen ? (
+              <ChevronUp size={18} color={colors.textSecondary} />
+            ) : (
+              <ChevronDown size={18} color={colors.textSecondary} />
+            )}
+          </Pressable>
+
+          {guideOpen ? (
+            <View style={styles.guideBody}>
+              <Text style={[styles.guideStep, { color: colors.textSecondary }]}>{t('pluggy.guide_step_1')}</Text>
+              <Text style={[styles.guideStep, { color: colors.textSecondary }]}>{t('pluggy.guide_step_2')}</Text>
+              <Text style={[styles.guideStep, { color: colors.textSecondary }]}>{t('pluggy.guide_step_3')}</Text>
+              <Text style={[styles.guideStep, { color: colors.textSecondary }]}>{t('pluggy.guide_step_4')}</Text>
+              <Pressable
+                accessibilityRole="link"
+                onPress={() => void Linking.openURL('https://passport.pluggy.ai')}
+                style={[styles.secondaryBtn, { borderColor: colors.border }]}
+              >
+                <ExternalLink size={16} color={colors.brandText} />
+                <Text style={[styles.secondaryBtnText, { color: colors.brandText }]}>
+                  {t('pluggy.open_passport')}
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
+        </View>
+
+        {/* Connected Banks (Items) */}
+        <View style={[styles.card, { backgroundColor: colors.cardBg, borderColor: colors.border }]}>
+          <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
+            {t('pluggy.items_title')}
+          </Text>
+          <Text style={[styles.helperText, { color: colors.textSecondary }]}>
+            {t('pluggy.items_hint')}
+          </Text>
+
+          {serverDefaultItemIds.length > 0 &&
+          serverDefaultItemIds.some((id) => !storedItems.some((item) => item.itemId === id)) ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void handleUseServerItems()}
+              style={[styles.secondaryBtn, { borderColor: colors.brand, marginTop: 8 }]}
+            >
+              <Plus size={16} color={colors.brandText} />
+              <Text style={[styles.secondaryBtnText, { color: colors.brandText }]}>
+                {interpolate(t('pluggy.use_server_items'), { count: serverDefaultItemIds.length })}
+              </Text>
+            </Pressable>
+          ) : null}
+
+          <View style={styles.formStack}>
+            <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>
+              {t('pluggy.item_id_label')}
+            </Text>
+            <TextInput
+              value={itemIdInput}
+              onChangeText={(txt) => {
+                setItemIdInput(txt);
+                if (formError) setFormError(null);
+              }}
+              placeholder={t('pluggy.item_id_placeholder')}
+              placeholderTextColor={colors.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={[
+                styles.input,
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: formError ? dangerColor : colors.border,
+                  color: colors.textPrimary,
+                },
+              ]}
+            />
+
+            <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>
+              {t('pluggy.item_name_label')}
+            </Text>
+            <TextInput
+              value={nicknameInput}
+              onChangeText={setNicknameInput}
+              placeholder={t('pluggy.item_name_placeholder')}
+              placeholderTextColor={colors.textMuted}
+              style={[
+                styles.input,
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: colors.border,
+                  color: colors.textPrimary,
+                },
+              ]}
+            />
+
+            {formError ? (
+              <Text style={[styles.errorText, { color: dangerColor }]}>{formError}</Text>
+            ) : null}
+
+            <View style={styles.btnRow}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => void handleAddItem()}
+                style={[styles.secondaryBtn, { borderColor: colors.border, flex: 1 }]}
+              >
+                <Plus size={16} color={colors.textPrimary} />
+                <Text style={[styles.secondaryBtnText, { color: colors.textPrimary }]}>
+                  {t('pluggy.add_item')}
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                disabled={isSyncing || storedItems.length === 0 || serverConfigured === false}
+                onPress={() => void handleSyncAll()}
+                style={[
+                  styles.primaryBtn,
+                  {
+                    backgroundColor: colors.brand,
+                    flex: 1,
+                    opacity: isSyncing || storedItems.length === 0 || serverConfigured === false ? 0.5 : 1,
+                  },
+                ]}
+              >
+                <Text style={[styles.primaryBtnText, { color: colors.brandOn }]}>
+                  {isSyncing ? t('pluggy.syncing') : t('pluggy.sync_all')}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+
+          {lastSyncedAt ? (
+            <Text style={[styles.metaText, { color: colors.textMuted, marginTop: 10 }]}>
+              {interpolate(t('pluggy.last_sync'), { time: formatSyncTime(lastSyncedAt, language) })}
+            </Text>
+          ) : null}
+
+          {storedItems.length === 0 ? (
+            <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+              {t('pluggy.empty_items')}
+            </Text>
+          ) : (
+            <View style={styles.itemsList}>
+              {storedItems.map((entry) => {
+                const synced = syncedItems.find(
+                  (it) => it.id.toLowerCase() === entry.itemId.toLowerCase(),
+                );
+                const itemAccounts = accounts.filter(
+                  (acc) => acc.itemId.toLowerCase() === entry.itemId.toLowerCase(),
+                );
+                const consentDays = getConsentDaysRemaining(synced?.consentExpiresAt);
+                const isExpired =
+                  synced?.executionStatus === 'USER_AUTHORIZATION_EXPIRED' ||
+                  synced?.error?.code === 'USER_AUTHORIZATION_EXPIRED';
+                const statusColor = isExpired
+                  ? dangerColor
+                  : synced?.status === 'UPDATED'
+                    ? okColor
+                    : synced
+                      ? warnColor
+                      : colors.textMuted;
+                const statusLabel = isExpired
+                  ? t('pluggy.item_status_expired')
+                  : synced?.status === 'UPDATED'
+                    ? t('pluggy.item_status_updated')
+                    : synced
+                      ? t('pluggy.item_status_error')
+                      : `${entry.itemId.slice(0, 8)}...`;
+
+                return (
+                  <View
+                    key={entry.itemId}
+                    style={[
+                      styles.itemBlock,
+                      { backgroundColor: colors.surface, borderColor: colors.border },
+                    ]}
+                  >
+                    <View style={styles.rowBetween}>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={[styles.itemName, { color: colors.textPrimary }]} numberOfLines={1}>
+                          {entry.nickname || synced?.connector?.name || entry.itemId.slice(0, 8)}
+                        </Text>
+                        <Text style={[styles.itemMeta, { color: statusColor }]}>
+                          {statusLabel}
+                          {consentDays !== null && consentDays <= 30 && consentDays > 0
+                            ? ` · ${interpolate(t('pluggy.consent_expiring'), { days: consentDays })}`
+                            : ''}
+                        </Text>
+                      </View>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t('pluggy.remove_item')}
+                        onPress={() => void handleRemoveItem(entry.itemId)}
+                        style={styles.iconBtn}
+                      >
+                        <Trash2 size={18} color={colors.textMuted} />
+                      </Pressable>
+                    </View>
+
+                    {itemAccounts.length > 0 ? (
+                      <View style={styles.accountsList}>
+                        {itemAccounts.map((acc) => {
+                          const isCredit = acc.type === 'CREDIT';
+                          const accTypeLabel = isCredit
+                            ? t('pluggy.account_credit')
+                            : acc.subtype === 'SAVINGS_ACCOUNT'
+                              ? t('pluggy.account_savings')
+                              : t('pluggy.account_checking');
+                          const maskedBalance = formatMoney(acc.balance);
+                          const isSelected = selectedAccount?.id === acc.id;
+
+                          return (
+                            <View
+                              key={acc.id}
+                              style={[
+                                styles.accountRow,
+                                {
+                                  backgroundColor: colors.cardBg,
+                                  borderColor: isSelected ? colors.brand : colors.border,
+                                },
+                              ]}
+                            >
+                              <View style={styles.accountHeader}>
+                                {isCredit ? (
+                                  <CardIcon size={18} color={colors.brandText} />
+                                ) : (
+                                  <Landmark size={18} color={colors.brandText} />
+                                )}
+                                <View style={{ flex: 1, minWidth: 0 }}>
+                                  <Text
+                                    style={[styles.accountName, { color: colors.textPrimary }]}
+                                    numberOfLines={1}
+                                  >
+                                    {acc.marketingName || acc.name}
+                                  </Text>
+                                  <Text style={[styles.metaText, { color: colors.textSecondary }]}>
+                                    {accTypeLabel}
+                                    {acc.number ? ` · ${acc.number}` : ''}
+                                  </Text>
+                                </View>
+                                <Text
+                                  style={[styles.accountBalance, { color: colors.textPrimary }]}
+                                  accessibilityLabel={`${acc.marketingName || acc.name}, ${maskedBalance}`}
+                                >
+                                  {maskedBalance}
+                                </Text>
+                              </View>
+                              {isCredit && typeof acc.creditData?.availableCreditLimit === 'number' ? (
+                                <Text style={[styles.metaText, { color: colors.textMuted }]}>
+                                  {interpolate(t('pluggy.credit_limit'), {
+                                    value: formatMoney(acc.creditData.availableCreditLimit),
+                                  })}
+                                </Text>
+                              ) : null}
+                              <Pressable
+                                accessibilityRole="button"
+                                disabled={isFetchingTx}
+                                onPress={() => void handlePullTransactions(acc)}
+                                style={[
+                                  styles.secondaryBtn,
+                                  { borderColor: isSelected ? colors.brand : colors.border, marginTop: 8 },
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    styles.secondaryBtnText,
+                                    { color: isSelected ? colors.brandText : colors.textPrimary },
+                                  ]}
+                                >
+                                  {isFetchingTx && isSelected
+                                    ? t('pluggy.fetching_tx')
+                                    : t('pluggy.fetch_transactions')}
+                                </Text>
+                              </Pressable>
+                            </View>
+                          );
+                        })}
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </View>
+          )}
+        </View>
+
+        {/* Transaction Import Preview */}
+        {selectedAccount ? (
+          <View style={[styles.card, { backgroundColor: colors.cardBg, borderColor: colors.border }]}>
+            <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
+              {t('pluggy.preview_title')} · {selectedAccount.marketingName || selectedAccount.name}
+            </Text>
+
+            <View style={styles.chipSection}>
+              <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>
+                {t('pluggy.range_label')}
+              </Text>
+              <View style={styles.chipRow}>
+                {PLUGGY_SYNC_RANGE_OPTIONS.map((days) => {
+                  const active = rangeDays === days;
+                  return (
+                    <Pressable
+                      key={days}
+                      accessibilityRole="button"
+                      onPress={() => {
+                        setRangeDays(days);
+                        void handlePullTransactions(selectedAccount, days);
+                      }}
+                      style={[
+                        styles.chip,
+                        {
+                          backgroundColor: active ? colors.brand : colors.surface,
+                          borderColor: active ? colors.brand : colors.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.chipText,
+                          { color: active ? colors.brandOn : colors.textPrimary },
+                        ]}
+                      >
+                        {`${days}d`}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setIncludePending((prev) => !prev)}
+                  style={[
+                    styles.chip,
+                    {
+                      backgroundColor: includePending ? colors.brandSoft : colors.surface,
+                      borderColor: includePending ? colors.brand : colors.border,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.chipText,
+                      { color: includePending ? colors.brandText : colors.textSecondary },
+                    ]}
+                  >
+                    {t('pluggy.include_pending')}
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+
+            {selectedAccount.type === 'BANK' ? (
+              <View style={styles.chipSection}>
+                <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>
+                  {t('pluggy.default_outflow')}
+                </Text>
+                <View style={styles.chipRow}>
+                  {OUTFLOW_OPTIONS.map((opt) => {
+                    const active = defaultOutflowType === opt;
+                    return (
+                      <Pressable
+                        key={opt}
+                        accessibilityRole="button"
+                        onPress={() => setDefaultOutflowType(opt)}
+                        style={[
+                          styles.chip,
+                          {
+                            backgroundColor: active ? colors.brandSoft : colors.surface,
+                            borderColor: active ? colors.brand : colors.border,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.chipText,
+                            { color: active ? colors.brandText : colors.textSecondary },
+                          ]}
+                        >
+                          {opt === 'daily' ? t('type.daily') : t('type.expense')}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            ) : creditCards.length > 0 ? (
+              <View style={styles.chipSection}>
+                <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>
+                  {t('pluggy.card_target')}
+                </Text>
+                <View style={styles.chipRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setSelectedCardId(null)}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: selectedCardId === null ? colors.brandSoft : colors.surface,
+                        borderColor: selectedCardId === null ? colors.brand : colors.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        { color: selectedCardId === null ? colors.brandText : colors.textSecondary },
+                      ]}
+                    >
+                      {t('pluggy.no_card')}
+                    </Text>
+                  </Pressable>
+                  {creditCards.map((card) => {
+                    const active = selectedCardId === card.id;
+                    return (
+                      <Pressable
+                        key={card.id}
+                        accessibilityRole="button"
+                        onPress={() => setSelectedCardId(card.id)}
+                        style={[
+                          styles.chip,
+                          {
+                            backgroundColor: active ? colors.brandSoft : colors.surface,
+                            borderColor: active ? colors.brand : colors.border,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.chipText,
+                            { color: active ? colors.brandText : colors.textSecondary },
+                          ]}
+                        >
+                          {card.name}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            ) : null}
+
+            {txTruncated ? (
+              <Text style={[styles.metaText, { color: warnColor, marginTop: 8 }]}>
+                {t('pluggy.truncated_notice')}
+              </Text>
+            ) : null}
+
+            {mappedStatement && mappedStatement.pendingSkippedCount > 0 ? (
+              <Text style={[styles.metaText, { color: colors.textMuted, marginTop: 4 }]}>
+                {interpolate(t('pluggy.pending_skipped'), {
+                  count: mappedStatement.pendingSkippedCount,
+                })}
+              </Text>
+            ) : null}
+
+            <View style={[styles.chipRow, { marginTop: 12 }]}>
+              {([
+                ['all', interpolate(t('pluggy.filter_all'), { count: summary.totalParsed })],
+                ['new', interpolate(t('pluggy.filter_new'), { count: summary.newCount })],
+                ['duplicates', interpolate(t('pluggy.filter_dupes'), { count: summary.duplicateCount })],
+              ] as const).map(([key, label]) => {
+                const active = previewFilter === key;
+                return (
+                  <Pressable
+                    key={key}
+                    accessibilityRole="button"
+                    onPress={() => setPreviewFilter(key)}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: active ? colors.brandSoft : colors.surface,
+                        borderColor: active ? colors.brand : colors.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        { color: active ? colors.brandText : colors.textSecondary },
+                      ]}
+                    >
+                      {label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+              <Pressable
+                accessibilityRole="button"
+                onPress={handleSelectToggleAll}
+                style={[styles.chip, { backgroundColor: colors.surface, borderColor: colors.border }]}
+              >
+                <Text style={[styles.chipText, { color: colors.textPrimary }]}>
+                  {summary.selectedCount > 0
+                    ? t('pluggy.clear_selection')
+                    : t('pluggy.select_new')}
+                </Text>
+              </Pressable>
+            </View>
+
+            {isFetchingTx ? (
+              <View style={{ paddingVertical: 28, alignItems: 'center' }}>
+                <ActivityIndicator color={colors.brand} />
+              </View>
+            ) : filteredPreview.length === 0 ? (
+              <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+                {t('pluggy.no_transactions')}
+              </Text>
+            ) : (
+              <View style={styles.previewList}>
+                {filteredPreview.map((item) => {
+                  const amountText = formatMoney(item.amount);
+                  const amountColor = item.direction === 'inflow' ? okColor : colors.textPrimary;
+                  const tagTone = item.tagColor
+                    ? ensureBadgeTextTone(item.tagColor, colors.cardBg, isDark)
+                    : colors.textSecondary;
+
+                  return (
+                    <Pressable
+                      key={item.key}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: item.selected }}
+                      onPress={() => handleToggleRow(item.key, item.selected)}
+                      style={[
+                        styles.previewRow,
+                        {
+                          borderBottomColor: colors.border,
+                          opacity: item.isDuplicate ? 0.62 : 1,
+                        },
+                      ]}
+                    >
+                      <View
+                        style={[
+                          styles.checkbox,
+                          {
+                            backgroundColor: item.selected ? colors.brand : 'transparent',
+                            borderColor: item.selected ? colors.brand : colors.border,
+                          },
+                        ]}
+                      >
+                        {item.selected ? <Check size={14} color={colors.brandOn} /> : null}
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text
+                          style={[styles.previewDesc, { color: colors.textPrimary }]}
+                          numberOfLines={2}
+                        >
+                          {item.description}
+                        </Text>
+                        <Text style={[styles.metaText, { color: colors.textSecondary }]}>
+                          {item.dateYmd}
+                          {item.tagName ? ` · ` : ''}
+                          {item.tagName ? (
+                            <Text style={{ color: tagTone, fontWeight: '600' }}>
+                              {item.tagName}
+                            </Text>
+                          ) : null}
+                          {item.isDuplicate ? ` · ${t('pluggy.badge_duplicate')}` : ''}
+                          {item.isBillPayment ? ` · ${t('pluggy.badge_bill_payment')}` : ''}
+                        </Text>
+                      </View>
+                      <Text
+                        style={[styles.previewAmount, { color: amountColor }]}
+                        accessibilityLabel={`${item.description}, ${item.direction === 'inflow' ? '+' : '-'}${amountText}`}
+                      >
+                        {item.direction === 'inflow' ? `+${amountText}` : `-${amountText}`}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
+
+            <Pressable
+              accessibilityRole="button"
+              disabled={isImporting || summary.selectedCount === 0}
+              onPress={() => void handleCommit()}
+              style={[
+                styles.primaryBtn,
+                {
+                  backgroundColor: colors.brand,
+                  marginTop: 16,
+                  opacity: isImporting || summary.selectedCount === 0 ? 0.45 : 1,
+                },
+              ]}
+            >
+              <Text style={[styles.primaryBtnText, { color: colors.brandOn }]}>
+                {summary.selectedCount === 1
+                  ? t('pluggy.import_cta_one')
+                  : interpolate(t('pluggy.import_cta'), { count: summary.selectedCount })}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+      </ScrollView>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  centered: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  restrictedCard: {
+    width: '100%',
+    maxWidth: 400,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 24,
+    alignItems: 'center',
+    gap: 12,
+  },
+  restrictedTitle: { fontSize: 18, fontWeight: '700' },
+  restrictedBody: { fontSize: 14, textAlign: 'center', lineHeight: 20 },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingBottom: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: 8,
+  },
+  headerTitleWrap: { flex: 1, minWidth: 0 },
+  headerTitle: { fontSize: 18, fontWeight: '700', lineHeight: 22 },
+  headerSub: { fontSize: 12, fontWeight: '600', marginTop: 1 },
+  iconBtn: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 12,
+  },
+  scrollContent: {
+    padding: 16,
+    gap: 16,
+    maxWidth: 760,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  card: {
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 16,
+  },
+  cardTitle: { fontSize: 16, fontWeight: '700' },
+  helperText: { fontSize: 13, lineHeight: 19, marginTop: 4 },
+  metaText: { fontSize: 12, lineHeight: 17 },
+  rowBetween: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 },
+  statusDot: { width: 10, height: 10, borderRadius: 5 },
+  errorBanner: {
+    marginTop: 12,
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  errorText: { fontSize: 13, lineHeight: 18 },
+  disclosureBtn: {
+    marginTop: 12,
+    paddingTop: 12,
+    minHeight: 44,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  disclosureLabel: { fontSize: 13, fontWeight: '600' },
+  guideBody: { gap: 6, marginTop: 6 },
+  guideStep: { fontSize: 13, lineHeight: 19 },
+  formStack: { gap: 8, marginTop: 12 },
+  inputLabel: { fontSize: 12, fontWeight: '600', marginTop: 4 },
+  input: {
+    minHeight: 44,
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+  },
+  btnRow: { flexDirection: 'row', gap: 8, marginTop: 6, flexWrap: 'wrap' },
+  primaryBtn: {
+    minHeight: 44,
+    borderRadius: 12,
+    paddingHorizontal: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+    gap: 8,
+  },
+  primaryBtnText: { fontSize: 14, fontWeight: '700' },
+  secondaryBtn: {
+    minHeight: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+    gap: 6,
+  },
+  secondaryBtnText: { fontSize: 13, fontWeight: '600' },
+  emptyText: { fontSize: 13, lineHeight: 19, paddingVertical: 14 },
+  itemsList: { gap: 12, marginTop: 14 },
+  itemBlock: {
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 12,
+    gap: 10,
+  },
+  itemName: { fontSize: 15, fontWeight: '700' },
+  itemMeta: { fontSize: 12, fontWeight: '600', marginTop: 2 },
+  accountsList: { gap: 8 },
+  accountRow: {
+    borderRadius: 10,
+    borderWidth: 1,
+    padding: 12,
+  },
+  accountHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  accountName: { fontSize: 14, fontWeight: '600' },
+  accountBalance: { fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  chipSection: { marginTop: 12, gap: 6 },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: {
+    minHeight: 36,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chipText: { fontSize: 12, fontWeight: '600' },
+  previewList: { marginTop: 10 },
+  previewRow: {
+    minHeight: 54,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  checkbox: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  previewDesc: { fontSize: 14, fontWeight: '600', lineHeight: 19 },
+  previewAmount: { fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] },
+});

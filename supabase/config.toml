@@ -9,3 +9,7 @@ verify_jwt = false
 
 [functions.telegram-webhook]
 verify_jwt = false
+
+[functions.prumo-pluggy-passport]
+verify_jwt = false
+

@@ -32,7 +32,8 @@ export type VividFeatureIconName =
   | 'safe_spend'
   | 'breakdown'
   | 'bill_check'
-  | 'quick_log';
+  | 'quick_log'
+  | 'pluggy';
 
 export interface VividPaletteEntry {
   light: string;
@@ -72,6 +73,7 @@ export const VIVID_FEATURE_PALETTE: Record<VividFeatureIconName, VividPaletteEnt
   breakdown: { light: '#6D28D9', dark: '#A78BFA' },
   bill_check: { light: '#0369A1', dark: '#38BDF8' },
   quick_log: { light: '#BE185D', dark: '#F472B6' },
+  pluggy: { light: '#0F766E', dark: '#2DD4BF' },
 };
 
 /**
@@ -441,6 +443,21 @@ function renderFeatureSymbol(name: VividFeatureIconName, fg: string) {
             strokeLinejoin="round"
             fill="none"
           />
+        </>
+      );
+    case 'pluggy':
+      return (
+        <>
+          <Rect x={4.5} y={5.2} width={15} height={13.6} rx={3.6} fill={fg} fillOpacity={0.3} />
+          <Path
+            d="M8.5 12 H15.5 M13.2 9.2 L16.2 12 L13.2 14.8"
+            stroke={fg}
+            strokeWidth={2.2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            fill="none"
+          />
+          <Circle cx={8.2} cy={12} r={2.2} fill={fg} />
         </>
       );
     case 'quick_log':

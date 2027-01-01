@@ -849,7 +849,7 @@ describe('prumo-mcp-stdio CLI E2E', () => {
             method: 'tools/call',
             params: {
               name: 'quick_add_text',
-              arguments: { text: 'gastei 32 no uber e 18 na padaria', dry_run: false, idempotency_key: 'bridge-quick-1' },
+              arguments: { text: 'gastei 32 no uber em 29/12/2026 e 18 na padaria em 29/12/2026', dry_run: false, idempotency_key: 'bridge-quick-1' },
             },
           }),
           JSON.stringify({

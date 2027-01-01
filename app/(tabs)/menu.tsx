@@ -58,6 +58,7 @@ import {
   type SheetingBackup,
 } from '../../src/utils/dataExport';
 import { interpolate } from '../../src/utils/interpolate';
+import { isPluggyPassportOwner } from '../../src/utils/pluggyAccess';
 import {
   detectDuplicateTransactions,
   IGNORED_DUPLICATES_CONFIG_KEY,
@@ -688,6 +689,14 @@ export default function MenuScreen() {
               value={t('mcp.menu_sub')}
               onClick={() => router.push('/mcp')}
             />
+            {isPluggyPassportOwner(user) ? (
+              <SettingItem
+                vividIcon="pluggy"
+                label={t('pluggy.menu_label')}
+                value={t('pluggy.menu_sub')}
+                onClick={() => router.push('/pluggy')}
+              />
+            ) : null}
             <SettingItem
               vividIcon="annual_report"
               label={t('menu.annual_report')}
