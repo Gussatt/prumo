@@ -11,6 +11,11 @@ import {
   splitCompoundPurchaseText,
   type AiAssistantContext,
 } from './aiFinanceAssistant';
+import {
+  buildBankSnapshotSummary,
+  parseAccountsSnapshotForAi,
+  parsePortfolioSnapshotForAi,
+} from './pluggyAiContext';
 
 const TAGS: Tag[] = [
   {
@@ -1139,5 +1144,180 @@ describe('adversarial edge cases & invariants', () => {
     expect(withDeletedTag.matched).toBe(true);
     expect(withDeletedTag.bestMatch?.draft.amount).toBe(89.9);
     expect(withDeletedTag.bestMatch?.draft.tagId).toBeNull();
+  });
+});
+
+describe('owner-only bank_snapshot integration', () => {
+  const OWNER_BANK_UUID = '11111111-2222-4333-8444-555555555555';
+  const bankContext = buildBankSnapshotSummary(
+    parseAccountsSnapshotForAi(
+      JSON.stringify({
+        version: 1,
+        syncedAt: '2026-12-20T12:00:00.000Z',
+        duplicateItemIds: [],
+        accounts: [
+          {
+            id: 'acc-1',
+            itemId: OWNER_BANK_UUID,
+            inferredBankName: 'Nubank',
+            type: 'BANK',
+            number: '99887766',
+            name: 'Conta Corrente',
+            balance: 4500,
+            currencyCode: 'BRL',
+          },
+          {
+            id: 'card-1',
+            itemId: OWNER_BANK_UUID,
+            inferredBankName: 'Nubank',
+            type: 'CREDIT',
+            number: '44332211',
+            name: 'Cartão',
+            balance: 700,
+            currencyCode: 'BRL',
+            creditData: {
+              availableCreditLimit: 9300,
+              creditLimit: 10000,
+            },
+          },
+        ],
+        totalBankBalance: 4500,
+        totalCreditBalance: 700,
+        totalCreditLimit: 10000,
+        totalAvailableCreditLimit: 9300,
+      }),
+    ),
+    parsePortfolioSnapshotForAi(
+      JSON.stringify({
+        version: 1,
+        syncedAt: '2026-12-20T12:15:00.000Z',
+        investments: [
+          {
+            id: 'inv-1',
+            itemId: OWNER_BANK_UUID,
+            institutionName: 'BTG',
+            name: 'CDB',
+            type: 'FIXED_INCOME',
+            balance: 15000,
+          },
+        ],
+        loans: [
+          {
+            id: 'loan-1',
+            itemId: OWNER_BANK_UUID,
+            institutionName: 'Itaú',
+            contractName: 'CDC',
+            outstandingBalance: 2500,
+            paidInstallments: 5,
+            totalInstallments: 12,
+          },
+        ],
+        duplicateInvestmentsSkipped: 0,
+        duplicateLoansSkipped: 0,
+        totalInvestedBalance: 15000,
+        totalLoanOutstanding: 2500,
+        netWorthDelta: 12500,
+        syncedItemCount: 1,
+        failedItemIds: [],
+      }),
+    ),
+    3000,
+  );
+
+  it('routes all 5 PT-BR and EN bank queries to bank_snapshot for owners before safe_to_spend/spending_breakdown', () => {
+    const ownerCtx = makeContext({ bankContext, language: 'pt' });
+
+    const qBanks = runLocalAssistantTurn('Qual meu saldo real nos bancos?', ownerCtx);
+    expect(qBanks.intent).toBe('bank_snapshot');
+    expect(qBanks.bankSnapshotFocus).toBe('banks');
+    expect(qBanks.bankSnapshot?.totalBankBalance).toBe(4500);
+
+    const qInv = runLocalAssistantTurn('Quanto tenho investido?', ownerCtx);
+    expect(qInv.intent).toBe('bank_snapshot');
+    expect(qInv.bankSnapshotFocus).toBe('investments');
+    expect(qInv.message).toContain('15.000,00');
+
+    const qCards = runLocalAssistantTurn('Qual limite livre dos meus cartões?', ownerCtx);
+    expect(qCards.intent).toBe('bank_snapshot');
+    expect(qCards.bankSnapshotFocus).toBe('cards');
+    expect(qCards.message).toContain('9.300,00');
+
+    const qLoans = runLocalAssistantTurn('Como tá meu empréstimo?', ownerCtx);
+    expect(qLoans.intent).toBe('bank_snapshot');
+    expect(qLoans.bankSnapshotFocus).toBe('loans');
+    expect(qLoans.message).toContain('2.500,00');
+
+    const qOut = runLocalAssistantTurn('Quanto dinheiro tenho fora do Prumo?', ownerCtx);
+    expect(qOut.intent).toBe('bank_snapshot');
+    expect(qOut.bankSnapshotFocus).toBe('outside_prumo');
+    expect(qOut.bankSnapshot?.outsidePrumoDelta).toBe(13300);
+
+    const enCtx = makeContext({ bankContext, language: 'en' });
+    expect(runLocalAssistantTurn('What is my real bank balance?', enCtx).bankSnapshotFocus).toBe('banks');
+    expect(runLocalAssistantTurn('How much do I have invested?', enCtx).bankSnapshotFocus).toBe('investments');
+    expect(runLocalAssistantTurn('What is my available credit limit?', enCtx).bankSnapshotFocus).toBe('cards');
+    expect(runLocalAssistantTurn('How is my loan?', enCtx).bankSnapshotFocus).toBe('loans');
+    expect(runLocalAssistantTurn('How much money do I have outside Prumo?', enCtx).bankSnapshotFocus).toBe('outside_prumo');
+  });
+
+  it('gives non-owners zero bank routing, zero prompt footprint, and rejects bank_snapshot from LLM', () => {
+    const nonOwnerCtx = makeContext({ bankContext: null });
+
+    expect(runLocalAssistantTurn('Qual meu saldo real nos bancos?', nonOwnerCtx).intent).toBe('help');
+    expect(runLocalAssistantTurn('Quanto tenho investido?', nonOwnerCtx).intent).not.toBe('bank_snapshot');
+
+    const nonOwnerPrompt = buildAiChatSystemPrompt(nonOwnerCtx);
+    expect(nonOwnerPrompt).not.toContain('bank_snapshot');
+    expect(nonOwnerPrompt).not.toContain('Open Finance');
+    expect(nonOwnerPrompt).not.toContain('banksTotal=');
+
+    const rejectedLlm = parseAiChatStructuredResponse(
+      JSON.stringify({
+        intent: 'bank_snapshot',
+        bankSnapshotFocus: 'banks',
+        message: 'Você tem R$ 999.999,00 no banco!',
+      }),
+      nonOwnerCtx,
+    );
+    expect(rejectedLlm.intent).toBe('help');
+    expect(rejectedLlm.bankSnapshot).toBeUndefined();
+    expect(rejectedLlm.message).not.toContain('999.999');
+  });
+
+  it('enriches owner prompt without PII and always overrides LLM bank_snapshot text deterministically', () => {
+    const ownerCtx = makeContext({ bankContext, language: 'pt' });
+    const ownerPrompt = buildAiChatSystemPrompt(ownerCtx);
+    expect(ownerPrompt).toContain('bank_snapshot');
+    expect(ownerPrompt).toContain('Snapshot Open Finance (local, PII-free)');
+    expect(ownerPrompt).toContain('banksTotal=4500.00');
+    expect(ownerPrompt).not.toContain(OWNER_BANK_UUID);
+    expect(ownerPrompt).not.toContain('99887766');
+    expect(ownerPrompt).not.toContain('44332211');
+
+    const hallucinated = parseAiChatStructuredResponse(
+      JSON.stringify({
+        intent: 'bank_snapshot',
+        bankSnapshotFocus: 'banks',
+        message: 'Seu saldo no banco é R$ 1,00 e está tudo ótimo!',
+      }),
+      ownerCtx,
+    );
+    expect(hallucinated.intent).toBe('bank_snapshot');
+    expect(hallucinated.bankSnapshot?.totalBankBalance).toBe(4500);
+    expect(hallucinated.message).toContain('4.500,00');
+    expect(hallucinated.message).not.toContain('R$ 1,00');
+
+    // Even a numberless LLM message is replaced deterministically
+    const vague = parseAiChatStructuredResponse(
+      JSON.stringify({
+        intent: 'bank_snapshot',
+        bankSnapshotFocus: 'investments',
+        message: 'Você tem ótimos investimentos!',
+      }),
+      ownerCtx,
+    );
+    expect(vague.intent).toBe('bank_snapshot');
+    expect(vague.message).toContain('15.000,00');
+    expect(vague.message).not.toContain('ótimos investimentos');
   });
 });

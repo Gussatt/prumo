@@ -29,6 +29,14 @@ import {
   resolveTagAndCard,
   type ExtractedPurchaseItem,
 } from './telegramReceipt';
+import {
+  buildBankSnapshotPromptBlock,
+  detectBankSnapshotFocus,
+  formatBankSnapshotReply,
+  isValidBankSnapshotFocus,
+  type AiBankSnapshotSummary,
+  type BankSnapshotFocus,
+} from './pluggyAiContext';
 import { aggregateUpcomingBills, makeBillConfirmationKey } from './upcomingBills';
 
 export type AiLanguage = 'pt' | 'en';
@@ -46,6 +54,7 @@ export interface AiAssistantContext {
   todayYmd?: string;
   language?: AiLanguage;
   confirmedBillKeys?: Readonly<Record<string, string>> | ReadonlySet<string>;
+  bankContext?: AiBankSnapshotSummary | null;
 }
 
 export type AiSettingChange =
@@ -64,6 +73,7 @@ export type AiAssistantIntent =
   | 'spending_breakdown'
   | 'confirm_bill_paid'
   | 'change_setting'
+  | 'bank_snapshot'
   | 'undo'
   | 'help';
 
@@ -171,6 +181,8 @@ export interface AiAssistantReply {
   billMatch?: BillPaymentMatchResult;
   simulation?: TomorrowSpendSimulation;
   settingChanges?: AiSettingChange[];
+  bankSnapshot?: AiBankSnapshotSummary;
+  bankSnapshotFocus?: BankSnapshotFocus;
   requiresConfirmation: boolean;
 }
 
@@ -180,6 +192,7 @@ const VALID_INTENTS = new Set<AiAssistantIntent>([
   'spending_breakdown',
   'confirm_bill_paid',
   'change_setting',
+  'bank_snapshot',
   'undo',
   'help',
 ]);
@@ -1989,6 +2002,22 @@ export function runLocalAssistantTurn(
     }
   }
 
+  // 2.5. Owner-only Open Finance bank snapshot queries (checked BEFORE safe_to_spend
+  // and spending_breakdown so "limite livre dos meus cartões" never collides).
+  if (ctx.bankContext) {
+    const bankFocus = detectBankSnapshotFocus(trimmed);
+    if (bankFocus) {
+      return {
+        intent: 'bank_snapshot',
+        message: formatBankSnapshotReply(ctx.bankContext, bankFocus, lang),
+        drafts: [],
+        bankSnapshot: ctx.bankContext,
+        bankSnapshotFocus: bankFocus,
+        requiresConfirmation: false,
+      };
+    }
+  }
+
   // 3. Safe to spend / What-if spend today simulation
   if (
     /\b(?:quanto\s+(?:eu\s+)?(?:posso|consigo|da\s+pra|sobra|tenho\s+pra)\s+gastar|quanto\s+sobra\s+hoje|limite\s+(?:de\s+)?hoje|limite\s+diario|posso\s+gastar|e\s+se\s+(?:eu\s+)?gastar|se\s+(?:eu\s+)?gastar|how\s+much\s+can\s+i\s+spend|safe\s+to\s+spend|daily\s+allowance|what\s+if\s+i\s+spend)\b/.test(
@@ -2116,6 +2145,14 @@ export function buildAiChatSystemPrompt(ctx: AiAssistantContext): string {
           .join(', ')
       : '(none)';
 
+  const bankLines = ctx.bankContext ? [buildBankSnapshotPromptBlock(ctx.bankContext)] : [];
+  const intentList = ctx.bankContext
+    ? 'add_purchase | safe_to_spend | spending_breakdown | confirm_bill_paid | change_setting | bank_snapshot | undo | help'
+    : 'add_purchase | safe_to_spend | spending_breakdown | confirm_bill_paid | change_setting | undo | help';
+  const focusSchemaLine = ctx.bankContext
+    ? ['  "bankSnapshotFocus": "banks | investments | cards | loans | outside_prumo | overview | null",']
+    : [];
+
   return [
     'You are Prumo, a concise personal finance and app assistant inside the Prumo app.',
     `Preferred reply language: ${lang === 'en' ? 'English' : 'Portuguese (PT-BR)'}.`,
@@ -2125,11 +2162,12 @@ export function buildAiChatSystemPrompt(ctx: AiAssistantContext): string {
     `Snapshot safe-to-spend: dailyTarget=${safe.dailyTarget.toFixed(2)}, spentToday=${safe.spentToday.toFixed(2)}, safeToday=${safe.safeToSpendToday.toFixed(2)}, safeTomorrow=${safe.safeToSpendTomorrow.toFixed(2)}, upcomingBillsRemaining=${safe.upcomingBillsRemainingTotal.toFixed(2)}.`,
     `Snapshot month spending (${breakdown.monthKey}): total=${breakdown.totalSpent.toFixed(2)}, prevMonth=${breakdown.previousMonthSpent.toFixed(2)}, topTags=[${topTagSummary}].`,
     `Upcoming/open bills: ${billNames}.`,
+    ...bankLines,
     'Supported app settings for intent="change_setting": theme ("light"|"dark"), colorScheme ("mango"|"berry"|"terracotta"|"cobalt"|"matcha"), language ("pt"|"en"), privacy (boolean), compactDays (boolean), dailyDivisor (28|30|31), userName (string), tagBudget ({ key: "tagBudget", tagName, limit }).',
     '',
     'Respond ONLY with a single valid JSON object matching this exact schema (no markdown fences):',
     '{',
-    '  "intent": "add_purchase | safe_to_spend | spending_breakdown | confirm_bill_paid | change_setting | undo | help",',
+    `  "intent": "${intentList}",`,
     '  "message": "Short helpful reply in user language",',
     '  "drafts": [',
     '    {',
@@ -2150,6 +2188,7 @@ export function buildAiChatSystemPrompt(ctx: AiAssistantContext): string {
     '  "billQuery": "Bill or card name if confirm_bill_paid else null",',
     '  "billAmount": null,',
     '  "monthKey": "YYYY-MM or null",',
+    ...focusSchemaLine,
     '  "simulateSpendToday": null',
     '}',
   ].join('\n');
@@ -2225,6 +2264,28 @@ export function parseAiChatStructuredResponse(
     typeof parsed.message === 'string' && parsed.message.trim()
       ? parsed.message.trim().slice(0, 1000)
       : '';
+
+  if (intent === 'bank_snapshot') {
+    if (!ctx.bankContext) {
+      return {
+        intent: 'help',
+        message: buildHelpMessage(lang),
+        drafts: [],
+        requiresConfirmation: false,
+      };
+    }
+    const focus: BankSnapshotFocus = isValidBankSnapshotFocus(parsed.bankSnapshotFocus)
+      ? parsed.bankSnapshotFocus
+      : (detectBankSnapshotFocus(llmMessage) ?? 'overview');
+    return {
+      intent: 'bank_snapshot',
+      message: formatBankSnapshotReply(ctx.bankContext, focus, lang),
+      drafts: [],
+      bankSnapshot: ctx.bankContext,
+      bankSnapshotFocus: focus,
+      requiresConfirmation: false,
+    };
+  }
 
   if (intent === 'change_setting') {
     const normalized = normalizeLlmSettingChanges(parsed.settingChanges, ctx);

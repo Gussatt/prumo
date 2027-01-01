@@ -78,6 +78,16 @@ import {
 import { parseDateKey, toDateKey, toLocalNoonIso } from '../src/utils/dateKey';
 import { formatMonthShort, getDateLocale, MASKED_CURRENCY } from '../src/utils/format';
 import { interpolate } from '../src/utils/interpolate';
+import { isPluggyPassportOwner } from '../src/utils/pluggyAccess';
+import {
+  buildBankSnapshotSummary,
+  parseAccountsSnapshotForAi,
+  parsePortfolioSnapshotForAi,
+  PLUGGY_ACCOUNTS_SNAPSHOT_CONFIG_KEY,
+  PLUGGY_PORTFOLIO_SNAPSHOT_CONFIG_KEY,
+  type AiBankSnapshotSummary,
+  type BankSnapshotFocus,
+} from '../src/utils/pluggyAiContext';
 import {
   parseTagBudgetsConfig,
   serializeTagBudgetsConfig,
@@ -277,11 +287,15 @@ export default function AiChatScreen() {
     creditCards,
     budgetCategories,
     dailyAllowance,
+    futureBalances9,
   } = useFinanceData();
 
+  const isOwner = useMemo(() => isPluggyPassportOwner(user), [user]);
   const rawDailyDivisor = useConfigValue('daily_divisor', '30');
   const rawUserName = useConfigValue('user_name', '');
   const rawTagBudgets = useConfigValue(TAG_BUDGETS_CONFIG_KEY, '{}');
+  const rawPluggyAccounts = useConfigValue(PLUGGY_ACCOUNTS_SNAPSHOT_CONFIG_KEY, '');
+  const rawPluggyPortfolio = useConfigValue(PLUGGY_PORTFOLIO_SNAPSHOT_CONFIG_KEY, '');
   const tagBudgetsByTagId = useMemo(
     () => parseTagBudgetsConfig(rawTagBudgets),
     [rawTagBudgets],
@@ -385,6 +399,18 @@ export default function AiChatScreen() {
   const dangerColor = isDark ? colors.redDark : colors.red;
   const warningColor = isDark ? colors.pinkDark : colors.pink;
 
+  const bankContext = useMemo<AiBankSnapshotSummary | null>(() => {
+    if (!isOwner) return null;
+    const accountsSnap = parseAccountsSnapshotForAi(rawPluggyAccounts);
+    const portfolioSnap = parsePortfolioSnapshotForAi(rawPluggyPortfolio);
+    if (!accountsSnap && !portfolioSnap) return null;
+    const projected =
+      futureBalances9.length > 0 && Number.isFinite(futureBalances9[0])
+        ? futureBalances9[0]
+        : undefined;
+    return buildBankSnapshotSummary(accountsSnap, portfolioSnap, projected);
+  }, [isOwner, rawPluggyAccounts, rawPluggyPortfolio, futureBalances9]);
+
   const assistantContext = useMemo<AiAssistantContext>(
     () => ({
       transactions: saldosTransactions,
@@ -397,6 +423,7 @@ export default function AiChatScreen() {
       todayYmd: toDateKey(new Date()),
       language,
       confirmedBillKeys: confirmedBills,
+      bankContext,
     }),
     [
       saldosTransactions,
@@ -408,6 +435,7 @@ export default function AiChatScreen() {
       dailyAllowance,
       language,
       confirmedBills,
+      bankContext,
     ],
   );
 
@@ -415,11 +443,14 @@ export default function AiChatScreen() {
     () => [
       { icon: 'safe_spend', text: t('aiChat.starter_safe_to_spend') },
       { icon: 'breakdown', text: t('aiChat.starter_breakdown') },
+      ...(isOwner && bankContext
+        ? [{ icon: 'pluggy' as const, text: t('pluggy_ai.starter_banks') }]
+        : []),
       { icon: 'bill_check', text: t('aiChat.starter_bill') },
       { icon: 'quick_log', text: t('aiChat.starter_compound') },
       { icon: isDark ? 'theme_light' : 'theme_dark', text: t('aiChat.starter_setting') },
     ],
-    [t, isDark],
+    [t, isDark, isOwner, bankContext],
   );
 
   const activeProviderLabel = useMemo(() => {
@@ -1907,6 +1938,407 @@ export default function AiChatScreen() {
     );
   };
 
+  const renderBankSnapshotCard = (
+    summary: AiBankSnapshotSummary,
+    focus: BankSnapshotFocus,
+  ) => {
+    const focusLabelKey = `pluggy_ai.focus_${focus}` as const;
+    let heroLabel = t('pluggy_ai.hero_total_banks');
+    let heroValue = summary.totalBankBalance;
+    let heroAccent = successColor;
+    let leftMetric = {
+      label: t('pluggy_ai.metric_liquid_cash'),
+      value: summary.netLiquidCash,
+    };
+    let rightMetric = {
+      label: t('pluggy_ai.metric_invested'),
+      value: summary.totalInvestedBalance,
+    };
+
+    if (focus === 'investments') {
+      heroLabel = t('pluggy_ai.hero_invested');
+      heroValue = summary.totalInvestedBalance;
+      heroAccent = isDark ? colors.purpleDark : colors.purple;
+      leftMetric = {
+        label: t('pluggy_ai.metric_liquid_cash'),
+        value: summary.netLiquidCash,
+      };
+      rightMetric = {
+        label: t('pluggy_ai.metric_net_worth'),
+        value: summary.totalNetWorth,
+      };
+    } else if (focus === 'cards') {
+      heroLabel = t('pluggy_ai.hero_credit_available');
+      heroValue = summary.totalAvailableCreditLimit;
+      heroAccent = colors.brand;
+      leftMetric = {
+        label: t('pluggy_ai.metric_credit_balance'),
+        value: summary.totalCreditBalance,
+      };
+      rightMetric = {
+        label: t('pluggy_ai.metric_credit_limit'),
+        value: summary.totalCreditLimit,
+      };
+    } else if (focus === 'loans') {
+      heroLabel = t('pluggy_ai.hero_loans');
+      heroValue = summary.totalLoanOutstanding;
+      heroAccent = summary.totalLoanOutstanding > 0 ? dangerColor : successColor;
+      leftMetric = {
+        label: t('pluggy_ai.metric_liquid_cash'),
+        value: summary.netLiquidCash,
+      };
+      rightMetric = {
+        label: t('pluggy_ai.metric_net_worth'),
+        value: summary.totalNetWorth,
+      };
+    } else if (focus === 'outside_prumo') {
+      heroLabel = t('pluggy_ai.hero_outside_prumo');
+      heroValue =
+        summary.outsidePrumoDelta !== null ? summary.outsidePrumoDelta : summary.totalNetWorth;
+      heroAccent = heroValue < 0 ? dangerColor : successColor;
+      leftMetric = {
+        label: t('pluggy_ai.metric_net_worth'),
+        value: summary.totalNetWorth,
+      };
+      rightMetric = {
+        label: t('pluggy_ai.metric_prumo_projected'),
+        value: summary.prumoProjectedBalance ?? 0,
+      };
+    } else if (focus === 'overview') {
+      heroLabel = t('pluggy_ai.hero_net_worth');
+      heroValue = summary.totalNetWorth;
+      heroAccent = summary.totalNetWorth < 0 ? dangerColor : successColor;
+      leftMetric = {
+        label: t('pluggy_ai.metric_invested'),
+        value: summary.totalInvestedBalance,
+      };
+      rightMetric = {
+        label: t('pluggy_ai.metric_loans'),
+        value: summary.totalLoanOutstanding,
+      };
+    }
+
+    const chipBg = compositeHex(heroAccent, colors.cardBg, 0.14);
+    const chipFg = ensureBadgeTextTone(heroAccent, chipBg, isDark);
+
+    let syncBadgeText = t('pluggy_ai.badge_local');
+    if (summary.syncedAt) {
+      const parsedSync = new Date(summary.syncedAt);
+      if (!Number.isNaN(parsedSync.getTime())) {
+        const formattedTime =
+          language === 'pt'
+            ? format(parsedSync, 'dd/MM HH:mm')
+            : format(parsedSync, 'MMM d, HH:mm', { locale: getDateLocale(language) });
+        syncBadgeText = interpolate(t('pluggy_ai.badge_local_snapshot'), { time: formattedTime });
+      }
+    }
+
+    const showAccounts =
+      summary.bankAccounts.length > 0 &&
+      (focus === 'banks' || focus === 'overview' || focus === 'outside_prumo');
+    const showCards =
+      summary.creditCards.length > 0 && (focus === 'cards' || focus === 'overview');
+    const showInstitutions =
+      summary.topInstitutions.length > 0 &&
+      (focus === 'investments' || focus === 'overview' || focus === 'outside_prumo');
+    const showLoans =
+      summary.loans.length > 0 && (focus === 'loans' || focus === 'overview');
+
+    const hasAnyRows = showAccounts || showCards || showInstitutions || showLoans;
+    const formattedHero = formatMoney(heroValue, language);
+    const cardA11yLabel = interpolate(t('pluggy_ai.a11y_card'), {
+      label: heroLabel,
+      amount: formattedHero,
+    });
+
+    return (
+      <View
+        style={[styles.richCard, { backgroundColor: colors.cardBg }]}
+        accessibilityLabel={cardA11yLabel}
+      >
+        <View style={styles.cardHeaderRow}>
+          <View style={styles.bankHeaderTitleWrap}>
+            <VividFeatureIcon name="pluggy" size={22} />
+            <Text style={[styles.cardSectionTitle, { color: colors.textSecondary }]} numberOfLines={1}>
+              {`${t('pluggy_ai.card_title')} · ${t(focusLabelKey)}`}
+            </Text>
+          </View>
+          <View style={[styles.statusChip, { backgroundColor: chipBg }]}>
+            <Text style={[styles.statusChipText, { color: chipFg }]} numberOfLines={1}>
+              {syncBadgeText}
+            </Text>
+          </View>
+        </View>
+
+        <Text style={[styles.metricLabel, { color: colors.textSecondary }]}>{heroLabel}</Text>
+        <Text
+          style={[styles.heroAmount, { color: colors.textPrimary }]}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.78}
+        >
+          {formattedHero}
+        </Text>
+
+        {summary.duplicateItemsExcluded > 0 ? (
+          <Text style={[styles.cardSubMeta, { color: colors.textMuted }]}>
+            {summary.duplicateItemsExcluded === 1
+              ? t('pluggy_ai.dupes_excluded_one')
+              : interpolate(t('pluggy_ai.dupes_excluded_many'), {
+                  count: summary.duplicateItemsExcluded,
+                })}
+          </Text>
+        ) : null}
+
+        <View
+          style={[
+            styles.metricSplitRow,
+            { borderTopColor: colors.border, borderTopWidth: StyleSheet.hairlineWidth },
+          ]}
+        >
+          <View
+            style={styles.metricCol}
+            accessibilityLabel={interpolate(t('pluggy_ai.a11y_metric'), {
+              label: leftMetric.label,
+              amount: formatMoney(leftMetric.value, language),
+            })}
+          >
+            <Text style={[styles.metricLabel, { color: colors.textMuted }]} numberOfLines={1}>
+              {leftMetric.label}
+            </Text>
+            <Text
+              style={[styles.metricValue, { color: colors.textPrimary }]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.78}
+            >
+              {formatMoney(leftMetric.value, language)}
+            </Text>
+          </View>
+          <View style={[styles.metricDividerV, { backgroundColor: colors.border }]} />
+          <View
+            style={styles.metricCol}
+            accessibilityLabel={interpolate(t('pluggy_ai.a11y_metric'), {
+              label: rightMetric.label,
+              amount: formatMoney(rightMetric.value, language),
+            })}
+          >
+            <Text style={[styles.metricLabel, { color: colors.textMuted }]} numberOfLines={1}>
+              {rightMetric.label}
+            </Text>
+            <Text
+              style={[styles.metricValue, { color: colors.textPrimary }]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.78}
+            >
+              {focus === 'outside_prumo' && summary.prumoProjectedBalance === null
+                ? '--'
+                : formatMoney(rightMetric.value, language)}
+            </Text>
+          </View>
+        </View>
+
+        {!hasAnyRows &&
+        summary.totalBankBalance === 0 &&
+        summary.totalInvestedBalance === 0 &&
+        summary.totalCreditLimit === 0 &&
+        summary.totalLoanOutstanding === 0 ? (
+          <Text style={[styles.cardSubMeta, { color: colors.textMuted }]}>
+            {t('pluggy_ai.empty_data')}
+          </Text>
+        ) : null}
+
+        {showAccounts ? (
+          <View
+            style={[
+              styles.breakdownSection,
+              { borderTopColor: colors.border, borderTopWidth: StyleSheet.hairlineWidth },
+            ]}
+          >
+            <Text style={[styles.subSectionLabel, { color: colors.textSecondary }]}>
+              {t('pluggy_ai.section_accounts')}
+            </Text>
+            {summary.bankAccounts.slice(0, focus === 'overview' ? 3 : 5).map((acc, idx) => (
+              <View
+                key={`bank-${acc.bankName}-${idx}`}
+                style={styles.bankRow}
+                accessibilityLabel={interpolate(t('pluggy_ai.a11y_row'), {
+                  name: `${acc.bankName} ${acc.label}`,
+                  amount: formatMoney(acc.balance, language),
+                })}
+              >
+                <View style={styles.bankRowTextCol}>
+                  <Text style={[styles.bankRowTitle, { color: colors.textPrimary }]} numberOfLines={1}>
+                    {acc.bankName}
+                  </Text>
+                  <Text style={[styles.bankRowMeta, { color: colors.textMuted }]} numberOfLines={1}>
+                    {acc.label}
+                  </Text>
+                </View>
+                <Text
+                  style={[styles.bankRowAmount, { color: colors.textPrimary }]}
+                  numberOfLines={1}
+                >
+                  {formatMoney(acc.balance, language)}
+                </Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+
+        {showCards ? (
+          <View
+            style={[
+              styles.breakdownSection,
+              { borderTopColor: colors.border, borderTopWidth: StyleSheet.hairlineWidth },
+            ]}
+          >
+            <Text style={[styles.subSectionLabel, { color: colors.textSecondary }]}>
+              {t('pluggy_ai.section_cards')}
+            </Text>
+            {summary.creditCards.slice(0, focus === 'overview' ? 3 : 5).map((card, idx) => {
+              const dueText = card.balanceDueDate
+                ? interpolate(t('pluggy_ai.card_due_prefix'), {
+                    date: formatShortDueDate(card.balanceDueDate, language),
+                  })
+                : null;
+              const availText = interpolate(t('pluggy_ai.card_available_short'), {
+                amount: formatMoney(card.availableCreditLimit, language),
+              });
+              const limitText = interpolate(t('pluggy_ai.card_limit_short'), {
+                amount: formatMoney(card.creditLimit, language),
+              });
+              const metaParts = [availText, card.creditLimit > 0 ? limitText : null, dueText]
+                .filter(Boolean)
+                .join(' · ');
+              return (
+                <View
+                  key={`card-${card.bankName}-${idx}`}
+                  style={styles.bankRow}
+                  accessibilityLabel={interpolate(t('pluggy_ai.a11y_row'), {
+                    name: `${card.bankName} ${metaParts}`,
+                    amount: formatMoney(card.balance, language),
+                  })}
+                >
+                  <View style={styles.bankRowTextCol}>
+                    <Text style={[styles.bankRowTitle, { color: colors.textPrimary }]} numberOfLines={1}>
+                      {card.bankName}
+                    </Text>
+                    <Text style={[styles.bankRowMeta, { color: colors.textMuted }]} numberOfLines={2}>
+                      {metaParts}
+                    </Text>
+                  </View>
+                  <Text
+                    style={[styles.bankRowAmount, { color: colors.textPrimary }]}
+                    numberOfLines={1}
+                  >
+                    {formatMoney(card.balance, language)}
+                  </Text>
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
+
+        {showInstitutions ? (
+          <View
+            style={[
+              styles.breakdownSection,
+              { borderTopColor: colors.border, borderTopWidth: StyleSheet.hairlineWidth },
+            ]}
+          >
+            <Text style={[styles.subSectionLabel, { color: colors.textSecondary }]}>
+              {t('pluggy_ai.section_institutions')}
+            </Text>
+            {summary.topInstitutions.slice(0, 5).map((inst, idx) => (
+              <View
+                key={`inst-${inst.name}-${idx}`}
+                style={styles.bankRow}
+                accessibilityLabel={interpolate(t('pluggy_ai.a11y_row'), {
+                  name: inst.name,
+                  amount: formatMoney(inst.balance, language),
+                })}
+              >
+                <View style={styles.bankRowTextCol}>
+                  <Text style={[styles.bankRowTitle, { color: colors.textPrimary }]} numberOfLines={1}>
+                    {inst.name}
+                  </Text>
+                </View>
+                <Text
+                  style={[styles.bankRowAmount, { color: colors.textPrimary }]}
+                  numberOfLines={1}
+                >
+                  {formatMoney(inst.balance, language)}
+                </Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+
+        {showLoans ? (
+          <View
+            style={[
+              styles.breakdownSection,
+              { borderTopColor: colors.border, borderTopWidth: StyleSheet.hairlineWidth },
+            ]}
+          >
+            <Text style={[styles.subSectionLabel, { color: colors.textSecondary }]}>
+              {t('pluggy_ai.section_loans')}
+            </Text>
+            {summary.loans.slice(0, 4).map((loan, idx) => {
+              const parts: string[] = [];
+              if (loan.paidInstallments !== null && loan.totalInstallments !== null) {
+                parts.push(
+                  interpolate(t('pluggy_ai.loan_installments'), {
+                    paid: loan.paidInstallments,
+                    total: loan.totalInstallments,
+                  }),
+                );
+              }
+              if (loan.nextInstallmentAmount !== null && loan.nextDueDate) {
+                parts.push(
+                  interpolate(t('pluggy_ai.loan_next_due'), {
+                    amount: formatMoney(loan.nextInstallmentAmount, language),
+                    date: formatShortDueDate(loan.nextDueDate, language),
+                  }),
+                );
+              }
+              const metaLine = parts.join(' · ');
+              return (
+                <View
+                  key={`loan-${loan.institutionName}-${idx}`}
+                  style={styles.bankRow}
+                  accessibilityLabel={interpolate(t('pluggy_ai.a11y_row'), {
+                    name: `${loan.institutionName} ${loan.contractName} ${metaLine}`.trim(),
+                    amount: formatMoney(loan.outstandingBalance, language),
+                  })}
+                >
+                  <View style={styles.bankRowTextCol}>
+                    <Text style={[styles.bankRowTitle, { color: colors.textPrimary }]} numberOfLines={1}>
+                      {`${loan.institutionName} · ${loan.contractName}`}
+                    </Text>
+                    {metaLine ? (
+                      <Text style={[styles.bankRowMeta, { color: colors.textMuted }]} numberOfLines={2}>
+                        {metaLine}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Text
+                    style={[styles.bankRowAmount, { color: colors.textPrimary }]}
+                    numberOfLines={1}
+                  >
+                    {formatMoney(loan.outstandingBalance, language)}
+                  </Text>
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
+      </View>
+    );
+  };
+
   const renderMessage = useCallback(
     ({ item }: { item: ChatMessage }) => {
       if (item.role === 'user') {
@@ -2103,6 +2535,12 @@ export default function AiChatScreen() {
           {reply?.spendingBreakdown
             ? renderSpendingBreakdownCard(reply.spendingBreakdown)
             : null}
+          {isOwner && reply?.bankSnapshot
+            ? renderBankSnapshotCard(
+                reply.bankSnapshot,
+                reply.bankSnapshotFocus ?? 'overview',
+              )
+            : null}
           {showBillCard && reply.billMatch
             ? renderBillMatchCard(
                 item.id,
@@ -2120,6 +2558,7 @@ export default function AiChatScreen() {
       language,
       hideBalances,
       formatMoney,
+      isOwner,
       saveStateByMsgId,
       settingStateByMsgId,
       busyMsgIds,
@@ -3264,5 +3703,38 @@ const styles = StyleSheet.create({
     flexGrow: 1.4,
     flexBasis: 140,
     paddingHorizontal: 12,
+  },
+  bankHeaderTitleWrap: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  bankRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  bankRowTextCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  bankRowTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  bankRowMeta: {
+    fontSize: 12,
+    lineHeight: 16,
+    fontVariant: ['tabular-nums'],
+  },
+  bankRowAmount: {
+    fontSize: 14,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 0,
   },
 });
