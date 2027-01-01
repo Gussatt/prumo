@@ -14,6 +14,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   ArrowLeft,
+  Check,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -48,6 +49,10 @@ export default function LoginScreen() {
   const { colors, isDark, colorScheme } = useAppTheme();
   const { t } = useLanguage();
   const {
+    user,
+    loading: authLoading,
+    rememberMe,
+    rememberedEmail,
     signInWithEmail,
     signInWithOAuth,
     sendPasswordReset,
@@ -59,11 +64,19 @@ export default function LoginScreen() {
   const rateLimiter = useMemo(() => getSharedAuthRateLimiter(AUTH_RATE_LIMIT_STORAGE_KEY), []);
   const passwordInputRef = useRef<TextInput>(null);
   const codeInputRef = useRef<TextInput>(null);
+  const submittingRef = useRef<boolean>(false);
+  const emailTouchedRef = useRef<boolean>(typeof params.email === 'string' && params.email.length > 0);
+  const rememberTouchedRef = useRef<boolean>(false);
 
   const [mode, setMode] = useState<LoginMode>(() =>
     params.mode === 'recovery' ? 'recovery' : 'signin'
   );
-  const [email, setEmail] = useState(() => (typeof params.email === 'string' ? params.email : ''));
+  const [email, setEmail] = useState(() =>
+    typeof params.email === 'string' && params.email.length > 0
+      ? params.email
+      : rememberedEmail || ''
+  );
+  const [rememberMeChoice, setRememberMeChoice] = useState<boolean>(rememberMe);
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [recoveryCode, setRecoveryCode] = useState('');
@@ -77,6 +90,18 @@ export default function LoginScreen() {
   const [lockoutSecs, setLockoutSecs] = useState<number>(() =>
     rateLimiter.getRemainingLockoutSeconds()
   );
+
+  useEffect(() => {
+    if (!rememberTouchedRef.current) {
+      setRememberMeChoice(rememberMe);
+    }
+  }, [rememberMe]);
+
+  useEffect(() => {
+    if (!emailTouchedRef.current && rememberedEmail) {
+      setEmail(rememberedEmail);
+    }
+  }, [rememberedEmail]);
 
   useEffect(() => {
     let active = true;
@@ -124,28 +149,32 @@ export default function LoginScreen() {
   };
 
   const handleLogin = async () => {
-    if (submitting) return;
+    if (submittingRef.current || submitting) return;
+    submittingRef.current = true;
     setErrorCode(null);
     setInfoMsg(null);
     setSubmitting(true);
-    await rateLimiter.hydrateFromAsyncStorage();
-    const currentLockout = rateLimiter.getRemainingLockoutSeconds();
-    if (currentLockout > 0) {
-      setSubmitting(false);
-      setLockoutSecs(currentLockout);
-      return;
-    }
-    const res = await signInWithEmail(email, password);
-    setSubmitting(false);
-    const nextLockout = rateLimiter.getRemainingLockoutSeconds();
-    setLockoutSecs(nextLockout);
-    if (!res.ok) {
-      if (!res.error?.startsWith('rate_limit:')) {
-        setErrorCode(res.error ?? 'auth.generic_error');
+    try {
+      await rateLimiter.hydrateFromAsyncStorage();
+      const currentLockout = rateLimiter.getRemainingLockoutSeconds();
+      if (currentLockout > 0) {
+        setLockoutSecs(currentLockout);
+        return;
       }
-      return;
+      const res = await signInWithEmail(email, password, { rememberMe: rememberMeChoice });
+      const nextLockout = rateLimiter.getRemainingLockoutSeconds();
+      setLockoutSecs(nextLockout);
+      if (!res.ok) {
+        if (!res.error?.startsWith('rate_limit:')) {
+          setErrorCode(res.error ?? 'auth.generic_error');
+        }
+        return;
+      }
+      router.replace('/');
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
-    router.replace('/');
   };
 
   const handleResendConfirmation = async () => {
@@ -218,7 +247,7 @@ export default function LoginScreen() {
     setErrorCode(null);
     setInfoMsg(null);
     setSubmitting(true);
-    const res = await signInWithOAuth(provider);
+    const res = await signInWithOAuth(provider, { rememberMe: rememberMeChoice });
     setSubmitting(false);
     if (!res.ok) {
       setErrorCode(res.error ?? 'auth.generic_error');
@@ -362,123 +391,229 @@ export default function LoginScreen() {
           </View>
         )}
 
+        {user && !authLoading && mode === 'signin' && (
+          <View
+            style={[
+              styles.activeSessionCard,
+              { backgroundColor: colors.surface, borderColor: colors.border },
+            ]}
+          >
+            <View style={styles.activeSessionLeft}>
+              <CheckCircle2 size={18} color={greenColor} />
+              <Text
+                style={[styles.activeSessionText, { color: colors.textPrimary }]}
+                numberOfLines={2}
+                maxFontSizeMultiplier={1.3}
+              >
+                {interpolate(t('auth.already_signed_in'), { email: user.email ?? '' })}
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => router.replace('/')}
+              accessibilityRole="button"
+              style={({ pressed }) => [
+                styles.activeSessionBtn,
+                { backgroundColor: colors.brand, opacity: pressed ? 0.85 : 1 },
+              ]}
+            >
+              <Text
+                style={[styles.activeSessionBtnText, { color: colors.brandOn }]}
+                maxFontSizeMultiplier={1.3}
+              >
+                {t('auth.continue_to_app')}
+              </Text>
+            </Pressable>
+          </View>
+        )}
+
         {mode === 'signin' ? (
           <>
-            <View style={styles.form}>
-              <View style={styles.fieldGroup}>
-                <Text
-                  style={[styles.fieldLabel, { color: colors.textPrimary }]}
-                  maxFontSizeMultiplier={1.3}
-                >
-                  {t('auth.label_email')}
-                </Text>
-                <View
-                  style={[
-                    styles.inputGroup,
-                    { borderColor: colors.border, backgroundColor: colors.surface },
-                  ]}
-                >
-                  <Mail size={18} color={colors.textSecondary} />
-                  <TextInput
-                    value={email}
-                    onChangeText={setEmail}
-                    placeholder={t('auth.email_placeholder')}
-                    placeholderTextColor={colors.textSecondary}
-                    keyboardType="email-address"
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    autoComplete="email"
-                    textContentType="username"
-                    returnKeyType="next"
-                    onSubmitEditing={() => passwordInputRef.current?.focus()}
-                    style={[styles.input, { color: colors.textPrimary }]}
-                  />
-                </View>
-              </View>
-
-              <View style={styles.fieldGroup}>
-                <View style={styles.labelRow}>
-                  <Text
-                    style={[styles.fieldLabel, { color: colors.textPrimary }]}
-                    maxFontSizeMultiplier={1.3}
-                  >
-                    {t('auth.label_password')}
-                  </Text>
-                  <Pressable
-                    onPress={() => switchMode('recovery')}
-                    hitSlop={10}
-                    accessibilityRole="button"
-                    style={styles.forgotBtn}
-                  >
+            {(() => {
+              const formFields = (
+                <>
+                  <View style={styles.fieldGroup}>
                     <Text
-                      style={[styles.forgotText, { color: colors.brandText }]}
+                      style={[styles.fieldLabel, { color: colors.textPrimary }]}
                       maxFontSizeMultiplier={1.3}
                     >
-                      {t('auth.forgot_password')}
+                      {t('auth.label_email')}
                     </Text>
-                  </Pressable>
-                </View>
-                <View
-                  style={[
-                    styles.inputGroup,
-                    { borderColor: colors.border, backgroundColor: colors.surface },
-                  ]}
-                >
-                  <Lock size={18} color={colors.textSecondary} />
-                  <TextInput
-                    ref={passwordInputRef}
-                    value={password}
-                    onChangeText={setPassword}
-                    placeholder={t('auth.password_placeholder')}
-                    placeholderTextColor={colors.textSecondary}
-                    secureTextEntry={!showPassword}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    autoComplete="current-password"
-                    textContentType="password"
-                    returnKeyType="done"
-                    onSubmitEditing={handleLogin}
-                    style={[styles.input, { color: colors.textPrimary }]}
-                  />
+                    <View
+                      style={[
+                        styles.inputGroup,
+                        { borderColor: colors.border, backgroundColor: colors.surface },
+                      ]}
+                    >
+                      <Mail size={18} color={colors.textSecondary} />
+                      <TextInput
+                        value={email}
+                        onChangeText={(next) => {
+                          emailTouchedRef.current = true;
+                          setEmail(next);
+                        }}
+                        placeholder={t('auth.email_placeholder')}
+                        placeholderTextColor={colors.textSecondary}
+                        keyboardType="email-address"
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        autoComplete="username"
+                        textContentType="username"
+                        returnKeyType="next"
+                        onSubmitEditing={() => passwordInputRef.current?.focus()}
+                        style={[styles.input, { color: colors.textPrimary }]}
+                      />
+                    </View>
+                  </View>
+
+                  <View style={styles.fieldGroup}>
+                    <View style={styles.labelRow}>
+                      <Text
+                        style={[styles.fieldLabel, { color: colors.textPrimary }]}
+                        maxFontSizeMultiplier={1.3}
+                      >
+                        {t('auth.label_password')}
+                      </Text>
+                      <Pressable
+                        onPress={() => switchMode('recovery')}
+                        hitSlop={10}
+                        accessibilityRole="button"
+                        style={styles.forgotBtn}
+                      >
+                        <Text
+                          style={[styles.forgotText, { color: colors.brandText }]}
+                          maxFontSizeMultiplier={1.3}
+                        >
+                          {t('auth.forgot_password')}
+                        </Text>
+                      </Pressable>
+                    </View>
+                    <View
+                      style={[
+                        styles.inputGroup,
+                        { borderColor: colors.border, backgroundColor: colors.surface },
+                      ]}
+                    >
+                      <Lock size={18} color={colors.textSecondary} />
+                      <TextInput
+                        ref={passwordInputRef}
+                        value={password}
+                        onChangeText={setPassword}
+                        placeholder={t('auth.password_placeholder')}
+                        placeholderTextColor={colors.textSecondary}
+                        secureTextEntry={!showPassword}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        autoComplete="current-password"
+                        textContentType="password"
+                        returnKeyType="done"
+                        onSubmitEditing={handleLogin}
+                        style={[styles.input, { color: colors.textPrimary }]}
+                      />
+                      <Pressable
+                        onPress={() => setShowPassword((prev) => !prev)}
+                        hitSlop={13}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('auth.a11y_toggle_password')}
+                      >
+                        {showPassword ? (
+                          <EyeOff size={18} color={colors.textSecondary} />
+                        ) : (
+                          <Eye size={18} color={colors.textSecondary} />
+                        )}
+                      </Pressable>
+                    </View>
+                  </View>
+
                   <Pressable
-                    onPress={() => setShowPassword((prev) => !prev)}
-                    hitSlop={13}
-                    accessibilityRole="button"
-                    accessibilityLabel={t('auth.a11y_toggle_password')}
+                    onPress={() => {
+                      rememberTouchedRef.current = true;
+                      setRememberMeChoice((prev) => !prev);
+                    }}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: rememberMeChoice }}
+                    aria-checked={rememberMeChoice}
+                    accessibilityLabel={`${t('auth.remember_me')}. ${
+                      rememberMeChoice
+                        ? t('auth.remember_me_hint_on')
+                        : t('auth.remember_me_hint_off')
+                    }`}
+                    style={({ pressed }) => [
+                      styles.rememberRow,
+                      { opacity: pressed ? 0.72 : 1 },
+                    ]}
                   >
-                    {showPassword ? (
-                      <EyeOff size={18} color={colors.textSecondary} />
+                    <View
+                      style={[
+                        styles.checkboxBox,
+                        {
+                          backgroundColor: rememberMeChoice ? colors.brand : colors.surface,
+                          borderColor: rememberMeChoice ? colors.brand : colors.textSecondary,
+                        },
+                      ]}
+                    >
+                      {rememberMeChoice ? (
+                        <Check size={14} strokeWidth={3} color={colors.brandOn} />
+                      ) : null}
+                    </View>
+                    <View style={styles.rememberCopy}>
+                      <Text
+                        style={[styles.rememberLabel, { color: colors.textPrimary }]}
+                        maxFontSizeMultiplier={1.3}
+                      >
+                        {t('auth.remember_me')}
+                      </Text>
+                      <Text
+                        style={[styles.rememberHint, { color: colors.textSecondary }]}
+                        maxFontSizeMultiplier={1.3}
+                      >
+                        {rememberMeChoice
+                          ? t('auth.remember_me_hint_on')
+                          : t('auth.remember_me_hint_off')}
+                      </Text>
+                    </View>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={handleLogin}
+                    disabled={submitting || lockoutSecs > 0}
+                    accessibilityRole="button"
+                    style={({ pressed }) => [
+                      styles.primaryBtn,
+                      {
+                        backgroundColor: colors.primary,
+                        opacity: pressed || submitting || lockoutSecs > 0 ? 0.78 : 1,
+                      },
+                    ]}
+                  >
+                    {submitting ? (
+                      <ActivityIndicator color={colors.bg} />
                     ) : (
-                      <Eye size={18} color={colors.textSecondary} />
+                      <Text
+                        style={[styles.primaryBtnText, { color: colors.bg }]}
+                        maxFontSizeMultiplier={1.3}
+                      >
+                        {t('auth.login_cta')}
+                      </Text>
                     )}
                   </Pressable>
-                </View>
-              </View>
+                </>
+              );
 
-              <Pressable
-                onPress={handleLogin}
-                disabled={submitting || lockoutSecs > 0}
-                accessibilityRole="button"
-                style={({ pressed }) => [
-                  styles.primaryBtn,
+              if (Platform.OS === 'web') {
+                return React.createElement(
+                  'form',
                   {
-                    backgroundColor: colors.primary,
-                    opacity: pressed || submitting || lockoutSecs > 0 ? 0.78 : 1,
+                    onSubmit: (event: { preventDefault?: () => void }) => {
+                      event?.preventDefault?.();
+                      void handleLogin();
+                    },
+                    style: { display: 'flex', flexDirection: 'column', gap: 16 },
                   },
-                ]}
-              >
-                {submitting ? (
-                  <ActivityIndicator color={colors.bg} />
-                ) : (
-                  <Text
-                    style={[styles.primaryBtnText, { color: colors.bg }]}
-                    maxFontSizeMultiplier={1.3}
-                  >
-                    {t('auth.login_cta')}
-                  </Text>
-                )}
-              </Pressable>
-            </View>
+                  formFields,
+                );
+              }
+              return <View style={styles.form}>{formFields}</View>;
+            })()}
 
             {SHOW_OAUTH && (
               <>
@@ -835,4 +970,69 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   offlineText: { fontSize: 13, fontWeight: '500', flexShrink: 1, textAlign: 'center' },
+  activeSessionCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 12,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    marginBottom: 16,
+  },
+  activeSessionLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flex: 1,
+    minWidth: 180,
+  },
+  activeSessionText: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    flex: 1,
+    lineHeight: 18,
+  },
+  activeSessionBtn: {
+    minHeight: 44,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  activeSessionBtnText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  rememberRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    minHeight: 44,
+    paddingVertical: 6,
+    paddingHorizontal: 2,
+  },
+  checkboxBox: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 1,
+  },
+  rememberCopy: {
+    flex: 1,
+    gap: 2,
+  },
+  rememberLabel: {
+    fontSize: 14.5,
+    fontWeight: '600',
+    lineHeight: 20,
+  },
+  rememberHint: {
+    fontSize: 12.5,
+    lineHeight: 17,
+  },
 });

@@ -8,6 +8,7 @@ import {
   ScrollView,
   TextInput,
   Share,
+  Switch,
   Platform,
   useWindowDimensions,
   type PressableStateCallbackType,
@@ -166,12 +167,22 @@ export default function MenuScreen() {
   const { language, setLanguage, t } = useLanguage();
   const {
     user,
+    rememberMe,
+    setRememberMe,
     syncState,
     lastSyncedAt,
     syncNow,
     signOut,
     deleteAccountAndData,
   } = useAuth();
+  const handleToggleRememberMe = async (next: boolean) => {
+    await setRememberMe(next);
+    showToast({
+      message: next
+        ? t('auth.remember_me_enabled_toast')
+        : t('auth.remember_me_disabled_toast'),
+    });
+  };
   const { transactions } = useFinanceData();
   const rawIgnoredDuplicates = useConfigValue(IGNORED_DUPLICATES_CONFIG_KEY, '[]');
   const ignoredPairKeys = useMemo(
@@ -624,6 +635,50 @@ export default function MenuScreen() {
                   value={syncSubtitle}
                   onClick={() => syncNow()}
                 />
+                <Pressable
+                  onPress={() => void handleToggleRememberMe(!rememberMe)}
+                  accessibilityRole="switch"
+                  accessibilityState={{ checked: rememberMe }}
+                  aria-checked={rememberMe}
+                  accessibilityLabel={`${t('auth.remember_me')}. ${
+                    rememberMe
+                      ? t('auth.remember_me_active_sub')
+                      : t('auth.remember_me_session_sub')
+                  }`}
+                  style={({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
+                    styles.settingRow,
+                    {
+                      borderBottomColor: colors.border,
+                      borderBottomWidth: StyleSheet.hairlineWidth,
+                      opacity: pressed ? 0.78 : 1,
+                      backgroundColor: hovered ? colors.surface : 'transparent',
+                    },
+                  ]}
+                >
+                  <View style={styles.settingLeft}>
+                    <VividFeatureIcon name="cloud" size={36} />
+                    <View style={{ flexDirection: 'column', flex: 1 }}>
+                      <Text style={{ fontWeight: '600', fontSize: 15, color: colors.textPrimary }}>
+                        {t('auth.remember_me')}
+                      </Text>
+                      <Text style={{ fontSize: 13, color: colors.textSecondary, marginTop: 2 }}>
+                        {rememberMe
+                          ? t('auth.remember_me_active_sub')
+                          : t('auth.remember_me_session_sub')}
+                      </Text>
+                    </View>
+                  </View>
+                  <View style={styles.settingRight}>
+                    <Switch
+                      value={rememberMe}
+                      onValueChange={(next) => void handleToggleRememberMe(next)}
+                      trackColor={{ false: colors.border, true: colors.brand }}
+                      thumbColor={colors.cardBg}
+                      accessibilityElementsHidden
+                      importantForAccessibility="no-hide-descendants"
+                    />
+                  </View>
+                </Pressable>
                 <SettingItem
                   vividIcon="sign_out"
                   label={t('cloud.sign_out')}

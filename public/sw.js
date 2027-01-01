@@ -1,4 +1,4 @@
-const CACHE_NAME = 'prumo-pwa-v4';
+const CACHE_NAME = 'prumo-pwa-v5';
 const PRECACHE_URLS = [
   '/index.html',
   '/manifest.json',

@@ -7,10 +7,10 @@ import React, {
   useMemo,
   useRef,
 } from 'react';
-import { Linking, Platform } from 'react-native';
+import { AppState, Linking, Platform } from 'react-native';
 import * as ExpoLinking from 'expo-linking';
 import type { Session, User } from '@supabase/supabase-js';
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { authSessionStorage, supabase, isSupabaseConfigured } from '../lib/supabase';
 import { db } from '../db/db';
 import { runCloudSync } from '../services/syncAdapters';
 import type { SyncResult } from '../services/sync';
@@ -19,6 +19,7 @@ import {
   isRecoveryRedirectUrl,
   parseAuthRedirectUrl,
 } from '../utils/authRecovery';
+import { shouldRefreshSessionOnResume } from '../utils/authSessionStorage';
 import {
   AUTH_RATE_LIMIT_STORAGE_KEY,
   SIGNUP_RATE_LIMIT_STORAGE_KEY,
@@ -55,18 +56,37 @@ export interface AuthActionResult {
   needsEmailVerification?: boolean;
 }
 
+export interface AuthActionOptions {
+  rememberMe?: boolean;
+}
+
 interface AuthContextType {
   user: User | null;
   session: Session | null;
   loading: boolean;
   isConfigured: boolean;
   isPasswordRecovery: boolean;
+  rememberMe: boolean;
+  rememberedEmail: string;
   syncState: SyncState;
   lastSyncedAt: string | null;
   syncError: string | null;
-  signInWithEmail: (email: string, password: string) => Promise<AuthActionResult>;
-  signUpWithEmail: (email: string, password: string, fullName?: string) => Promise<AuthActionResult>;
-  signInWithOAuth: (provider: 'google' | 'apple') => Promise<AuthActionResult>;
+  setRememberMe: (value: boolean) => Promise<void>;
+  signInWithEmail: (
+    email: string,
+    password: string,
+    options?: AuthActionOptions,
+  ) => Promise<AuthActionResult>;
+  signUpWithEmail: (
+    email: string,
+    password: string,
+    fullName?: string,
+    options?: AuthActionOptions,
+  ) => Promise<AuthActionResult>;
+  signInWithOAuth: (
+    provider: 'google' | 'apple',
+    options?: AuthActionOptions,
+  ) => Promise<AuthActionResult>;
   sendPasswordReset: (email: string) => Promise<AuthActionResult>;
   verifyRecoveryCode: (email: string, code: string) => Promise<AuthActionResult>;
   resendConfirmationEmail: (email: string) => Promise<AuthActionResult>;
@@ -79,11 +99,19 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+const RESUME_REFRESH_THROTTLE_MS = 30_000;
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [session, setSession] = useState<Session | null>(null);
   const [sessionLoading, setSessionLoading] = useState<boolean>(() => Boolean(supabase));
   const [redirectLoading, setRedirectLoading] = useState<boolean>(false);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(false);
+  const [rememberMe, setRememberMeState] = useState<boolean>(() =>
+    authSessionStorage.getRememberMeSync(),
+  );
+  const [rememberedEmail, setRememberedEmailState] = useState<string>(() =>
+    authSessionStorage.getRememberedEmailSync(),
+  );
   const [syncState, setSyncState] = useState<SyncState>('idle');
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -95,9 +123,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const pendingSyncUserRef = useRef<string | null>(null);
   const processedUrlsRef = useRef<Set<string>>(new Set());
   const activeRedirectsRef = useRef(0);
+  const rememberMeRef = useRef<boolean>(rememberMe);
+  const sessionRef = useRef<Session | null>(session);
+  const lastResumeRefreshRef = useRef<number>(0);
   const pendingWebRecoveryRef = useRef<boolean>(
     INITIAL_WEB_RECOVERY || hasLiveWebRecoveryUrl()
   );
+
+  rememberMeRef.current = rememberMe;
+  sessionRef.current = session;
 
   const loading = sessionLoading || redirectLoading;
 
@@ -140,12 +174,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     void rateLimiter.current.hydrateFromAsyncStorage();
     void signupRateLimiter.current.hydrateFromAsyncStorage();
 
+    let mounted = true;
+    void Promise.all([
+      authSessionStorage.getRememberMe(),
+      authSessionStorage.getRememberedEmail(),
+    ])
+      .then(([persistedRememberMe, persistedEmail]) => {
+        if (!mounted) return;
+        rememberMeRef.current = persistedRememberMe;
+        setRememberMeState(persistedRememberMe);
+        setRememberedEmailState(persistedRememberMe ? persistedEmail : '');
+      })
+      .catch(() => {});
+
     if (!supabase) {
-      return;
+      return () => {
+        mounted = false;
+      };
     }
 
     const client = supabase;
-    let mounted = true;
 
     const handleNativeRedirectUrl = async (rawUrl: string | null | undefined): Promise<void> => {
       if (!rawUrl || !claimAuthRedirectUrl(processedUrlsRef.current, rawUrl)) {
@@ -204,6 +252,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const { data: listener } = client.auth.onAuthStateChange((event, nextSession) => {
       if (!mounted) return;
+      sessionRef.current = nextSession;
       setSession(nextSession);
 
       if (event === 'PASSWORD_RECOVERY') {
@@ -214,6 +263,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setIsPasswordRecovery(true);
       } else if (!nextSession) {
         setIsPasswordRecovery(false);
+      }
+
+      if (nextSession?.user?.email && rememberMeRef.current) {
+        const email = nextSession.user.email.trim().toLowerCase();
+        setRememberedEmailState(email);
+        void authSessionStorage.setRememberedEmail(email);
+        void authSessionStorage.requestPersistentStorage();
       }
 
       if (nextSession?.user?.id) {
@@ -230,7 +286,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       .getSession()
       .then(({ data }) => {
         if (!mounted) return;
+        sessionRef.current = data.session ?? null;
         setSession(data.session ?? null);
+        if (data.session?.user?.email && rememberMeRef.current) {
+          const email = data.session.user.email.trim().toLowerCase();
+          setRememberedEmailState(email);
+          void authSessionStorage.setRememberedEmail(email);
+          void authSessionStorage.requestPersistentStorage();
+        }
         if (data.session && (pendingWebRecoveryRef.current || hasLiveWebRecoveryUrl())) {
           pendingWebRecoveryRef.current = false;
           setIsPasswordRecovery(true);
@@ -261,15 +324,81 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           })
         : null;
 
+    // Foreground/resume/online token auto-refresh keeps remembered sessions alive
+    let cleanupResume: () => void = () => {};
+    if (Platform.OS !== 'web') {
+      if (AppState.currentState === 'active') {
+        void client.auth.startAutoRefresh();
+      }
+      const appStateSub = AppState.addEventListener('change', (nextState) => {
+        if (nextState === 'active') {
+          void client.auth.startAutoRefresh();
+        } else {
+          void client.auth.stopAutoRefresh();
+        }
+      });
+      cleanupResume = () => {
+        appStateSub.remove();
+        void client.auth.stopAutoRefresh();
+      };
+    } else if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+      const handleWebResume = () => {
+        if (!mounted) return;
+        if (document.visibilityState === 'hidden') return;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        void client.auth.startAutoRefresh();
+        const now = Date.now();
+        if (now - lastResumeRefreshRef.current < RESUME_REFRESH_THROTTLE_MS) return;
+        const activeSession = sessionRef.current;
+        if (activeSession && shouldRefreshSessionOnResume(activeSession.expires_at, now)) {
+          lastResumeRefreshRef.current = now;
+          void client.auth.refreshSession().catch(() => {});
+        }
+      };
+
+      void client.auth.startAutoRefresh();
+      document.addEventListener('visibilitychange', handleWebResume);
+      window.addEventListener('focus', handleWebResume);
+      window.addEventListener('online', handleWebResume);
+      cleanupResume = () => {
+        document.removeEventListener('visibilitychange', handleWebResume);
+        window.removeEventListener('focus', handleWebResume);
+        window.removeEventListener('online', handleWebResume);
+      };
+    }
+
     return () => {
       mounted = false;
       listener.subscription.unsubscribe();
       urlSubscription?.remove();
+      cleanupResume();
     };
   }, [syncNowForUser]);
 
+  const setRememberMe = useCallback(async (value: boolean): Promise<void> => {
+    const nextValue = Boolean(value);
+    rememberMeRef.current = nextValue;
+    setRememberMeState(nextValue);
+    await authSessionStorage.setRememberMe(nextValue);
+
+    if (nextValue) {
+      const activeEmail = sessionRef.current?.user?.email?.trim().toLowerCase();
+      if (activeEmail) {
+        setRememberedEmailState(activeEmail);
+        await authSessionStorage.setRememberedEmail(activeEmail);
+        void authSessionStorage.requestPersistentStorage();
+      }
+    } else {
+      setRememberedEmailState('');
+    }
+  }, []);
+
   const signInWithEmail = useCallback(
-    async (rawEmail: string, password: string): Promise<AuthActionResult> => {
+    async (
+      rawEmail: string,
+      password: string,
+      options?: AuthActionOptions,
+    ): Promise<AuthActionResult> => {
       if (!supabase) return { ok: false, error: 'auth.not_configured' };
 
       await rateLimiter.current.hydrateFromAsyncStorage();
@@ -282,6 +411,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!validateEmail(email) || !password) {
         return { ok: false, error: 'auth.invalid_credentials' };
       }
+
+      const effectiveRememberMe = options?.rememberMe ?? rememberMeRef.current;
+      await setRememberMe(effectiveRememberMe);
 
       try {
         const { error } = await supabase.auth.signInWithPassword({ email, password });
@@ -306,14 +438,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return { ok: false, error: 'auth.network_error' };
       }
 
+      if (effectiveRememberMe) {
+        setRememberedEmailState(email);
+        await authSessionStorage.setRememberedEmail(email);
+        void authSessionStorage.requestPersistentStorage();
+      } else {
+        setRememberedEmailState('');
+        await authSessionStorage.clearRememberedEmail();
+      }
+
       rateLimiter.current.recordSuccess();
       return { ok: true };
     },
-    []
+    [setRememberMe]
   );
 
   const signUpWithEmail = useCallback(
-    async (rawEmail: string, password: string, fullName?: string): Promise<AuthActionResult> => {
+    async (
+      rawEmail: string,
+      password: string,
+      fullName?: string,
+      options?: AuthActionOptions,
+    ): Promise<AuthActionResult> => {
       if (!supabase) return { ok: false, error: 'auth.not_configured' };
 
       await signupRateLimiter.current.hydrateFromAsyncStorage();
@@ -329,6 +475,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!validatePassword(password).valid) {
         return { ok: false, error: 'auth.weak_password' };
       }
+
+      const effectiveRememberMe = options?.rememberMe ?? rememberMeRef.current;
+      await setRememberMe(effectiveRememberMe);
 
       const redirectTo =
         Platform.OS === 'web'
@@ -358,6 +507,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return { ok: false, error: mapped };
         }
 
+        if (effectiveRememberMe) {
+          setRememberedEmailState(email);
+          await authSessionStorage.setRememberedEmail(email);
+          void authSessionStorage.requestPersistentStorage();
+        } else {
+          setRememberedEmailState('');
+          await authSessionStorage.clearRememberedEmail();
+        }
+
         signupRateLimiter.current.recordSuccess();
         const needsEmailVerification = !data.session;
         return { ok: true, needsEmailVerification };
@@ -365,12 +523,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return { ok: false, error: 'auth.network_error' };
       }
     },
-    []
+    [setRememberMe]
   );
 
   const signInWithOAuth = useCallback(
-    async (provider: 'google' | 'apple'): Promise<AuthActionResult> => {
+    async (
+      provider: 'google' | 'apple',
+      options?: AuthActionOptions,
+    ): Promise<AuthActionResult> => {
       if (!supabase) return { ok: false, error: 'auth.not_configured' };
+
+      const effectiveRememberMe = options?.rememberMe ?? rememberMeRef.current;
+      await setRememberMe(effectiveRememberMe);
 
       const redirectTo =
         Platform.OS === 'web'
@@ -401,7 +565,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return { ok: false, error: 'auth.network_error' };
       }
     },
-    []
+    [setRememberMe]
   );
 
   const sendPasswordReset = useCallback(async (rawEmail: string): Promise<AuthActionResult> => {
@@ -518,9 +682,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     pendingSyncUserRef.current = null;
     pendingWebRecoveryRef.current = false;
     setIsPasswordRecovery(false);
+    if (!rememberMeRef.current) {
+      setRememberedEmailState('');
+      await authSessionStorage.clearRememberedEmail();
+    }
     if (supabase) {
       await supabase.auth.signOut();
     }
+    sessionRef.current = null;
     setSession(null);
     setSyncState('idle');
     setLastSyncedAt(null);
@@ -545,8 +714,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pendingSyncUserRef.current = null;
       pendingWebRecoveryRef.current = false;
       setIsPasswordRecovery(false);
+      setRememberedEmailState('');
+      await authSessionStorage.clearRememberedEmail();
       await db.clearAllLocalData();
       await supabase.auth.signOut().catch(() => {});
+      sessionRef.current = null;
       setSession(null);
       setSyncState('idle');
       setLastSyncedAt(null);
@@ -568,9 +740,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       loading,
       isConfigured: isSupabaseConfigured,
       isPasswordRecovery,
+      rememberMe,
+      rememberedEmail,
       syncState,
       lastSyncedAt,
       syncError,
+      setRememberMe,
       signInWithEmail,
       signUpWithEmail,
       signInWithOAuth,
@@ -587,9 +762,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       session,
       loading,
       isPasswordRecovery,
+      rememberMe,
+      rememberedEmail,
       syncState,
       lastSyncedAt,
       syncError,
+      setRememberMe,
       signInWithEmail,
       signUpWithEmail,
       signInWithOAuth,
