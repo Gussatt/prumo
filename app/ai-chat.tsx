@@ -623,16 +623,21 @@ export default function AiChatScreen() {
     const list = listRef.current;
     if (!list) return;
     if (Platform.OS === 'web') {
-      const node = list.getScrollableNode?.() as
-        | {
-            scrollHeight?: number;
-            scrollTop?: number;
-            scrollTo?: (opts: { top: number; behavior?: ScrollBehavior }) => void;
-          }
-        | undefined;
+      type WebScrollNode = {
+        scrollHeight?: number;
+        scrollTop?: number;
+        scrollTo?: (opts: { top: number; behavior?: ScrollBehavior }) => void;
+      };
+      const nativeRef = (
+        list as unknown as { getNativeScrollRef?: () => WebScrollNode | undefined }
+      ).getNativeScrollRef?.();
+      const node = (list.getScrollableNode?.() ?? nativeRef) as WebScrollNode | undefined;
       if (node && typeof node.scrollHeight === 'number') {
         if (!animated) {
           node.scrollTop = node.scrollHeight;
+          if (typeof node.scrollTo === 'function') {
+            node.scrollTo({ top: node.scrollHeight, behavior: 'auto' });
+          }
         } else if (typeof node.scrollTo === 'function') {
           node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' });
         } else {
@@ -674,11 +679,11 @@ export default function AiChatScreen() {
         });
         scrollTimerRef.current = setTimeout(() => {
           scrollTimerRef.current = null;
-          if (mountedRef.current && pendingToastScrollRef.current) {
+          if (mountedRef.current && saveToastTimerRef.current !== null) {
             pendingToastScrollRef.current = false;
             scrollListToBottom(false);
           }
-        }, 120);
+        }, 160);
       }
     },
     [scrollListToBottom],
@@ -1185,7 +1190,6 @@ export default function AiChatScreen() {
 
   const handleContentSizeChange = useCallback(() => {
     if (pendingToastScrollRef.current) {
-      pendingToastScrollRef.current = false;
       scrollListToBottom(false);
       return;
     }
@@ -3292,7 +3296,7 @@ const styles = StyleSheet.create({
     gap: 14,
   },
   toastClearanceSpacer: {
-    height: 112,
+    height: 128,
   },
   userMsgWrap: {
     alignItems: 'flex-end',

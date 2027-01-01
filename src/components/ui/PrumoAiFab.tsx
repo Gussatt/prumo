@@ -130,7 +130,7 @@ export const PrumoAiFab: React.FC = () => {
   const positionStyle = isDesktop
     ? { bottom: 24, right: 24 }
     : isHeaderTop
-      ? { top: insets.top + 8, right: 14 }
+      ? { top: insets.top + 6, right: 14 }
       : placement === 'tab_bottom'
         ? { bottom: 72 + bottomPad, right: 14 }
         : placement === 'screen_bottom_raised'
@@ -138,6 +138,7 @@ export const PrumoAiFab: React.FC = () => {
           : { bottom: 22 + bottomPad, right: 16 };
 
   const orbSize = isHeaderTop ? 40 : placement === 'tab_bottom' ? 50 : 50;
+  const hitBoxSize = Math.max(orbSize, 44);
   const haloScale = haloAnim.interpolate({
     inputRange: [0, 1],
     outputRange: [1, isDesktop ? 1.18 : 1.32],
@@ -196,8 +197,10 @@ export const PrumoAiFab: React.FC = () => {
     <View pointerEvents="box-none" style={[styles.anchor, positionStyle]}>
       <View
         style={{
-          width: orbSize,
-          height: orbSize,
+          width: hitBoxSize,
+          height: hitBoxSize,
+          minWidth: 44,
+          minHeight: 44,
           alignItems: 'center',
           justifyContent: 'center',
         }}
@@ -229,9 +232,11 @@ export const PrumoAiFab: React.FC = () => {
             style={[
               styles.orbBtn,
               {
-                width: orbSize,
-                height: orbSize,
-                borderRadius: Math.round(orbSize * 0.34),
+                width: hitBoxSize,
+                height: hitBoxSize,
+                minWidth: 44,
+                minHeight: 44,
+                borderRadius: Math.round(hitBoxSize * 0.34),
                 shadowColor: isDark ? colors.brand : '#1E1916',
               },
             ]}

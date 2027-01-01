@@ -1677,7 +1677,7 @@ export function parseAppSettingsIntent(
   }
 
   // Color scheme / palette
-  const hasPaletteCue = /\b(?:paleta|palette|cor(?:es)?\s+do\s+app|esquema\s+de\s+cor|color\s+scheme|muda(?:r)?\s+(?:a\s+)?(?:paleta|cor)|troca(?:r)?\s+(?:a\s+)?(?:paleta|cor)|usa(?:r)?\s+(?:a\s+)?paleta|set\s+palette|switch\s+to\s+(?:mango|berry|terracotta|cobalt|matcha)|use\s+(?:mango|berry|terracotta|cobalt|matcha))\b/.test(norm);
+  const hasPaletteCue = /\b(?:paleta|palette|tema|theme|cor(?:es)?\s+do\s+app|esquema\s+de\s+cor|color\s+scheme|muda(?:r)?\s+(?:a\s+)?(?:paleta|cor)|troca(?:r)?\s+(?:a\s+)?(?:paleta|cor)|usa(?:r)?\s+(?:a\s+)?paleta|set\s+palette|switch\s+to\s+(?:mango|berry|terracotta|cobalt|matcha)|use\s+(?:mango|berry|terracotta|cobalt|matcha))\b/.test(norm);
   if (hasPaletteCue && !hasPurchaseOnlyCue) {
     if (/\b(?:framboesa|ameixa|berry|plum)\b/.test(norm)) {
       pushUnique({ key: 'colorScheme', value: 'berry' });

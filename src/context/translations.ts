@@ -1739,6 +1739,20 @@ export const translations = {
     'pluggy_ai.a11y_card': 'Resumo Open Finance: {label}, {amount}',
     'pluggy_ai.a11y_metric': '{label}: {amount}',
     'pluggy_ai.a11y_row': '{name}: {amount}',
+    // Menu IA & mobile capture
+    'menu_ia.receipt_items_title': '{count} itens encontrados no comprovante',
+    'menu_ia.tier_daily': 'Dia a dia',
+    'menu_ia.tier_insights': 'Planejamento & Relatórios',
+    'menu_ia.tier_advanced': 'Integrações & Avançado',
+    'menu_ia.tier_advanced_sub': 'MCP, Telegram, importação, backups e manutenção',
+    'menu_ia.section_preferences': 'Aparência & Preferências',
+    'menu_ia.transactions_label': 'Lançamentos',
+    'menu_ia.transactions_sub': 'Buscar, filtrar e editar todas as movimentações',
+    'menu_ia.horizonte_sub': 'Projeção de saldo e fluxo de caixa futuro',
+    'menu_ia.daily_avg_sub': 'Média real de gastos por dia ao longo do ano',
+    'menu_ia.privacy_label': 'Modo privacidade',
+    'menu_ia.privacy_on_sub': 'Valores e saldos ocultos na tela',
+    'menu_ia.privacy_off_sub': 'Exibir valores normalmente',
   },
   en: {
     // Tabs
@@ -3476,6 +3490,20 @@ export const translations = {
     'pluggy_ai.a11y_card': 'Open Finance snapshot: {label}, {amount}',
     'pluggy_ai.a11y_metric': '{label}: {amount}',
     'pluggy_ai.a11y_row': '{name}: {amount}',
+    // Menu IA & mobile capture
+    'menu_ia.receipt_items_title': '{count} items found in receipt',
+    'menu_ia.tier_daily': 'Daily Finance',
+    'menu_ia.tier_insights': 'Insights & Planning',
+    'menu_ia.tier_advanced': 'Power Tools & Integrations',
+    'menu_ia.tier_advanced_sub': 'MCP, Telegram, imports, backups & maintenance',
+    'menu_ia.section_preferences': 'Appearance & Preferences',
+    'menu_ia.transactions_label': 'Transactions',
+    'menu_ia.transactions_sub': 'Search, filter and edit all entries',
+    'menu_ia.horizonte_sub': 'Balance forecast and future cash flow',
+    'menu_ia.daily_avg_sub': 'Actual daily spending average across the year',
+    'menu_ia.privacy_label': 'Privacy mode',
+    'menu_ia.privacy_on_sub': 'Balances and amounts hidden on screen',
+    'menu_ia.privacy_off_sub': 'Show amounts normally',
   },
 } as const;
 
