@@ -1,9 +1,8 @@
-import { db, nowIso, runWithSyncWriteOrigin, setConfigValue } from '../db/db';
+import { db, nowIso, setConfigValue } from '../db/db';
 import { supabase } from '../lib/supabase';
 import {
   LOCAL_TABLE_MAP,
   SYNC_TABLES_ORDER,
-  pushDirtyTablesToCloud,
   syncWithCloud,
   type LocalSyncStore,
   type RemoteSyncStore,
@@ -35,35 +34,33 @@ class SQLiteSyncStore implements LocalSyncStore {
   }
 
   async setConfig(key: string, value: string): Promise<void> {
-    await runWithSyncWriteOrigin(() => setConfigValue(key, value));
+    await setConfigValue(key, value);
   }
 
   async clearAllData(): Promise<void> {
-    await runWithSyncWriteOrigin(() => db.clearAllLocalData());
+    await db.clearAllLocalData();
   }
 
   async stampUnownedRows(userId: string): Promise<number> {
-    return runWithSyncWriteOrigin(async () => {
-      let stamped = 0;
-      const now = nowIso();
-      await db.withTransactionAsync(async () => {
-        for (const table of SYNC_TABLES_ORDER) {
-          const localTable = LOCAL_TABLE_MAP[table];
-          const countRows = await db.query<{ cnt: number }>(
-            `SELECT COUNT(*) AS cnt FROM ${localTable} WHERE user_id IS NULL`
+    let stamped = 0;
+    const now = nowIso();
+    await db.withTransactionAsync(async () => {
+      for (const table of SYNC_TABLES_ORDER) {
+        const localTable = LOCAL_TABLE_MAP[table];
+        const countRows = await db.query<{ cnt: number }>(
+          `SELECT COUNT(*) AS cnt FROM ${localTable} WHERE user_id IS NULL`
+        );
+        const count = Number(countRows[0]?.cnt) || 0;
+        if (count > 0) {
+          await db.exec(
+            `UPDATE ${localTable} SET user_id = ?, updated_at = COALESCE(updated_at, ?) WHERE user_id IS NULL`,
+            [userId, now]
           );
-          const count = Number(countRows[0]?.cnt) || 0;
-          if (count > 0) {
-            await db.exec(
-              `UPDATE ${localTable} SET user_id = ?, updated_at = COALESCE(updated_at, ?) WHERE user_id IS NULL`,
-              [userId, now]
-            );
-            stamped += count;
-          }
+          stamped += count;
         }
-      });
-      return stamped;
+      }
     });
+    return stamped;
   }
 
   async getRowsModifiedAfter(
@@ -99,8 +96,7 @@ class SQLiteSyncStore implements LocalSyncStore {
 
   async upsertRows(table: SyncTableName, rows: SyncableRecord[]): Promise<void> {
     if (rows.length === 0) return;
-    await runWithSyncWriteOrigin(() =>
-      db.withTransactionAsync(async () => {
+    await db.withTransactionAsync(async () => {
       for (const r of rows) {
         switch (table) {
           case 'tags':
@@ -223,8 +219,7 @@ class SQLiteSyncStore implements LocalSyncStore {
             break;
         }
       }
-    })
-    );
+    });
   }
 }
 
@@ -307,16 +302,4 @@ export async function runCloudSync(userId: string): Promise<SyncResult> {
   const local = new SQLiteSyncStore();
   const remote = new SupabaseRemoteStore();
   return syncWithCloud(userId, local, remote);
-}
-
-export async function runDirtyCloudPush(
-  userId: string,
-  dirtyTables: SyncTableName[]
-): Promise<SyncResult> {
-  if (!supabase) {
-    throw new Error('Cloud sync is not configured.');
-  }
-  const local = new SQLiteSyncStore();
-  const remote = new SupabaseRemoteStore();
-  return pushDirtyTablesToCloud(userId, dirtyTables, local, remote);
 }
