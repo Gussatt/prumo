@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -34,6 +34,7 @@ import { useAppTheme } from '../../styles/theme';
 import { compositeHex, ensureBadgeTextTone, hexToRgba } from '../../utils/color';
 import {
   CREDIT_CARD_LIMITS_CONFIG_KEY,
+  parseCardLimitsConfig,
   serializeCardLimitsConfig,
   type CreditCardStatementBreakdown,
 } from '../../utils/creditCardCycle';
@@ -84,16 +85,21 @@ function formatSyncTimestamp(iso: string, language: Language): string {
   }
 }
 
-const PluggyCardReconcilePanelInner: React.FC<PluggyCardReconcilePanelProps> = ({
+interface PluggyCardReconcilePanelInnerProps extends PluggyCardReconcilePanelProps {
+  userId: string | null;
+}
+
+const PluggyCardReconcilePanelInner: React.FC<PluggyCardReconcilePanelInnerProps> = ({
   cardBreakdowns,
   limitsByCardId,
+  userId,
 }) => {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const isUltraNarrow = width < 350;
   const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
-  const { formatMoney } = usePrivacy();
+  const { hideBalances, formatMoney } = usePrivacy();
 
   const rawSnapshot = useConfigValue(PLUGGY_ACCOUNTS_SNAPSHOT_CONFIG_KEY, '');
   const snapshot = useMemo(
@@ -113,6 +119,16 @@ const PluggyCardReconcilePanelInner: React.FC<PluggyCardReconcilePanelProps> = (
 
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [syncingCardId, setSyncingCardId] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const refreshInFlightRef = useRef(false);
+  const syncingInFlightRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const pillAlpha = isDark ? 0.18 : 0.12;
   const healthyColor = isDark ? colors.greenDark : colors.green;
@@ -152,63 +168,97 @@ const PluggyCardReconcilePanelInner: React.FC<PluggyCardReconcilePanelProps> = (
   }, [router]);
 
   const handleRefresh = useCallback(async () => {
-    if (isRefreshing) return;
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
     setIsRefreshing(true);
     try {
       const storedItems = await loadStoredPluggyItems();
+      if (!mountedRef.current) return;
       const itemIds =
         storedItems.length > 0
           ? storedItems.map((entry) => entry.itemId)
           : snapshot?.items.map((entry) => entry.id) ?? [];
 
       if (itemIds.length === 0) {
-        showToast({ message: t('pluggy_card.refresh_no_items') });
+        if (mountedRef.current) {
+          showToast({ message: t('pluggy_card.refresh_no_items') });
+        }
         return;
       }
 
       const response = await syncPluggyItems(itemIds);
+      if (!mountedRef.current) return;
       const refreshed = buildRefreshedAccountsSnapshot(response, snapshot);
       await setConfigValue(
         PLUGGY_ACCOUNTS_SNAPSHOT_CONFIG_KEY,
         JSON.stringify(refreshed),
+        userId,
       );
-      showToast({ message: t('pluggy_card.refresh_success') });
+      if (mountedRef.current) {
+        showToast({ message: t('pluggy_card.refresh_success') });
+      }
     } catch {
-      showToast({ message: t('pluggy_card.refresh_error') });
+      if (mountedRef.current) {
+        showToast({ message: t('pluggy_card.refresh_error') });
+      }
     } finally {
-      setIsRefreshing(false);
+      refreshInFlightRef.current = false;
+      if (mountedRef.current) {
+        setIsRefreshing(false);
+      }
     }
-  }, [isRefreshing, snapshot, t]);
+  }, [snapshot, t, userId]);
 
   const handleSyncCard = useCallback(
     async (row: CardReconciliationRow) => {
-      if (!row.matchedCard || syncingCardId) return;
-      const payload = buildCardSyncPayload(row, limitsByCardId);
-      if (!payload.changed || !payload.cardId) return;
+      if (!row.matchedCard || syncingInFlightRef.current) return;
+      const initialPayload = buildCardSyncPayload(row, limitsByCardId);
+      if (!initialPayload.changed || !initialPayload.cardId) return;
 
-      setSyncingCardId(payload.cardId);
+      syncingInFlightRef.current = true;
+      setSyncingCardId(initialPayload.cardId);
       try {
         const now = nowIso();
-        const serializedLimits = serializeCardLimitsConfig(payload.nextLimitsMap);
         await db.withTransactionAsync(async () => {
-          await db.exec(
-            'UPDATE credit_cards SET closing_day = ?, due_day = ?, updated_at = ? WHERE id = ?',
-            [payload.nextClosingDay, payload.nextDueDay, now, payload.cardId],
+          const activeRows = await db.query<{ id: string }>(
+            'SELECT id FROM credit_cards WHERE id = ? AND deleted_at IS NULL',
+            [initialPayload.cardId],
           );
-          await setConfigValue(CREDIT_CARD_LIMITS_CONFIG_KEY, serializedLimits);
+          if (activeRows.length === 0) {
+            throw new Error('Card not found or deleted');
+          }
+          const limitRows = await db.query<{ value: string }>(
+            'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
+            [CREDIT_CARD_LIMITS_CONFIG_KEY],
+          );
+          const freshLimits = parseCardLimitsConfig(limitRows[0]?.value);
+          const freshPayload = buildCardSyncPayload(row, freshLimits);
+          const serializedLimits = serializeCardLimitsConfig(freshPayload.nextLimitsMap);
+          await db.exec(
+            'UPDATE credit_cards SET closing_day = ?, due_day = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
+            [freshPayload.nextClosingDay, freshPayload.nextDueDay, now, freshPayload.cardId],
+          );
+          await setConfigValue(CREDIT_CARD_LIMITS_CONFIG_KEY, serializedLimits, userId);
         });
-        showToast({
-          message: interpolate(t('pluggy_card.sync_success'), {
-            name: row.matchedCard.name,
-          }),
-        });
+        if (mountedRef.current) {
+          showToast({
+            message: interpolate(t('pluggy_card.sync_success'), {
+              name: row.matchedCard.name,
+            }),
+          });
+        }
       } catch {
-        showToast({ message: t('pluggy_card.sync_error') });
+        if (mountedRef.current) {
+          showToast({ message: t('pluggy_card.sync_error') });
+        }
       } finally {
-        setSyncingCardId(null);
+        syncingInFlightRef.current = false;
+        if (mountedRef.current) {
+          setSyncingCardId(null);
+        }
       }
     },
-    [limitsByCardId, syncingCardId, t],
+    [limitsByCardId, t, userId],
   );
 
   const renderRow = (row: CardReconciliationRow, index: number) => {
@@ -228,6 +278,10 @@ const PluggyCardReconcilePanelInner: React.FC<PluggyCardReconcilePanelProps> = (
 
     if (!isMatched || row.drift === null) {
       badgeLabel = t('pluggy_card.drift_unmatched');
+      badgeBg = badgePalettes.neutralBg;
+      badgeText = badgePalettes.neutralText;
+    } else if (hideBalances) {
+      badgeLabel = formatMoney(0, language);
       badgeBg = badgePalettes.neutralBg;
       badgeText = badgePalettes.neutralText;
     } else if (!row.hasDrift) {
@@ -298,7 +352,7 @@ const PluggyCardReconcilePanelInner: React.FC<PluggyCardReconcilePanelProps> = (
 
     return (
       <View
-        key={row.account.id}
+        key={`${row.account.itemId}:${row.account.id}`}
         style={[
           styles.rowBlock,
           index > 0 && {
@@ -344,7 +398,7 @@ const PluggyCardReconcilePanelInner: React.FC<PluggyCardReconcilePanelProps> = (
         >
           <View style={styles.balanceCell}>
             <Text style={[styles.balanceLabel, { color: colors.textMuted }]}>
-              {row.isOverpaid
+              {!hideBalances && row.isOverpaid
                 ? t('pluggy_card.label_overpaid')
                 : t('pluggy_card.label_pluggy_balance')}
             </Text>
@@ -378,6 +432,7 @@ const PluggyCardReconcilePanelInner: React.FC<PluggyCardReconcilePanelProps> = (
 
         {row.pluggyCreditLimit !== null && row.pluggyAvailableLimit !== null && (
           <View
+            accessible
             style={styles.limitBlock}
             accessibilityLabel={interpolate(t('pluggy_card.a11y_limit_bar'), {
               available: formatMoney(row.pluggyAvailableLimit, language),
@@ -391,15 +446,17 @@ const PluggyCardReconcilePanelInner: React.FC<PluggyCardReconcilePanelProps> = (
               })}
             </Text>
             <View style={[styles.limitTrack, { backgroundColor: colors.surface }]}>
-              <View
-                style={[
-                  styles.limitFill,
-                  {
-                    width: `${barPercent ?? 0}%`,
-                    backgroundColor: barColor,
-                  },
-                ]}
-              />
+              {!hideBalances && (
+                <View
+                  style={[
+                    styles.limitFill,
+                    {
+                      width: `${barPercent ?? 0}%`,
+                      backgroundColor: barColor,
+                    },
+                  ]}
+                />
+              )}
             </View>
           </View>
         )}
@@ -597,7 +654,7 @@ export const PluggyCardReconcilePanel: React.FC<PluggyCardReconcilePanelProps> =
   if (!isPluggyPassportOwner(user)) {
     return null;
   }
-  return <PluggyCardReconcilePanelInner {...props} />;
+  return <PluggyCardReconcilePanelInner {...props} userId={user?.id ?? null} />;
 };
 
 const styles = StyleSheet.create({
@@ -684,6 +741,7 @@ const styles = StyleSheet.create({
   emptyBtnText: {
     fontSize: 13,
     fontWeight: '700',
+    flexShrink: 1,
   },
   rowBlock: {
     paddingVertical: 12,
@@ -786,6 +844,7 @@ const styles = StyleSheet.create({
   syncBtnText: {
     fontSize: 13,
     fontWeight: '700',
+    flexShrink: 1,
   },
   alignedRow: {
     flexDirection: 'row',
@@ -814,5 +873,6 @@ const styles = StyleSheet.create({
   inlineLinkText: {
     fontSize: 12.5,
     fontWeight: '700',
+    flexShrink: 1,
   },
 });

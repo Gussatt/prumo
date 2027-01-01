@@ -2,7 +2,6 @@ import type { CreditCard } from '../db/db';
 import type { CreditCardStatementBreakdown } from './creditCardCycle';
 import {
   extractPluggyTransactionDateYmd,
-  suggestCreditCardForPluggyAccount,
   type PluggyAccountSummary,
   type PluggyItemSummary,
 } from './pluggyPassport';
@@ -104,16 +103,46 @@ export interface PluggySyncItemsPayloadLike {
   syncedAt: string;
 }
 
+const MAX_SAFE_AMOUNT = Math.floor(Number.MAX_SAFE_INTEGER / 100);
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function normalizeZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function asSafeAmount(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  if (Math.abs(value) > MAX_SAFE_AMOUNT) return null;
+  return normalizeZero(value);
+}
+
 function toCents(value: number): number {
-  return Math.round(value * 100);
+  return normalizeZero(Math.round(value * 100));
 }
 
 function centsToAmount(cents: number): number {
-  return cents / 100;
+  return normalizeZero(cents / 100);
 }
 
-function asFiniteNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+function addSafeCents(a: number, b: number): number {
+  const sum = a + b;
+  if (!Number.isSafeInteger(sum)) {
+    return sum < 0 ? -Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER;
+  }
+  return normalizeZero(sum);
+}
+
+function isSafeRecordKey(key: string): boolean {
+  return key.length > 0 && !UNSAFE_OBJECT_KEYS.has(key);
+}
+
+function getOwnNumber(
+  record: Record<string, number> | null | undefined,
+  key: string,
+): number | null {
+  if (!record || !isSafeRecordKey(key)) return null;
+  if (!Object.prototype.hasOwnProperty.call(record, key)) return null;
+  return asSafeAmount(record[key]);
 }
 
 function asOptionalString(value: unknown): string | null {
@@ -136,9 +165,9 @@ function parseCreditData(
     brand: asOptionalString(obj.brand),
     balanceCloseDate: asOptionalString(obj.balanceCloseDate),
     balanceDueDate: asOptionalString(obj.balanceDueDate),
-    availableCreditLimit: asFiniteNumber(obj.availableCreditLimit),
-    creditLimit: asFiniteNumber(obj.creditLimit),
-    minimumPayment: asFiniteNumber(obj.minimumPayment),
+    availableCreditLimit: asSafeAmount(obj.availableCreditLimit),
+    creditLimit: asSafeAmount(obj.creditLimit),
+    minimumPayment: asSafeAmount(obj.minimumPayment),
   };
 }
 
@@ -193,6 +222,7 @@ export function parsePluggyAccountsSnapshot(
   }
 
   const accounts: PluggyAccountsSnapshotAccountV1[] = [];
+  const seenAccountIds = new Set<string>();
   for (const rawAcc of obj.accounts) {
     if (!rawAcc || typeof rawAcc !== 'object' || Array.isArray(rawAcc)) continue;
     const entry = rawAcc as Record<string, unknown>;
@@ -200,9 +230,12 @@ export function parsePluggyAccountsSnapshot(
     const itemId = asOptionalString(entry.itemId);
     const name = asOptionalString(entry.name);
     const type = entry.type;
-    const balance = asFiniteNumber(entry.balance);
+    const balance = asSafeAmount(entry.balance);
     if (!id || !itemId || !name || balance === null) continue;
     if (type !== 'BANK' && type !== 'CREDIT') continue;
+    const normAccountId = normalizeId(id);
+    if (seenAccountIds.has(normAccountId)) continue;
+    seenAccountIds.add(normAccountId);
     accounts.push({
       id,
       itemId,
@@ -233,6 +266,7 @@ export function parsePluggyAccountsSnapshot(
   }
 
   const totals = computeSnapshotTotals(accounts, duplicateItemIds);
+  const parsedTotalCreditLimit = asSafeAmount(obj.totalCreditLimit);
 
   return {
     version: 1,
@@ -240,11 +274,14 @@ export function parsePluggyAccountsSnapshot(
     items,
     accounts,
     duplicateItemIds,
-    totalBankBalance: asFiniteNumber(obj.totalBankBalance) ?? totals.totalBankBalance,
-    totalCreditBalance: asFiniteNumber(obj.totalCreditBalance) ?? totals.totalCreditBalance,
-    totalCreditLimit: asFiniteNumber(obj.totalCreditLimit) ?? totals.totalCreditLimit,
+    totalBankBalance: asSafeAmount(obj.totalBankBalance) ?? totals.totalBankBalance,
+    totalCreditBalance: asSafeAmount(obj.totalCreditBalance) ?? totals.totalCreditBalance,
+    totalCreditLimit:
+      parsedTotalCreditLimit !== null && parsedTotalCreditLimit >= 0
+        ? parsedTotalCreditLimit
+        : totals.totalCreditLimit,
     totalAvailableCreditLimit:
-      asFiniteNumber(obj.totalAvailableCreditLimit) ?? totals.totalAvailableCreditLimit,
+      asSafeAmount(obj.totalAvailableCreditLimit) ?? totals.totalAvailableCreditLimit,
   };
 }
 
@@ -266,18 +303,20 @@ function computeSnapshotTotals(
 
   for (const acc of accounts) {
     if (duplicateSet.has(normalizeId(acc.itemId))) continue;
+    const safeBalance = asSafeAmount(acc.balance);
+    if (safeBalance === null) continue;
     if (acc.type === 'BANK') {
-      bankCents += toCents(acc.balance);
+      bankCents = addSafeCents(bankCents, toCents(safeBalance));
       continue;
     }
-    creditBalanceCents += toCents(acc.balance);
-    const limit = asFiniteNumber(acc.creditData?.creditLimit);
+    creditBalanceCents = addSafeCents(creditBalanceCents, toCents(safeBalance));
+    const limit = asSafeAmount(acc.creditData?.creditLimit);
     if (limit !== null && limit > 0) {
-      creditLimitCents += toCents(limit);
+      creditLimitCents = addSafeCents(creditLimitCents, toCents(limit));
     }
-    const available = asFiniteNumber(acc.creditData?.availableCreditLimit);
+    const available = asSafeAmount(acc.creditData?.availableCreditLimit);
     if (available !== null) {
-      availableLimitCents += toCents(available);
+      availableLimitCents = addSafeCents(availableLimitCents, toCents(available));
     }
   }
 
@@ -312,6 +351,116 @@ function formatBrandLevelLabel(
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
+const CARD_MATCH_STOPWORDS = new Set([
+  'cartao',
+  'card',
+  'credito',
+  'credit',
+  'banco',
+  'bank',
+  'conta',
+  'platinum',
+  'black',
+  'gold',
+  'infinite',
+  'mastercard',
+  'visa',
+  'elo',
+  'amex',
+  'internacional',
+  'international',
+  'meu',
+  'minha',
+]);
+
+function normalizeMatchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function extractLast4(numberStr: string | null | undefined): string | null {
+  if (!numberStr || typeof numberStr !== 'string') return null;
+  const match = /(\d{4})\D*$/.exec(numberStr.trim());
+  return match ? match[1] : null;
+}
+
+function scoreAccountCardPair(
+  account: PluggyAccountsSnapshotAccountV1,
+  card: Pick<CreditCard, 'id' | 'name'>,
+): number {
+  if (account.type !== 'CREDIT') return 0;
+  const cardNameNorm = normalizeMatchText(card.name);
+  if (!cardNameNorm) return 0;
+
+  const haystack = normalizeMatchText(
+    [
+      account.marketingName,
+      account.name,
+      account.inferredBankName,
+      account.creditData?.brand,
+      account.creditData?.level,
+      account.number,
+    ]
+      .filter(Boolean)
+      .join(' '),
+  );
+  if (!haystack) return 0;
+
+  const last4 = extractLast4(account.number);
+  const tokens = cardNameNorm
+    .split(/[^a-z0-9]+/)
+    .filter((tok) => tok.length >= 3 && !CARD_MATCH_STOPWORDS.has(tok));
+
+  let score = 0;
+  if (last4 && cardNameNorm.includes(last4)) score += 10;
+  if (cardNameNorm.length >= 3 && haystack.includes(cardNameNorm)) score += 8;
+  for (const tok of tokens) {
+    if (haystack.includes(tok)) score += 2;
+  }
+  return score;
+}
+
+function matchPluggyAccountsToCards(
+  accounts: readonly PluggyAccountsSnapshotAccountV1[],
+  cards: readonly CreditCard[],
+): Map<number, string> {
+  const candidates: Array<{
+    accountIdx: number;
+    cardIdx: number;
+    cardId: string;
+    score: number;
+  }> = [];
+
+  for (let accountIdx = 0; accountIdx < accounts.length; accountIdx += 1) {
+    const account = accounts[accountIdx];
+    for (let cardIdx = 0; cardIdx < cards.length; cardIdx += 1) {
+      const card = cards[cardIdx];
+      const score = scoreAccountCardPair(account, card);
+      if (score >= 2) {
+        candidates.push({ accountIdx, cardIdx, cardId: card.id, score });
+      }
+    }
+  }
+
+  candidates.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (a.accountIdx !== b.accountIdx) return a.accountIdx - b.accountIdx;
+    return a.cardIdx - b.cardIdx;
+  });
+
+  const assigned = new Map<number, string>();
+  const usedCardIds = new Set<string>();
+  for (const cand of candidates) {
+    if (assigned.has(cand.accountIdx) || usedCardIds.has(cand.cardId)) continue;
+    assigned.set(cand.accountIdx, cand.cardId);
+    usedCardIds.add(cand.cardId);
+  }
+  return assigned;
+}
+
 /**
  * Reconcile live Pluggy credit accounts against local Prumo credit cards,
  * excluding duplicate Pluggy items and preventing two Pluggy accounts from
@@ -324,10 +473,17 @@ export function buildCardReconciliationRows({
 }: BuildCardReconciliationInput): CardReconciliationRow[] {
   if (!snapshot || !Array.isArray(snapshot.accounts)) return [];
 
-  const duplicateSet = new Set(snapshot.duplicateItemIds.map(normalizeId));
+  const duplicateSet = new Set(
+    Array.isArray(snapshot.duplicateItemIds)
+      ? snapshot.duplicateItemIds.map(normalizeId)
+      : [],
+  );
   const itemById = new Map<string, PluggyAccountsSnapshotItemV1>();
-  for (const item of snapshot.items) {
-    itemById.set(normalizeId(item.id), item);
+  if (Array.isArray(snapshot.items)) {
+    for (const item of snapshot.items) {
+      if (!item || typeof item.id !== 'string') continue;
+      itemById.set(normalizeId(item.id), item);
+    }
   }
 
   const activeBreakdowns = cardBreakdowns.filter(
@@ -340,50 +496,72 @@ export function buildCardReconciliationRows({
     allCards.push(bd.card);
   }
 
-  const usedCardIds = new Set<string>();
-  const rows: CardReconciliationRow[] = [];
+  const eligibleAccounts: Array<{
+    account: PluggyAccountsSnapshotAccountV1;
+    item: PluggyAccountsSnapshotItemV1 | null;
+    safeBalance: number;
+  }> = [];
+  const seenAccountIds = new Set<string>();
 
   for (const account of snapshot.accounts) {
-    if (account.type !== 'CREDIT') continue;
-    if (duplicateSet.has(normalizeId(account.itemId))) continue;
+    if (!account || account.type !== 'CREDIT') continue;
+    const normItemId = normalizeId(account.itemId);
+    const item = itemById.get(normItemId) ?? null;
+    if (duplicateSet.has(normItemId) || Boolean(item?.isDuplicateOfItemId)) continue;
+    const normAccountId = normalizeId(account.id);
+    if (seenAccountIds.has(normAccountId)) continue;
+    const safeBalance = asSafeAmount(account.balance);
+    if (safeBalance === null) continue;
+    seenAccountIds.add(normAccountId);
+    eligibleAccounts.push({ account, item, safeBalance });
+  }
 
-    const item = itemById.get(normalizeId(account.itemId)) ?? null;
-    const suggestedId = suggestCreditCardForPluggyAccount(account, allCards);
-    const matchedCardId =
-      suggestedId && !usedCardIds.has(suggestedId) ? suggestedId : null;
-    if (matchedCardId) {
-      usedCardIds.add(matchedCardId);
-    }
+  const matches = matchPluggyAccountsToCards(
+    eligibleAccounts.map((entry) => entry.account),
+    allCards,
+  );
 
+  const rows: CardReconciliationRow[] = [];
+
+  for (let idx = 0; idx < eligibleAccounts.length; idx += 1) {
+    const { account, item, safeBalance } = eligibleAccounts[idx];
+    const matchedCardId = matches.get(idx) ?? null;
     const matchedBreakdown = matchedCardId
       ? breakdownByCardId.get(matchedCardId) ?? null
       : null;
     const matchedCard = matchedBreakdown?.card ?? null;
 
-    const isOverpaid = account.balance < 0;
-    const pluggyBalanceCents = toCents(Math.abs(account.balance));
+    const signedPluggyCents = toCents(safeBalance);
+    const isOverpaid = signedPluggyCents < 0;
+    const pluggyBalanceCents = Math.abs(signedPluggyCents);
     const pluggyBalance = centsToAmount(pluggyBalanceCents);
 
-    const prumoBalanceCents = matchedBreakdown
-      ? toCents(matchedBreakdown.utilization.activeBalance)
+    const rawPrumoBalance = matchedBreakdown
+      ? asSafeAmount(matchedBreakdown.utilization.activeBalance)
       : null;
+    const prumoBalanceCents =
+      rawPrumoBalance !== null ? toCents(rawPrumoBalance) : null;
     const prumoBalance =
       prumoBalanceCents !== null ? centsToAmount(prumoBalanceCents) : null;
 
+    const rawDriftCents =
+      prumoBalanceCents !== null ? signedPluggyCents - prumoBalanceCents : null;
     const driftCents =
-      prumoBalanceCents !== null ? pluggyBalanceCents - prumoBalanceCents : null;
+      rawDriftCents !== null && Number.isSafeInteger(rawDriftCents)
+        ? normalizeZero(rawDriftCents)
+        : null;
     const drift = driftCents !== null ? centsToAmount(driftCents) : null;
     const hasDrift = driftCents !== null && Math.abs(driftCents) >= 1;
 
-    const rawLimit = asFiniteNumber(account.creditData?.creditLimit);
+    const rawLimit = asSafeAmount(account.creditData?.creditLimit);
     const pluggyCreditLimit =
       rawLimit !== null && rawLimit > 0 ? centsToAmount(toCents(rawLimit)) : null;
 
-    const rawAvailable = asFiniteNumber(account.creditData?.availableCreditLimit);
+    const rawAvailable = asSafeAmount(account.creditData?.availableCreditLimit);
     const pluggyAvailableLimit =
       rawAvailable !== null ? centsToAmount(toCents(rawAvailable)) : null;
 
-    const rawMinPayment = asFiniteNumber(account.creditData?.minimumPayment);
+    const rawMinPayment = asSafeAmount(account.creditData?.minimumPayment);
     const pluggyMinimumPayment =
       rawMinPayment !== null && rawMinPayment > 0
         ? centsToAmount(toCents(rawMinPayment))
@@ -399,7 +577,7 @@ export function buildCardReconciliationRows({
     const pluggyDueDay = extractPluggyDayOfMonth(pluggyDueDateRaw);
 
     const rawPrumoLimit = matchedCard
-      ? asFiniteNumber(limitsByCardId[matchedCard.id])
+      ? getOwnNumber(limitsByCardId, matchedCard.id)
       : null;
     const prumoLimit =
       rawPrumoLimit !== null && rawPrumoLimit > 0
@@ -408,6 +586,7 @@ export function buildCardReconciliationRows({
 
     const limitDiffers = Boolean(
       matchedCard &&
+        isSafeRecordKey(matchedCard.id) &&
         pluggyCreditLimit !== null &&
         (prumoLimit === null || toCents(pluggyCreditLimit) !== toCents(prumoLimit)),
     );
@@ -431,7 +610,8 @@ export function buildCardReconciliationRows({
           : isOverpaid
             ? 0
             : pluggyBalanceCents;
-      utilizationPercent = Math.round((usedCents / limitCents) * 1000) / 10;
+      const pct = Math.round((usedCents / limitCents) * 1000) / 10;
+      utilizationPercent = Number.isFinite(pct) ? normalizeZero(pct) : null;
     }
 
     rows.push({
@@ -439,7 +619,7 @@ export function buildCardReconciliationRows({
       item,
       matchedCard,
       matchedBreakdown,
-      pluggyBalanceRaw: account.balance,
+      pluggyBalanceRaw: safeBalance,
       pluggyBalance,
       prumoBalance,
       drift,
@@ -474,7 +654,17 @@ export function buildCardSyncPayload(
   row: CardReconciliationRow,
   limitsByCardId: Record<string, number>,
 ): CardSyncPayload {
-  const nextLimitsMap: Record<string, number> = { ...limitsByCardId };
+  const nextLimitsMap: Record<string, number> = {};
+  if (limitsByCardId && typeof limitsByCardId === 'object') {
+    for (const key of Object.keys(limitsByCardId)) {
+      if (!isSafeRecordKey(key)) continue;
+      const safe = getOwnNumber(limitsByCardId, key);
+      if (safe !== null && safe > 0) {
+        nextLimitsMap[key] = centsToAmount(toCents(safe));
+      }
+    }
+  }
+
   if (!row.matchedCard) {
     return {
       cardId: '',
@@ -492,16 +682,33 @@ export function buildCardSyncPayload(
       ? row.pluggyClosingDay
       : row.matchedCard.closingDay ?? null;
 
-  if (row.pluggyCreditLimit !== null && row.pluggyCreditLimit > 0) {
-    nextLimitsMap[row.matchedCard.id] = centsToAmount(toCents(row.pluggyCreditLimit));
+  const safeCardKey = isSafeRecordKey(row.matchedCard.id);
+  const safeLimit = asSafeAmount(row.pluggyCreditLimit);
+  if (safeCardKey && safeLimit !== null && safeLimit > 0) {
+    nextLimitsMap[row.matchedCard.id] = centsToAmount(toCents(safeLimit));
   }
+
+  const existingSafeLimit = safeCardKey
+    ? getOwnNumber(nextLimitsMap, row.matchedCard.id)
+    : null;
+  const prevLimit = safeCardKey ? getOwnNumber(limitsByCardId, row.matchedCard.id) : null;
+  const limitChanged =
+    safeCardKey &&
+    safeLimit !== null &&
+    safeLimit > 0 &&
+    (prevLimit === null ||
+      prevLimit <= 0 ||
+      existingSafeLimit === null ||
+      toCents(prevLimit) !== toCents(existingSafeLimit));
+  const dueChanged = nextDueDay !== (row.matchedCard.dueDay ?? null);
+  const closingChanged = nextClosingDay !== (row.matchedCard.closingDay ?? null);
 
   return {
     cardId: row.matchedCard.id,
     nextDueDay,
     nextClosingDay,
     nextLimitsMap,
-    changed: row.limitDiffers || row.dueDayDiffers || row.closingDayDiffers,
+    changed: Boolean(limitChanged || dueChanged || closingChanged),
   };
 }
 
@@ -526,13 +733,20 @@ export function buildRefreshedAccountsSnapshot(
     }
   }
 
+  const rawItems = Array.isArray(res?.items) ? res.items : [];
+  const rawAccounts = Array.isArray(res?.accounts) ? res.accounts : [];
+
   const items: PluggyAccountsSnapshotItemV1[] = [];
+  const seenItemIds = new Set<string>();
   const inferredByItemId = new Map<string, string>();
   const duplicateItemIds: string[] = [];
   const seenDuplicates = new Set<string>();
 
-  for (const rawItem of res.items) {
+  for (const rawItem of rawItems) {
+    if (!rawItem || typeof rawItem.id !== 'string') continue;
     const normId = normalizeId(rawItem.id);
+    if (seenItemIds.has(normId)) continue;
+    seenItemIds.add(normId);
     const prev = prevItemById.get(normId);
     const connectorName = asOptionalString(rawItem.connector?.name) ?? prev?.connectorName ?? null;
     const inferredBankName = prev?.inferredBankName ?? connectorName ?? 'Banco';
@@ -564,12 +778,26 @@ export function buildRefreshedAccountsSnapshot(
     }
   }
 
-  const accounts: PluggyAccountsSnapshotAccountV1[] = res.accounts.map((acc) => {
+  const accounts: PluggyAccountsSnapshotAccountV1[] = [];
+  const seenAccountIds = new Set<string>();
+  for (const acc of rawAccounts) {
+    if (!acc || typeof acc.id !== 'string' || typeof acc.itemId !== 'string') continue;
+    if (acc.type !== 'BANK' && acc.type !== 'CREDIT') continue;
+    const normAccId = normalizeId(acc.id);
+    if (seenAccountIds.has(normAccId)) continue;
+    seenAccountIds.add(normAccId);
+
+    const normItemId = normalizeId(acc.itemId);
+    if (prevDuplicateSet.has(normItemId) && !seenDuplicates.has(normItemId)) {
+      seenDuplicates.add(normItemId);
+      duplicateItemIds.push(acc.itemId);
+    }
+
     const inferredBankName =
-      inferredByItemId.get(normalizeId(acc.itemId)) ??
-      prevAccountBankById.get(normalizeId(acc.id)) ??
+      inferredByItemId.get(normItemId) ??
+      prevAccountBankById.get(normAccId) ??
       'Banco';
-    return {
+    accounts.push({
       id: acc.id,
       itemId: acc.itemId,
       inferredBankName,
@@ -578,7 +806,7 @@ export function buildRefreshedAccountsSnapshot(
       number: asOptionalString(acc.number),
       name: acc.name,
       marketingName: asOptionalString(acc.marketingName),
-      balance: asFiniteNumber(acc.balance) ?? 0,
+      balance: asSafeAmount(acc.balance) ?? 0,
       currencyCode: asOptionalString(acc.currencyCode) ?? 'BRL',
       updatedAt: asOptionalString(acc.updatedAt),
       creditData: acc.creditData
@@ -587,19 +815,20 @@ export function buildRefreshedAccountsSnapshot(
             brand: asOptionalString(acc.creditData.brand),
             balanceCloseDate: asOptionalString(acc.creditData.balanceCloseDate),
             balanceDueDate: asOptionalString(acc.creditData.balanceDueDate),
-            availableCreditLimit: asFiniteNumber(acc.creditData.availableCreditLimit),
-            creditLimit: asFiniteNumber(acc.creditData.creditLimit),
-            minimumPayment: asFiniteNumber(acc.creditData.minimumPayment),
+            availableCreditLimit: asSafeAmount(acc.creditData.availableCreditLimit),
+            creditLimit: asSafeAmount(acc.creditData.creditLimit),
+            minimumPayment: asSafeAmount(acc.creditData.minimumPayment),
           }
         : null,
-    };
-  });
+    });
+  }
 
   const totals = computeSnapshotTotals(accounts, duplicateItemIds);
+  const syncedAt = asOptionalString(res?.syncedAt) ?? new Date().toISOString();
 
   return {
     version: 1,
-    syncedAt: res.syncedAt,
+    syncedAt,
     items,
     accounts,
     duplicateItemIds,

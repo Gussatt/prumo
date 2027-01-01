@@ -1,7 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('../context/ThemeContext', () => ({ useTheme: vi.fn() }));
+
 import type { CreditCard } from '../db/db';
 import { translations } from '../context/translations';
+import { COLOR_SCHEME_LIST } from '../styles/theme';
+import { compositeHex, ensureBadgeTextTone, getContrastRatio } from './color';
 import type { CreditCardStatementBreakdown } from './creditCardCycle';
+import { isPluggyPassportOwner } from './pluggyAccess';
 import {
   PLUGGY_ACCOUNTS_SNAPSHOT_CONFIG_KEY,
   buildCardReconciliationRows,
@@ -322,7 +328,7 @@ describe('pluggyCardReconcile', () => {
       expect(rows[1].matchedCard).toBeNull();
     });
 
-    it('computes integer-cent drift and overpaid state accurately', () => {
+    it('computes signed integer-cent drift and overpaid state accurately', () => {
       const nuCard = makeCard({ id: 'card-nu', name: 'Nubank', closingDay: 3, dueDay: 10 });
       const snapshot = makeSnapshot({
         accounts: [
@@ -347,9 +353,305 @@ describe('pluggyCardReconcile', () => {
       expect(rows[0].isOverpaid).toBe(true);
       expect(rows[0].pluggyBalance).toBe(120.3);
       expect(rows[0].prumoBalance).toBe(0.1);
-      expect(rows[0].drift).toBe(120.2);
-      expect(rows[0].driftCents).toBe(12020);
+      expect(rows[0].drift).toBe(-120.4);
+      expect(rows[0].driftCents).toBe(-12040);
       expect(rows[0].hasDrift).toBe(true);
+
+      // Opposite signs with identical magnitude must NOT falsely report "In sync"
+      const oppositeRows = buildCardReconciliationRows({
+        snapshot,
+        cardBreakdowns: [makeBreakdown(nuCard, 120.3)],
+        limitsByCardId: {},
+      });
+      expect(oppositeRows[0].hasDrift).toBe(true);
+      expect(oppositeRows[0].drift).toBe(-240.6);
+      expect(oppositeRows[0].driftCents).toBe(-24060);
+    });
+
+    it('handles -0.004 rounding without flagging overpaid zero or -0', () => {
+      const nuCard = makeCard({ id: 'card-nu', name: 'Nubank', closingDay: 3, dueDay: 10 });
+      const rows = buildCardReconciliationRows({
+        snapshot: makeSnapshot({
+          accounts: [
+            {
+              id: 'acc-nu',
+              itemId: '11111111-1111-4111-8111-111111111111',
+              inferredBankName: 'Nubank',
+              type: 'CREDIT',
+              name: 'Nubank',
+              balance: -0.004,
+              currencyCode: 'BRL',
+              creditData: {
+                creditLimit: 1000,
+                availableCreditLimit: -0,
+              },
+            },
+          ],
+        }),
+        cardBreakdowns: [makeBreakdown(nuCard, 0)],
+        limitsByCardId: {},
+      });
+      expect(rows[0].isOverpaid).toBe(false);
+      expect(Object.is(rows[0].pluggyBalance, 0)).toBe(true);
+      expect(Object.is(rows[0].pluggyAvailableLimit, 0)).toBe(true);
+      expect(Object.is(rows[0].drift, 0)).toBe(true);
+      expect(rows[0].hasDrift).toBe(false);
+    });
+
+    it('prevents single-card false matching, slot stealing, and stopword collisions', () => {
+      const nuCard = makeCard({ id: 'card-nu', name: 'Nubank' });
+      const singleFalseMatch = buildCardReconciliationRows({
+        snapshot: makeSnapshot({
+          accounts: [
+            {
+              id: 'acc-c6',
+              itemId: '11111111-1111-4111-8111-111111111111',
+              inferredBankName: 'C6 Bank',
+              type: 'CREDIT',
+              name: 'C6 Carbon',
+              balance: 500,
+              currencyCode: 'BRL',
+            },
+          ],
+        }),
+        cardBreakdowns: [makeBreakdown(nuCard, 100)],
+        limitsByCardId: {},
+      });
+      expect(singleFalseMatch[0].matchedCard).toBeNull();
+
+      // C6 listed before Nubank must NOT steal Nubank's slot
+      const slotStealCheck = buildCardReconciliationRows({
+        snapshot: makeSnapshot({
+          accounts: [
+            {
+              id: 'acc-c6',
+              itemId: '11111111-1111-4111-8111-111111111111',
+              inferredBankName: 'C6 Bank',
+              type: 'CREDIT',
+              name: 'C6 Carbon',
+              balance: 500,
+              currencyCode: 'BRL',
+            },
+            {
+              id: 'acc-nu',
+              itemId: '11111111-1111-4111-8111-111111111111',
+              inferredBankName: 'Nubank',
+              type: 'CREDIT',
+              name: 'Cartão Nubank',
+              balance: 250,
+              currencyCode: 'BRL',
+            },
+          ],
+        }),
+        cardBreakdowns: [makeBreakdown(nuCard, 250)],
+        limitsByCardId: {},
+      });
+      expect(slotStealCheck[0].matchedCard).toBeNull();
+      expect(slotStealCheck[1].matchedCard?.id).toBe('card-nu');
+
+      // Best-score-first wins over array order
+      const nuPlatCard = makeCard({ id: 'card-nu-plat', name: 'Nubank Platinum' });
+      const bestScoreCheck = buildCardReconciliationRows({
+        snapshot: makeSnapshot({
+          accounts: [
+            {
+              id: 'acc-nu-gold',
+              itemId: '11111111-1111-4111-8111-111111111111',
+              inferredBankName: 'Nubank',
+              type: 'CREDIT',
+              name: 'Nubank Gold',
+              balance: 100,
+              currencyCode: 'BRL',
+            },
+            {
+              id: 'acc-nu-plat',
+              itemId: '11111111-1111-4111-8111-111111111111',
+              inferredBankName: 'Nubank',
+              type: 'CREDIT',
+              name: 'Nubank Platinum',
+              balance: 200,
+              currencyCode: 'BRL',
+            },
+          ],
+        }),
+        cardBreakdowns: [makeBreakdown(nuPlatCard, 200)],
+        limitsByCardId: {},
+      });
+      expect(bestScoreCheck[0].matchedCard).toBeNull();
+      expect(bestScoreCheck[1].matchedCard?.id).toBe('card-nu-plat');
+
+      // Generic stopwords like "Cartão" must not match unrelated banks
+      const stopwordCheck = buildCardReconciliationRows({
+        snapshot: makeSnapshot({
+          accounts: [
+            {
+              id: 'acc-c6',
+              itemId: '11111111-1111-4111-8111-111111111111',
+              inferredBankName: 'C6 Bank',
+              type: 'CREDIT',
+              name: 'Cartão C6',
+              balance: 300,
+              currencyCode: 'BRL',
+            },
+          ],
+        }),
+        cardBreakdowns: [makeBreakdown(makeCard({ id: 'card-nu', name: 'Cartão Nubank' }), 100)],
+        limitsByCardId: {},
+      });
+      expect(stopwordCheck[0].matchedCard).toBeNull();
+
+      // Diacritics and masked last4 digits match cleanly
+      const itauCard = makeCard({ id: 'card-itau', name: 'Itau Click 4321' });
+      const diacriticLast4 = buildCardReconciliationRows({
+        snapshot: makeSnapshot({
+          accounts: [
+            {
+              id: 'acc-itau',
+              itemId: '11111111-1111-4111-8111-111111111111',
+              inferredBankName: 'Itaú',
+              type: 'CREDIT',
+              name: 'Itaú Click',
+              number: '****4321',
+              balance: 150,
+              currencyCode: 'BRL',
+            },
+          ],
+        }),
+        cardBreakdowns: [makeBreakdown(itauCard, 150)],
+        limitsByCardId: {},
+      });
+      expect(diacriticLast4[0].matchedCard?.id).toBe('card-itau');
+    });
+
+    it('excludes items marked isDuplicateOfItemId even when omitted from duplicateItemIds and deduplicates account ids', () => {
+      const nuCard = makeCard({ id: 'card-nu', name: 'Nubank' });
+      const rows = buildCardReconciliationRows({
+        snapshot: makeSnapshot({
+          items: [
+            {
+              id: '11111111-1111-4111-8111-111111111111',
+              inferredBankName: 'Nubank',
+              status: 'UPDATED',
+            },
+            {
+              id: '22222222-2222-4222-8222-222222222222',
+              inferredBankName: 'Inter',
+              status: 'UPDATED',
+              isDuplicateOfItemId: '11111111-1111-4111-8111-111111111111',
+            },
+          ],
+          duplicateItemIds: [],
+          accounts: [
+            {
+              id: 'acc-nu-card',
+              itemId: '11111111-1111-4111-8111-111111111111',
+              inferredBankName: 'Nubank',
+              type: 'CREDIT',
+              name: 'Nubank',
+              balance: 100,
+              currencyCode: 'BRL',
+            },
+            {
+              id: 'ACC-NU-CARD',
+              itemId: '11111111-1111-4111-8111-111111111111',
+              inferredBankName: 'Nubank',
+              type: 'CREDIT',
+              name: 'Nubank Dup',
+              balance: 999,
+              currencyCode: 'BRL',
+            },
+            {
+              id: 'acc-inter-dup',
+              itemId: '22222222-2222-4222-8222-222222222222',
+              inferredBankName: 'Inter',
+              type: 'CREDIT',
+              name: 'Inter Dup',
+              balance: 500,
+              currencyCode: 'BRL',
+            },
+          ],
+        }),
+        cardBreakdowns: [makeBreakdown(nuCard, 100)],
+        limitsByCardId: {},
+      });
+      expect(rows).toHaveLength(1);
+      expect(rows[0].pluggyBalance).toBe(100);
+    });
+
+    it('ignores unsafe numbers (NaN, Infinity, 1e16, MAX_SAFE_INTEGER) and prototype-polluting keys', () => {
+      const poisonedJson =
+        '{"version":1,"syncedAt":"2027-01-01T12:00:00Z","__proto__":{"polluted":true},"items":[{"id":"i1","status":"UPDATED"}],"accounts":[{"id":"a1","itemId":"i1","type":"CREDIT","name":"Nu","balance":1e16,"creditData":{"creditLimit":1e308}},{"id":"a2","itemId":"i1","type":"CREDIT","name":"Ok","balance":200,"creditData":{"creditLimit":9007199254740991,"availableCreditLimit":100}}],"duplicateItemIds":[],"totalBankBalance":1e308}';
+      const parsed = parsePluggyAccountsSnapshot(poisonedJson);
+      expect(({} as { polluted?: boolean }).polluted).toBeUndefined();
+      expect(parsed).not.toBeNull();
+      expect(parsed?.accounts).toHaveLength(1);
+      expect(parsed?.accounts[0].id).toBe('a2');
+      expect(parsed?.accounts[0].creditData?.creditLimit).toBeNull();
+      expect(parsed?.totalBankBalance).toBe(0);
+
+      const badRows = buildCardReconciliationRows({
+        snapshot: makeSnapshot({
+          accounts: [
+            {
+              id: 'acc-nan',
+              itemId: '11111111-1111-4111-8111-111111111111',
+              inferredBankName: 'Nubank',
+              type: 'CREDIT',
+              name: 'NaN Card',
+              balance: Number.NaN,
+              currencyCode: 'BRL',
+            },
+            {
+              id: 'acc-inf',
+              itemId: '11111111-1111-4111-8111-111111111111',
+              inferredBankName: 'Nubank',
+              type: 'CREDIT',
+              name: 'Inf Card',
+              balance: Number.POSITIVE_INFINITY,
+              currencyCode: 'BRL',
+            },
+            {
+              id: 'acc-huge',
+              itemId: '11111111-1111-4111-8111-111111111111',
+              inferredBankName: 'Nubank',
+              type: 'CREDIT',
+              name: 'Huge Card',
+              balance: 1e16,
+              currencyCode: 'BRL',
+            },
+          ],
+        }),
+        cardBreakdowns: [],
+        limitsByCardId: {},
+      });
+      expect(badRows).toEqual([]);
+
+      const protoCard = makeCard({ id: '__proto__', name: 'Nubank' });
+      const protoRows = buildCardReconciliationRows({
+        snapshot: makeSnapshot(),
+        cardBreakdowns: [makeBreakdown(protoCard, 100)],
+        limitsByCardId: Object.assign({}, { constructor: 99999, valid: 5000 }),
+      });
+      expect(protoRows[0].prumoLimit).toBeNull();
+      expect(protoRows[0].limitDiffers).toBe(false);
+      const protoPayload = buildCardSyncPayload(protoRows[0], {
+        valid: 5000,
+        badInf: Number.POSITIVE_INFINITY,
+        badNeg: -100,
+      });
+      expect(Object.prototype.hasOwnProperty.call(protoPayload.nextLimitsMap, '__proto__')).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(protoPayload.nextLimitsMap, 'constructor')).toBe(false);
+      expect(protoPayload.nextLimitsMap).toEqual({ valid: 5000 });
+    });
+  });
+
+  describe('leap-year and month-end dates', () => {
+    it('validates leap years and month-end calendar days accurately', () => {
+      expect(extractPluggyDayOfMonth('2028-02-29T00:00:00.000Z')).toBe(29);
+      expect(extractPluggyDayOfMonth('2027-02-29T00:00:00.000Z')).toBeNull();
+      expect(extractPluggyDayOfMonth('2027-01-31T00:00:00.000Z')).toBe(31);
+      expect(extractPluggyDayOfMonth('2027-04-31T00:00:00.000Z')).toBeNull();
+      expect(extractPluggyDayOfMonth('2027-12-31T00:00:00+00:00')).toBe(31);
     });
   });
 
@@ -444,6 +746,17 @@ describe('pluggyCardReconcile', () => {
         prev,
       );
 
+      expect(Object.keys(refreshed).sort()).toEqual([
+        'accounts',
+        'duplicateItemIds',
+        'items',
+        'syncedAt',
+        'totalAvailableCreditLimit',
+        'totalBankBalance',
+        'totalCreditBalance',
+        'totalCreditLimit',
+        'version',
+      ]);
       expect(refreshed.version).toBe(1);
       expect(refreshed.items[0].nickname).toBe('Meu Nubank');
       expect(refreshed.items[0].inferredBankName).toBe('Nubank');
@@ -453,6 +766,102 @@ describe('pluggyCardReconcile', () => {
       expect(refreshed.totalCreditBalance).toBe(2000);
       expect(refreshed.totalCreditLimit).toBe(12000);
       expect(refreshed.totalAvailableCreditLimit).toBe(10000);
+    });
+
+    it('keeps duplicate exclusion when duplicate item is omitted from res.items and sanitizes bad balances', () => {
+      const prev = makeSnapshot({
+        duplicateItemIds: ['22222222-2222-4222-8222-222222222222'],
+      });
+      const refreshed = buildRefreshedAccountsSnapshot(
+        {
+          syncedAt: '',
+          items: [
+            {
+              id: '11111111-1111-4111-8111-111111111111',
+              status: 'UPDATED',
+            },
+          ],
+          accounts: [
+            {
+              id: 'acc-dup-orphan',
+              itemId: '22222222-2222-4222-8222-222222222222',
+              type: 'CREDIT',
+              name: 'Dup Inter',
+              balance: 900,
+              creditData: { creditLimit: 5000, availableCreditLimit: 4100 },
+            },
+            {
+              id: 'acc-bad-bal',
+              itemId: '11111111-1111-4111-8111-111111111111',
+              type: 'CREDIT',
+              name: 'Bad Bal',
+              balance: Number.NaN,
+              creditData: { creditLimit: 1e308, availableCreditLimit: -0 },
+            },
+          ],
+        },
+        prev,
+      );
+      expect(refreshed.duplicateItemIds).toEqual(['22222222-2222-4222-8222-222222222222']);
+      expect(refreshed.totalCreditBalance).toBe(0);
+      expect(refreshed.totalCreditLimit).toBe(0);
+      expect(Object.is(refreshed.accounts[1].balance, 0)).toBe(true);
+      expect(refreshed.accounts[1].creditData?.creditLimit).toBeNull();
+      expect(Object.is(refreshed.accounts[1].creditData?.availableCreditLimit, 0)).toBe(true);
+      expect(refreshed.syncedAt.length).toBeGreaterThan(0);
+    });
+  });
+
+  describe('owner-only access guard', () => {
+    it('blocks logged-out users and non-owners from Pluggy card reconciler', () => {
+      expect(isPluggyPassportOwner(null)).toBe(false);
+      expect(isPluggyPassportOwner(undefined)).toBe(false);
+      expect(isPluggyPassportOwner({ email: 'other@example.com' })).toBe(false);
+      expect(isPluggyPassportOwner({ email: '' })).toBe(false);
+      expect(isPluggyPassportOwner({ email: '  GUSTAVOASATURNINO@GMAIL.COM  ' })).toBe(true);
+    });
+  });
+
+  describe('WCAG 2.1 AA badge contrast across all 10 palettes', () => {
+    it('maintains >= 4.5:1 contrast for ok/warn/danger/neutral badges in all light and dark schemes', () => {
+      for (const scheme of COLOR_SCHEME_LIST) {
+        for (const mode of ['light', 'dark'] as const) {
+          const tokens = scheme[mode];
+          const isDark = mode === 'dark';
+          const pillAlpha = isDark ? 0.18 : 0.12;
+          const healthyColor = isDark ? scheme.status.greenDark : scheme.status.green;
+          const warningColor = scheme.status.amber;
+          const dangerColor = isDark ? scheme.status.redDark : scheme.status.red;
+
+          const checks: Array<[string, string, string]> = [
+            [
+              'ok',
+              healthyColor,
+              compositeHex(healthyColor, tokens.cardBg, pillAlpha),
+            ],
+            [
+              'warn',
+              warningColor,
+              compositeHex(warningColor, tokens.cardBg, pillAlpha),
+            ],
+            [
+              'danger',
+              dangerColor,
+              compositeHex(dangerColor, tokens.cardBg, pillAlpha),
+            ],
+            ['neutral', tokens.textSecondary, tokens.surface],
+          ];
+
+          for (const [label, fg, bg] of checks) {
+            const toned = ensureBadgeTextTone(fg, bg, isDark);
+            const ratio = getContrastRatio(toned, bg);
+            expect(
+              ratio,
+              `${scheme.id}.${mode}.${label} (${toned} on ${bg}) = ${ratio.toFixed(2)}`,
+            ).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+      }
     });
   });
 
