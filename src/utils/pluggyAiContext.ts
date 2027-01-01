@@ -121,6 +121,7 @@ export interface AiBankSnapshotSummary {
   hasAccountsData: boolean;
   hasPortfolioData: boolean;
   duplicateItemsExcluded: number;
+  duplicateEntriesExcluded: number;
   bankAccounts: AiBankAccountItem[];
   creditCards: AiBankCreditCardItem[];
   topInstitutions: AiBankInstitutionItem[];
@@ -482,7 +483,8 @@ export function buildBankSnapshotSummary(
     if (key) duplicateSet.add(key);
   }
 
-  let duplicateItemsExcluded = duplicateSet.size;
+  const duplicateItemsExcluded = duplicateSet.size;
+  let duplicateEntriesExcluded = 0;
   const bankAccounts: AiBankAccountItem[] = [];
   const creditCards: AiBankCreditCardItem[] = [];
 
@@ -546,12 +548,11 @@ export function buildBankSnapshotSummary(
   const loans: AiBankLoanItem[] = [];
 
   if (portfolioSnap) {
-    duplicateItemsExcluded = Math.max(
-      duplicateItemsExcluded,
-      duplicateSet.size +
-        portfolioSnap.duplicateInvestmentsSkipped +
-        portfolioSnap.duplicateLoansSkipped,
-    );
+    const rawEntriesSkipped =
+      portfolioSnap.duplicateInvestmentsSkipped + portfolioSnap.duplicateLoansSkipped;
+    duplicateEntriesExcluded = Number.isSafeInteger(rawEntriesSkipped)
+      ? Math.max(0, rawEntriesSkipped)
+      : Number.MAX_SAFE_INTEGER;
 
     if (portfolioSnap.investments.length > 0) {
       for (const inv of portfolioSnap.investments) {
@@ -634,6 +635,7 @@ export function buildBankSnapshotSummary(
     hasAccountsData: Boolean(accountsSnap),
     hasPortfolioData: Boolean(portfolioSnap),
     duplicateItemsExcluded,
+    duplicateEntriesExcluded,
     bankAccounts,
     creditCards,
     topInstitutions,
@@ -846,56 +848,116 @@ export function formatBankSnapshotReply(
   return `Resumo Open Finance: bancos ${money(summary.totalBankBalance)}, investido ${money(summary.totalInvestedBalance)}, cartões ${money(summary.totalCreditBalance)}, empréstimos ${money(summary.totalLoanOutstanding)}. Patrimônio líquido: ${money(summary.totalNetWorth)}.`;
 }
 
+export const MAX_BANK_PROMPT_BLOCK_CHARS = 1500;
+
+interface PromptListSection {
+  prefix: string;
+  items: string[];
+  separator: string;
+  omitted: number;
+}
+
+function formatPromptListLine(section: PromptListSection): string {
+  if (section.items.length === 0) {
+    return section.omitted > 0
+      ? `${section.prefix}: (+${section.omitted} more).`
+      : `${section.prefix}: (none).`;
+  }
+  const suffix = section.omitted > 0 ? ` (+${section.omitted} more)` : '';
+  return `${section.prefix}: ${section.items.join(section.separator)}${suffix}.`;
+}
+
 /**
  * Compact, strictly PII-free system prompt block appended only for the owner when
  * local Open Finance snapshots exist. Never includes itemIds, accountIds, or numbers.
+ * Gracefully truncates trailing list items so total length never exceeds `maxChars`.
  */
-export function buildBankSnapshotPromptBlock(summary: AiBankSnapshotSummary): string {
-  const bankLine =
-    summary.bankAccounts.length > 0
-      ? summary.bankAccounts
-          .slice(0, 5)
-          .map((a) => `${sanitizeSafeLabel(a.bankName, 'Bank', 32)}=${a.balance.toFixed(2)}`)
-          .join(', ')
-      : '(none)';
-  const cardLine =
-    summary.creditCards.length > 0
-      ? summary.creditCards
-          .slice(0, 5)
-          .map(
-            (c) =>
-              `${sanitizeSafeLabel(c.bankName, 'Card', 32)} avail=${c.availableCreditLimit.toFixed(2)}/limit=${c.creditLimit.toFixed(2)} bal=${c.balance.toFixed(2)}`,
-          )
-          .join('; ')
-      : '(none)';
-  const instLine =
-    summary.topInstitutions.length > 0
-      ? summary.topInstitutions
-          .slice(0, 5)
-          .map((i) => `${sanitizeSafeLabel(i.name, 'Institution', 32)}=${i.balance.toFixed(2)}`)
-          .join(', ')
-      : '(none)';
-  const loanLine =
-    summary.loans.length > 0
-      ? summary.loans
-          .slice(0, 4)
-          .map((l) => {
-            const prog =
-              l.paidInstallments !== null && l.totalInstallments !== null
-                ? ` ${l.paidInstallments}/${l.totalInstallments}`
-                : '';
-            return `${sanitizeSafeLabel(l.institutionName, 'Bank', 28)} ${sanitizeSafeLabel(l.contractName, 'Loan', 28)}=${l.outstandingBalance.toFixed(2)}${prog}`;
-          })
-          .join('; ')
-      : '(none)';
-  const outsidePart =
-    summary.outsidePrumoDelta !== null ? `, outsidePrumoDelta=${summary.outsidePrumoDelta.toFixed(2)}` : '';
+export function buildBankSnapshotPromptBlock(
+  summary: AiBankSnapshotSummary,
+  maxChars = MAX_BANK_PROMPT_BLOCK_CHARS,
+): string {
+  const safeMaxChars =
+    Number.isFinite(maxChars) && maxChars > 0
+      ? Math.floor(maxChars)
+      : MAX_BANK_PROMPT_BLOCK_CHARS;
 
-  return [
-    `Snapshot Open Finance (local, PII-free): banksTotal=${summary.totalBankBalance.toFixed(2)}, creditBalance=${summary.totalCreditBalance.toFixed(2)}, creditAvailable=${summary.totalAvailableCreditLimit.toFixed(2)}/${summary.totalCreditLimit.toFixed(2)}, invested=${summary.totalInvestedBalance.toFixed(2)} (${summary.investmentCount}), loans=${summary.totalLoanOutstanding.toFixed(2)} (${summary.loanCount}), netLiquidCash=${summary.netLiquidCash.toFixed(2)}, netWorth=${summary.totalNetWorth.toFixed(2)}${outsidePart}.`,
-    `Open Finance banks: ${bankLine}.`,
-    `Open Finance cards: ${cardLine}.`,
-    `Open Finance top investment institutions: ${instLine}.`,
-    `Open Finance loans: ${loanLine}.`,
-  ].join('\n');
+  const outsidePart =
+    summary.outsidePrumoDelta !== null
+      ? `, outsidePrumoDelta=${summary.outsidePrumoDelta.toFixed(2)}`
+      : '';
+  const header = `Snapshot Open Finance (local, PII-free): banksTotal=${summary.totalBankBalance.toFixed(2)}, creditBalance=${summary.totalCreditBalance.toFixed(2)}, creditAvailable=${summary.totalAvailableCreditLimit.toFixed(2)}/${summary.totalCreditLimit.toFixed(2)}, invested=${summary.totalInvestedBalance.toFixed(2)} (${summary.investmentCount}), loans=${summary.totalLoanOutstanding.toFixed(2)} (${summary.loanCount}), netLiquidCash=${summary.netLiquidCash.toFixed(2)}, netWorth=${summary.totalNetWorth.toFixed(2)}${outsidePart}.`;
+
+  const bankItemsAll = summary.bankAccounts
+    .slice(0, 5)
+    .map((a) => `${sanitizeSafeLabel(a.bankName, 'Bank', 32)}=${a.balance.toFixed(2)}`);
+  const cardItemsAll = summary.creditCards
+    .slice(0, 5)
+    .map(
+      (c) =>
+        `${sanitizeSafeLabel(c.bankName, 'Card', 32)} avail=${c.availableCreditLimit.toFixed(2)}/limit=${c.creditLimit.toFixed(2)} bal=${c.balance.toFixed(2)}`,
+    );
+  const instItemsAll = summary.topInstitutions
+    .slice(0, 5)
+    .map((i) => `${sanitizeSafeLabel(i.name, 'Institution', 32)}=${i.balance.toFixed(2)}`);
+  const loanItemsAll = summary.loans.slice(0, 4).map((l) => {
+    const prog =
+      l.paidInstallments !== null && l.totalInstallments !== null
+        ? ` ${l.paidInstallments}/${l.totalInstallments}`
+        : '';
+    return `${sanitizeSafeLabel(l.institutionName, 'Bank', 28)} ${sanitizeSafeLabel(l.contractName, 'Loan', 28)}=${l.outstandingBalance.toFixed(2)}${prog}`;
+  });
+
+  const sections: PromptListSection[] = [
+    {
+      prefix: 'Open Finance banks',
+      items: bankItemsAll,
+      separator: ', ',
+      omitted: Math.max(0, summary.bankAccounts.length - bankItemsAll.length),
+    },
+    {
+      prefix: 'Open Finance cards',
+      items: cardItemsAll,
+      separator: '; ',
+      omitted: Math.max(0, summary.creditCards.length - cardItemsAll.length),
+    },
+    {
+      prefix: 'Open Finance top investment institutions',
+      items: instItemsAll,
+      separator: ', ',
+      omitted: Math.max(0, summary.topInstitutions.length - instItemsAll.length),
+    },
+    {
+      prefix: 'Open Finance loans',
+      items: loanItemsAll,
+      separator: '; ',
+      omitted: Math.max(0, summary.loans.length - loanItemsAll.length),
+    },
+  ];
+
+  const render = () => [header, ...sections.map(formatPromptListLine)].join('\n');
+
+  let result = render();
+  while (result.length > safeMaxChars) {
+    let target: PromptListSection | null = null;
+    let longestLen = -1;
+    for (const section of sections) {
+      if (section.items.length === 0) continue;
+      const lineLen = formatPromptListLine(section).length;
+      if (lineLen > longestLen) {
+        longestLen = lineLen;
+        target = section;
+      }
+    }
+    if (!target) {
+      break;
+    }
+    target.items.pop();
+    target.omitted += 1;
+    result = render();
+  }
+
+  if (result.length <= safeMaxChars) {
+    return result;
+  }
+  return header.length <= safeMaxChars ? header : header.slice(0, safeMaxChars).trimEnd();
 }

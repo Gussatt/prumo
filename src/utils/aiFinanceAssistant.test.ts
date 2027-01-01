@@ -1341,4 +1341,119 @@ describe('owner-only bank_snapshot integration', () => {
     // Full owner system prompt stays well under prumo-ai-chat's 12,000 char cap
     expect(ownerPrompt.length).toBeLessThan(12000);
   });
+
+  it('keeps buildAiChatSystemPrompt safely under 12000 chars with large tags/cards and a full 5-bank snapshot', () => {
+    const largeTags: Tag[] = Array.from({ length: 50 }, (_, i) => ({
+      id: `tag-${i}`,
+      name: `Categoria Mensal Detalhada ${i + 1}`,
+      color: '#A7F3D0',
+      calcSaldos: true,
+      calcPerformance: true,
+      calcEconomizado: true,
+      calcCustoVida: true,
+      calcDiarioMedio: true,
+    }));
+    const largeCards: CreditCard[] = Array.from({ length: 12 }, (_, i) => ({
+      id: `card-${i}`,
+      name: `Cartão Banco Principal ${i + 1}`,
+      closingDay: 10,
+      dueDay: 17,
+      color: '#8A05BE',
+    }));
+    const largeTxs: Transaction[] = Array.from({ length: 12 }, (_, i) => ({
+      id: `bill-${i}`,
+      amount: 150 + i * 25,
+      type: 'expense',
+      date: '2026-12-20T12:00:00.000Z',
+      tagId: largeTags[i].id,
+      isRecurring: true,
+      recurringFrequency: 'monthly',
+      recurringIndefinite: true,
+      description: `Assinatura ou Conta Fixa Mensal ${i + 1}`,
+    }));
+
+    const fiveBankSummary = buildBankSnapshotSummary(
+      parseAccountsSnapshotForAi(
+        JSON.stringify({
+          version: 1,
+          syncedAt: '2026-12-20T12:00:00.000Z',
+          duplicateItemIds: [OWNER_BANK_UUID],
+          accounts: [
+            ...Array.from({ length: 5 }, (_, i) => ({
+              id: `b-${i}`,
+              itemId: `live-item-${i}`,
+              inferredBankName: `Instituição Bancária ${i + 1} Brasil S.A.`,
+              type: 'BANK',
+              name: `Conta Corrente Principal ${i + 1}`,
+              balance: 12500.5 * (i + 1),
+            })),
+            ...Array.from({ length: 5 }, (_, i) => ({
+              id: `c-${i}`,
+              itemId: `live-item-${i}`,
+              inferredBankName: `Cartão Platinum Infinite ${i + 1} Banco`,
+              type: 'CREDIT',
+              name: `Cartão ${i + 1}`,
+              balance: 2300.75 * (i + 1),
+              creditData: {
+                availableCreditLimit: 18500.25,
+                creditLimit: 25000,
+              },
+            })),
+          ],
+          totalBankBalance: 0,
+          totalCreditBalance: 0,
+          totalCreditLimit: 0,
+          totalAvailableCreditLimit: 0,
+        }),
+      ),
+      parsePortfolioSnapshotForAi(
+        JSON.stringify({
+          version: 1,
+          syncedAt: '2026-12-20T12:15:00.000Z',
+          investments: Array.from({ length: 5 }, (_, i) => ({
+            id: `inv-${i}`,
+            itemId: `live-item-${i}`,
+            institutionName: `Corretora de Investimentos ${i + 1} Brasil`,
+            name: `CDB Pós-Fixado Liquidez ${i + 1}`,
+            type: 'FIXED_INCOME',
+            balance: 42000.33 * (i + 1),
+          })),
+          loans: Array.from({ length: 4 }, (_, i) => ({
+            id: `loan-${i}`,
+            itemId: `live-item-${i}`,
+            institutionName: `Banco Financiamento ${i + 1} Nacional`,
+            contractName: `Financiamento Imobiliário Residencial ${i + 1}`,
+            outstandingBalance: 120000.45 + i * 5000,
+            paidInstallments: 24 + i,
+            totalInstallments: 360,
+          })),
+          duplicateInvestmentsSkipped: 3,
+          duplicateLoansSkipped: 1,
+          totalInvestedBalance: 0,
+          totalLoanOutstanding: 0,
+          netWorthDelta: 0,
+          syncedItemCount: 5,
+          failedItemIds: [],
+        }),
+      ),
+      15000,
+    );
+
+    expect(fiveBankSummary.duplicateItemsExcluded).toBe(1);
+    expect(fiveBankSummary.duplicateEntriesExcluded).toBe(4);
+
+    const prompt = buildAiChatSystemPrompt(
+      makeContext({
+        tags: largeTags,
+        creditCards: largeCards,
+        transactions: largeTxs,
+        bankContext: fiveBankSummary,
+        language: 'pt',
+      }),
+    );
+
+    expect(prompt.length).toBeLessThan(12000);
+    expect(prompt).toContain('Snapshot Open Finance (local, PII-free)');
+    expect(prompt).not.toContain(OWNER_BANK_UUID);
+  });
 });

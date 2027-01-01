@@ -2111,15 +2111,32 @@ export default function AiChatScreen() {
           {formattedHero}
         </Text>
 
-        {summary.duplicateItemsExcluded > 0 ? (
-          <Text style={[styles.cardSubMeta, { color: colors.textMuted }]}>
-            {summary.duplicateItemsExcluded === 1
-              ? t('pluggy_ai.dupes_excluded_one')
-              : interpolate(t('pluggy_ai.dupes_excluded_many'), {
-                  count: summary.duplicateItemsExcluded,
-                })}
-          </Text>
-        ) : null}
+        {(() => {
+          const dupeParts: string[] = [];
+          if (summary.duplicateItemsExcluded > 0) {
+            dupeParts.push(
+              summary.duplicateItemsExcluded === 1
+                ? t('pluggy_ai.dupes_excluded_one')
+                : interpolate(t('pluggy_ai.dupes_excluded_many'), {
+                    count: summary.duplicateItemsExcluded,
+                  }),
+            );
+          }
+          if (summary.duplicateEntriesExcluded > 0) {
+            dupeParts.push(
+              summary.duplicateEntriesExcluded === 1
+                ? t('pluggy_ai.dupes_entries_excluded_one')
+                : interpolate(t('pluggy_ai.dupes_entries_excluded_many'), {
+                    count: summary.duplicateEntriesExcluded,
+                  }),
+            );
+          }
+          return dupeParts.length > 0 ? (
+            <Text style={[styles.cardSubMeta, { color: colors.textMuted }]}>
+              {dupeParts.join(' · ')}
+            </Text>
+          ) : null;
+        })()}
 
         <View
           style={[

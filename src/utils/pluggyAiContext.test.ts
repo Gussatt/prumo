@@ -6,6 +6,7 @@ import {
   detectBankSnapshotFocus,
   formatBankSnapshotReply,
   isValidBankSnapshotFocus,
+  MAX_BANK_PROMPT_BLOCK_CHARS,
   parseAccountsSnapshotForAi,
   parsePortfolioSnapshotForAi,
   PLUGGY_ACCOUNTS_SNAPSHOT_CONFIG_KEY,
@@ -195,7 +196,8 @@ describe('pluggyAiContext parsers & summary builder', () => {
     expect(summary.creditCards).toHaveLength(1);
     expect(summary.investmentCount).toBe(3);
     expect(summary.loanCount).toBe(1);
-    expect(summary.duplicateItemsExcluded).toBeGreaterThanOrEqual(1);
+    expect(summary.duplicateItemsExcluded).toBe(1);
+    expect(summary.duplicateEntriesExcluded).toBe(2);
 
     // Integer-cent exact math
     expect(summary.totalBankBalance).toBe(3500.55);
@@ -536,7 +538,72 @@ describe('pluggyAiContext parsers & summary builder', () => {
 
     const summary = buildBankSnapshotSummary(bigAccounts, bigPortfolio, 5000);
     const promptBlock = buildBankSnapshotPromptBlock(summary);
-    expect(promptBlock.length).toBeLessThan(1800);
+    expect(MAX_BANK_PROMPT_BLOCK_CHARS).toBe(1500);
+    expect(promptBlock.length).toBeLessThanOrEqual(MAX_BANK_PROMPT_BLOCK_CHARS);
+
+    // Worst-case 13-digit balances + long names across all 5-bank sections must truncate cleanly
+    const hugeAccounts = parseAccountsSnapshotForAi(
+      JSON.stringify({
+        version: 1,
+        syncedAt: '2026-12-20T15:30:00.000Z',
+        duplicateItemIds: [],
+        accounts: Array.from({ length: 6 }, (_, i) => ({
+          id: `hb-${i}`,
+          itemId: UUID_BANK_ITEM,
+          inferredBankName: `Instituicao Financeira Longa ${i} ${'X'.repeat(30)}`,
+          type: 'BANK',
+          balance: 9876543210.99,
+        })).concat(
+          Array.from({ length: 6 }, (_, i) => ({
+            id: `hc-${i}`,
+            itemId: UUID_BANK_ITEM,
+            inferredBankName: `Cartao Corporativo Premium ${i} ${'Y'.repeat(30)}`,
+            type: 'CREDIT',
+            balance: 123456789.45,
+            creditData: {
+              availableCreditLimit: 987654321.11,
+              creditLimit: 1111111110.56,
+            },
+          })) as never,
+        ),
+        totalBankBalance: 0,
+        totalCreditBalance: 0,
+        totalCreditLimit: 0,
+        totalAvailableCreditLimit: 0,
+      }),
+    );
+    const hugePortfolio = parsePortfolioSnapshotForAi(
+      JSON.stringify({
+        version: 1,
+        syncedAt: '2026-12-20T15:30:00.000Z',
+        investments: Array.from({ length: 6 }, (_, i) => ({
+          institutionName: `Corretora de Valores Longa ${i} ${'Z'.repeat(30)}`,
+          balance: 5555555555.55,
+        })),
+        loans: Array.from({ length: 5 }, (_, i) => ({
+          institutionName: `Banco Financiador Longo ${i} ${'W'.repeat(30)}`,
+          contractName: `Contrato Habitacional Longo ${i} ${'V'.repeat(30)}`,
+          outstandingBalance: 4444444444.44,
+          paidInstallments: 120,
+          totalInstallments: 360,
+        })),
+        duplicateInvestmentsSkipped: 2,
+        duplicateLoansSkipped: 1,
+        totalInvestedBalance: 0,
+        totalLoanOutstanding: 0,
+        netWorthDelta: 0,
+        syncedItemCount: 5,
+        failedItemIds: [],
+      }),
+    );
+    const hugeSummary = buildBankSnapshotSummary(hugeAccounts, hugePortfolio, 1000000.01);
+    expect(hugeSummary.duplicateItemsExcluded).toBe(0);
+    expect(hugeSummary.duplicateEntriesExcluded).toBe(3);
+
+    const hugePromptBlock = buildBankSnapshotPromptBlock(hugeSummary);
+    expect(hugePromptBlock.length).toBeLessThanOrEqual(MAX_BANK_PROMPT_BLOCK_CHARS);
+    expect(hugePromptBlock).toContain('more).');
+    expect(hugePromptBlock.endsWith('.')).toBe(true);
   });
 
   it('handles singular PT-BR card limit query and masks negative monetary amounts in Privacy Mode prose', () => {

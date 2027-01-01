@@ -34,6 +34,7 @@ import {
   detectBankSnapshotFocus,
   formatBankSnapshotReply,
   isValidBankSnapshotFocus,
+  MAX_BANK_PROMPT_BLOCK_CHARS,
   type AiBankSnapshotSummary,
   type BankSnapshotFocus,
 } from './pluggyAiContext';
@@ -2145,7 +2146,9 @@ export function buildAiChatSystemPrompt(ctx: AiAssistantContext): string {
           .join(', ')
       : '(none)';
 
-  const bankLines = ctx.bankContext ? [buildBankSnapshotPromptBlock(ctx.bankContext)] : [];
+  const bankLines = ctx.bankContext
+    ? [buildBankSnapshotPromptBlock(ctx.bankContext, MAX_BANK_PROMPT_BLOCK_CHARS)]
+    : [];
   const intentList = ctx.bankContext
     ? 'add_purchase | safe_to_spend | spending_breakdown | confirm_bill_paid | change_setting | bank_snapshot | undo | help'
     : 'add_purchase | safe_to_spend | spending_breakdown | confirm_bill_paid | change_setting | undo | help';
