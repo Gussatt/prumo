@@ -493,7 +493,7 @@ const PluggyCardReconcilePanelInner: React.FC<PluggyCardReconcilePanelInnerProps
               )}
               <Text
                 style={[styles.syncBtnText, { color: colors.brandText }]}
-                numberOfLines={1}
+                numberOfLines={2}
               >
                 {isSyncingThis
                   ? t('pluggy_card.syncing_cta')
@@ -661,6 +661,7 @@ const styles = StyleSheet.create({
   card: {
     borderRadius: 16,
     overflow: 'hidden',
+    marginTop: 14,
   },
   header: {
     flexDirection: 'row',
@@ -835,6 +836,7 @@ const styles = StyleSheet.create({
   syncBtn: {
     minHeight: 44,
     paddingHorizontal: 14,
+    paddingVertical: 10,
     borderRadius: 10,
     flexDirection: 'row',
     alignItems: 'center',
@@ -845,6 +847,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     flexShrink: 1,
+    textAlign: 'center',
   },
   alignedRow: {
     flexDirection: 'row',

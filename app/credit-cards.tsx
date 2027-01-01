@@ -603,11 +603,6 @@ export default function CreditCardsScreen() {
               todayKey={todayKey}
             />
 
-            <PluggyCardReconcilePanel
-              cardBreakdowns={overview.cards}
-              limitsByCardId={limitsByCardId}
-            />
-
             {/* Per-Card Statement Breakdown Cards */}
             {overview.cards.map((breakdown) => {
               const {
@@ -1116,6 +1111,11 @@ export default function CreditCardsScreen() {
             })}
           </View>
         )}
+
+        <PluggyCardReconcilePanel
+          cardBreakdowns={overview.cards}
+          limitsByCardId={limitsByCardId}
+        />
 
         <InstallmentPayoffSection
           transactions={saldosTransactions}
