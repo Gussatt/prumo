@@ -188,7 +188,6 @@ export const TransactionForm: React.FC<Props> = ({
     installmentMode,
     setInstallmentMode,
     installmentPreview,
-    setRepeatKind,
     applyPreset,
     submitForm,
   } = useTransactionFormState({
@@ -203,6 +202,13 @@ export const TransactionForm: React.FC<Props> = ({
 
   const [visionItems, setVisionItems] = useState<ExtractedPurchaseItem[]>([]);
   const [selectedVisionIdx, setSelectedVisionIdx] = useState<number>(0);
+  const [prevInitialData, setPrevInitialData] = useState(initialData);
+
+  if (initialData !== prevInitialData) {
+    setPrevInitialData(initialData);
+    if (visionItems.length > 0) setVisionItems([]);
+    if (selectedVisionIdx !== 0) setSelectedVisionIdx(0);
+  }
 
   const applyVisionItem = useCallback(
     (item: ExtractedPurchaseItem, index: number) => {
@@ -211,24 +217,42 @@ export const TransactionForm: React.FC<Props> = ({
         tagKeywords,
         creditCards: cards,
       });
+      const hasInstallments = Boolean(item.installments && item.installments >= 2);
+      const effectiveType: TransactionType =
+        hasInstallments && resolved.resolvedType !== 'expense' && resolved.resolvedType !== 'credit'
+          ? 'credit'
+          : resolved.resolvedType;
       applyPreset({
         key: `vision-receipt-${index}`,
         description: item.description,
         amount: item.amount,
-        type: resolved.resolvedType,
+        type: effectiveType,
         tagId: resolved.tagId ?? '',
         cardId: resolved.cardId ?? null,
         count: 1,
         lastDate: item.date,
       });
       setPickerDate(toLocalNoonDate(item.date));
-      if (item.installments && item.installments >= 2) {
-        setRepeatKind('installment');
+      if (hasInstallments && item.installments) {
+        setIsInstallment(true);
+        setIsRecurring(false);
         setInstallmentCount(item.installments);
+      } else {
+        setIsInstallment(false);
+        setInstallmentCount(2);
       }
       setSelectedVisionIdx(index);
     },
-    [applyPreset, cards, setInstallmentCount, setPickerDate, setRepeatKind, tagKeywords, tags],
+    [
+      applyPreset,
+      cards,
+      setInstallmentCount,
+      setIsInstallment,
+      setIsRecurring,
+      setPickerDate,
+      tagKeywords,
+      tags,
+    ],
   );
 
   const handleApplyVisionReceipt = useCallback(
@@ -541,7 +565,10 @@ export const TransactionForm: React.FC<Props> = ({
                     {interpolate(t('menu_ia.receipt_items_title'), { count: visionItems.length })}
                   </Text>
                   <Pressable
-                    onPress={() => setVisionItems([])}
+                    onPress={() => {
+                      setVisionItems([]);
+                      setSelectedVisionIdx(0);
+                    }}
                     hitSlop={8}
                     accessibilityRole="button"
                     accessibilityLabel={t('common.close')}

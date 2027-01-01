@@ -846,21 +846,39 @@ describe('buildAiChatSystemPrompt & parseAiChatStructuredResponse', () => {
     expect(runLocalAssistantTurn('gastei 50 no mercado', ctx).intent).toBe('add_purchase');
     expect(runLocalAssistantTurn('comprei capa tema escuro 45', ctx).intent).toBe('add_purchase');
 
-    // Natural PT/EN "tema"/"theme" phrasing paired with color palette names
-    expect(runLocalAssistantTurn('muda o tema para matcha', ctx).settingChanges).toEqual([
-      { key: 'colorScheme', value: 'matcha' },
+    // Natural PT/EN "tema"/"theme" phrasing paired with all 5 color palette names
+    expect(runLocalAssistantTurn('muda o tema para manga', ctx).settingChanges).toEqual([
+      { key: 'colorScheme', value: 'mango' },
+    ]);
+    expect(
+      runLocalAssistantTurn('switch theme to mango', { ...ctx, language: 'en' }).settingChanges,
+    ).toEqual([{ key: 'colorScheme', value: 'mango' }]);
+    expect(runLocalAssistantTurn('trocar tema pro berry', ctx).settingChanges).toEqual([
+      { key: 'colorScheme', value: 'berry' },
+    ]);
+    expect(
+      runLocalAssistantTurn('set theme to berry', { ...ctx, language: 'en' }).settingChanges,
+    ).toEqual([{ key: 'colorScheme', value: 'berry' }]);
+    expect(runLocalAssistantTurn('coloca o tema terracota', ctx).settingChanges).toEqual([
+      { key: 'colorScheme', value: 'terracotta' },
+    ]);
+    expect(
+      runLocalAssistantTurn('change theme to terracotta', { ...ctx, language: 'en' }).settingChanges,
+    ).toEqual([{ key: 'colorScheme', value: 'terracotta' }]);
+    expect(runLocalAssistantTurn('muda o tema para cobalto', ctx).settingChanges).toEqual([
+      { key: 'colorScheme', value: 'cobalt' },
     ]);
     expect(
       runLocalAssistantTurn('switch theme to cobalt', { ...ctx, language: 'en' }).settingChanges,
     ).toEqual([{ key: 'colorScheme', value: 'cobalt' }]);
-    expect(runLocalAssistantTurn('trocar tema pro berry', ctx).settingChanges).toEqual([
-      { key: 'colorScheme', value: 'berry' },
+    expect(runLocalAssistantTurn('muda o tema para matcha', ctx).settingChanges).toEqual([
+      { key: 'colorScheme', value: 'matcha' },
     ]);
-    expect(runLocalAssistantTurn('coloca o tema terracota', ctx).settingChanges).toEqual([
-      { key: 'colorScheme', value: 'terracotta' },
-    ]);
+    expect(
+      runLocalAssistantTurn('use matcha theme', { ...ctx, language: 'en' }).settingChanges,
+    ).toEqual([{ key: 'colorScheme', value: 'matcha' }]);
 
-    // Ensure dark/light theme phrasing does NOT trigger false-positive palette changes
+    // Ensure dark/light theme phrasing and unrelated "tema"/"theme" messages do NOT trigger false-positive palette changes
     expect(runLocalAssistantTurn('modo escuro', ctx).settingChanges).toEqual([
       { key: 'theme', value: 'dark' },
     ]);
@@ -870,9 +888,20 @@ describe('buildAiChatSystemPrompt & parseAiChatStructuredResponse', () => {
     expect(runLocalAssistantTurn('tema escuro', ctx).settingChanges).toEqual([
       { key: 'theme', value: 'dark' },
     ]);
+    expect(runLocalAssistantTurn('modo claro', ctx).settingChanges).toEqual([
+      { key: 'theme', value: 'light' },
+    ]);
+    expect(runLocalAssistantTurn('tema claro', ctx).settingChanges).toEqual([
+      { key: 'theme', value: 'light' },
+    ]);
     expect(
       runLocalAssistantTurn('light theme', { ...ctx, language: 'en' }).settingChanges,
     ).toEqual([{ key: 'theme', value: 'light' }]);
+    expect(runLocalAssistantTurn('qual o tema da reuniao?', ctx).settingChanges).toBeUndefined();
+    expect(
+      runLocalAssistantTurn('what is the theme of the budget?', { ...ctx, language: 'en' })
+        .settingChanges,
+    ).toBeUndefined();
   });
 
   it('guards against index-desync, bad types, 0.004, prototype keys, unknown card/tag, and hallucinated numbers', () => {

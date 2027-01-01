@@ -169,7 +169,7 @@ export default function MenuScreen() {
   const successColor = isDark ? colors.greenDark : colors.green;
   const { toggleTheme } = useTheme();
   const { language, setLanguage, t } = useLanguage();
-  const { hideBalances, togglePrivacy } = usePrivacy();
+  const { hideBalances, setHideBalances } = usePrivacy();
   const {
     user,
     rememberMe,
@@ -831,7 +831,7 @@ export default function MenuScreen() {
               onClick={() => setLanguage(language === 'pt' ? 'en' : 'pt')}
             />
             <Pressable
-              onPress={togglePrivacy}
+              onPress={() => setHideBalances(!hideBalances)}
               accessibilityRole="switch"
               accessibilityState={{ checked: hideBalances }}
               aria-checked={hideBalances}
@@ -876,7 +876,7 @@ export default function MenuScreen() {
               <View style={styles.settingRight}>
                 <Switch
                   value={hideBalances}
-                  onValueChange={togglePrivacy}
+                  onValueChange={setHideBalances}
                   trackColor={{ false: colors.border, true: colors.brand }}
                   thumbColor={colors.cardBg}
                   accessibilityElementsHidden
