@@ -1739,6 +1739,20 @@ export const translations = {
     'pluggy_ai.a11y_card': 'Resumo Open Finance: {label}, {amount}',
     'pluggy_ai.a11y_metric': '{label}: {amount}',
     'pluggy_ai.a11y_row': '{name}: {amount}',
+
+    // Pluggy Installments & Outflow Triage
+    'pluggy_inst.badge_installment': 'Parcela {current}/{total}',
+    'pluggy_inst.badge_installment_with_future': 'Parcela {current}/{total} · +{remaining} futuras',
+    'pluggy_inst.badge_reconcile': 'Atualizar parcela projetada',
+    'pluggy_inst.toggle_project_future': 'Projetar parcelas futuras',
+    'pluggy_inst.toggle_project_future_count': 'Projetar +{count} futuras',
+    'pluggy_inst.type_debit_daily': 'Débito: Diário',
+    'pluggy_inst.type_debit_expense': 'Débito: Gasto',
+    'pluggy_inst.type_credit': 'Crédito',
+    'pluggy_inst.type_switch_a11y': 'Alterar tipo de saída para {type}',
+    'pluggy_inst.toast_imported_and_updated': '{inserted} importado(s) · {updated} atualizado(s)',
+    'pluggy_inst.toast_updated_one': '1 parcela projetada atualizada',
+    'pluggy_inst.toast_updated': '{count} parcelas projetadas atualizadas',
   },
   en: {
     // Tabs
@@ -3476,6 +3490,20 @@ export const translations = {
     'pluggy_ai.a11y_card': 'Open Finance snapshot: {label}, {amount}',
     'pluggy_ai.a11y_metric': '{label}: {amount}',
     'pluggy_ai.a11y_row': '{name}: {amount}',
+
+    // Pluggy Installments & Outflow Triage
+    'pluggy_inst.badge_installment': 'Installment {current}/{total}',
+    'pluggy_inst.badge_installment_with_future': 'Installment {current}/{total} · +{remaining} future',
+    'pluggy_inst.badge_reconcile': 'Update projected installment',
+    'pluggy_inst.toggle_project_future': 'Project future installments',
+    'pluggy_inst.toggle_project_future_count': 'Project +{count} future',
+    'pluggy_inst.type_debit_daily': 'Debit: Daily',
+    'pluggy_inst.type_debit_expense': 'Debit: Expense',
+    'pluggy_inst.type_credit': 'Credit',
+    'pluggy_inst.type_switch_a11y': 'Switch outflow type to {type}',
+    'pluggy_inst.toast_imported_and_updated': '{inserted} imported · {updated} updated',
+    'pluggy_inst.toast_updated_one': '1 projected installment updated',
+    'pluggy_inst.toast_updated': '{count} projected installments updated',
   },
 } as const;
 

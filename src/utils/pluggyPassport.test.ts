@@ -265,4 +265,77 @@ describe('pluggyPassport transaction mapper', () => {
       ),
     ).toBeNull();
   });
+
+  it('populates installment fields on credit card outflows and reconciles projected slots in buildBankImportPreview', async () => {
+    const { buildBankImportPreview } = await import('./bankImport');
+    const groupUuid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const mapped = mapPluggyTransactionsToStatementResult(
+      { id: 'cc-1', type: 'CREDIT', name: 'Cartão Nu', marketingName: 'Nubank Card' },
+      [
+        {
+          id: 'c-inst-2',
+          accountId: 'cc-1',
+          description: 'Loja Exemplo',
+          amount: 199.92,
+          date: '2026-12-27T00:00:00.000Z',
+          type: 'DEBIT',
+          status: 'POSTED',
+          providerId: 'prov-inst-2',
+          creditCardMetadata: {
+            installmentNumber: 2,
+            totalInstallments: 6,
+            purchaseDate: '2026-11-27T00:00:00.000Z',
+          },
+        },
+        {
+          id: 'c-date-desc',
+          accountId: 'cc-1',
+          description: 'COMPRA 02/10',
+          amount: 50,
+          date: '2026-10-02T00:00:00.000Z',
+          type: 'DEBIT',
+          status: 'POSTED',
+        },
+      ],
+      { includePending: true, creditCardId: 'card-nu' },
+    );
+
+    expect(mapped.result.rows[0]).toMatchObject({
+      description: 'Loja Exemplo (2/6)',
+      installmentNumber: 2,
+      totalInstallments: 6,
+      installmentPurchaseDateYmd: '2026-11-27',
+      installmentGroupKey: 'pluggy_grp:cc-1:loja-exemplo:2026-11-27:6',
+    });
+    expect(mapped.result.rows[1].installmentNumber).toBeUndefined();
+
+    const preview = buildBankImportPreview(mapped.result, {
+      existingTransactions: [
+        {
+          id: 'proj-slot-2',
+          amount: 199.9, // within ±5 cents
+          type: 'credit',
+          date: '2026-12-27T12:00:00.000Z',
+          description: 'Loja Exemplo (2/6)',
+          tagId: '',
+          cardId: 'card-nu',
+          isRecurring: false,
+          installmentGroupId: groupUuid,
+          installmentIndex: 2,
+          installmentTotal: 6,
+        },
+      ],
+      tags: [],
+      tagKeywords: [],
+      creditCards: [{ id: 'card-nu', name: 'Nubank', color: '#8A05BE' }],
+    });
+
+    expect(preview.items[0]).toMatchObject({
+      reconcileTargetId: 'proj-slot-2',
+      reconcileGroupId: groupUuid,
+      isDuplicate: false,
+      selected: true,
+      expandFutureInstallments: true,
+    });
+  });
 });

@@ -5,6 +5,8 @@ import type {
   SkippedStatementRow,
 } from './bankImport';
 import { parseDateKey, toDateKey } from './dateKey';
+import { formatInstallmentDescription } from './installments';
+import { extractPluggyInstallmentInfo } from './pluggyInstallments';
 
 export const PLUGGY_ITEMS_CONFIG_KEY = 'pluggy_passport_items_v1';
 export const MAX_PLUGGY_ITEMS = 5;
@@ -364,18 +366,40 @@ export function mapPluggyTransactionsToStatementResult(
           ? options.defaultOutflowType
           : null;
 
-    rows.push({
+    const installmentInfo =
+      account.type === 'CREDIT' && direction === 'outflow' && !isBillPayment
+        ? extractPluggyInstallmentInfo(tx, dateYmd, account.id)
+        : null;
+
+    const description = installmentInfo
+      ? formatInstallmentDescription(
+          installmentInfo.baseDescription,
+          installmentInfo.installmentNumber,
+          installmentInfo.totalInstallments,
+        ).slice(0, 140)
+      : formatPluggyDescription(tx);
+
+    const row: ParsedStatementRow = {
       rowIndex: index,
       dateYmd,
       amount: absAmount,
       direction,
-      description: formatPluggyDescription(tx),
+      description,
       externalId: primaryExternalId,
       categoryHint: typeof tx.category === 'string' && tx.category.trim() ? tx.category.trim() : null,
       explicitType,
       explicitCardId: account.type === 'CREDIT' ? options.creditCardId ?? null : null,
       isBillPayment,
-    });
+    };
+
+    if (installmentInfo) {
+      row.installmentNumber = installmentInfo.installmentNumber;
+      row.totalInstallments = installmentInfo.totalInstallments;
+      row.installmentGroupKey = installmentInfo.groupKey;
+      row.installmentPurchaseDateYmd = installmentInfo.purchaseDateYmd;
+    }
+
+    rows.push(row);
   });
 
   const bankHint = (account.marketingName || account.name || 'Pluggy Passport').trim();

@@ -10,11 +10,12 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   AlertTriangle,
   ArrowLeft,
+  CalendarClock,
   Check,
   ChevronDown,
   ChevronUp,
@@ -53,6 +54,10 @@ import {
 } from '../src/utils/bankImport';
 import { interpolate } from '../src/utils/interpolate';
 import { isPluggyPassportOwner } from '../src/utils/pluggyAccess';
+import {
+  buildRemainingInstallmentProjections,
+  stripPluggyInstallmentCues,
+} from '../src/utils/pluggyInstallments';
 import {
   MAX_PLUGGY_ITEMS,
   PLUGGY_SYNC_RANGE_OPTIONS,
@@ -150,6 +155,11 @@ function snapshotToAccounts(snap: PluggyAccountsSnapshotV1): PluggyAccountSummar
 
 export default function PluggyPassportScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ accountId?: string | string[] }>();
+  const requestedAccountId = useMemo(() => {
+    const raw = Array.isArray(params.accountId) ? params.accountId[0] : params.accountId;
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+  }, [params.accountId]);
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useAppTheme();
   const { user, loading: authLoading, syncNow } = useAuth();
@@ -191,10 +201,15 @@ export default function PluggyPassportScreen() {
   const [isFetchingTx, setIsFetchingTx] = useState(false);
   const [previewFilter, setPreviewFilter] = useState<PreviewFilter>('all');
   const [selectionOverrides, setSelectionOverrides] = useState<Record<string, boolean>>({});
+  const [rowTypeOverrides, setRowTypeOverrides] = useState<
+    Record<string, 'daily' | 'expense' | 'credit'>
+  >({});
+  const [expandFutureOverrides, setExpandFutureOverrides] = useState<Record<string, boolean>>({});
   const [isImporting, setIsImporting] = useState(false);
   const importingRef = useRef(false);
   const syncingRef = useRef(false);
   const fetchingRef = useRef(false);
+  const autoSelectedAccountIdRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
   const isOwnerRef = useRef(isOwner);
   isOwnerRef.current = isOwner;
@@ -495,6 +510,8 @@ export default function PluggyPassportScreen() {
       setBatchFailedCount(0);
       setBatchSkippedDupesCount(0);
       setSelectionOverrides({});
+      setRowTypeOverrides({});
+      setExpandFutureOverrides({});
       setPreviewFilter('all');
       setIsFetchingTx(true);
       setStatusError(null);
@@ -534,6 +551,21 @@ export default function PluggyPassportScreen() {
     [creditCards, formatError, inferredBankByItemId, isOwner, rangeDays],
   );
 
+  // Auto-select & pull transactions when deep-linked via /pluggy?accountId=<id> once accounts load.
+  useEffect(() => {
+    if (!requestedAccountId || !isOwner || authLoading || accounts.length === 0) return;
+    if (autoSelectedAccountIdRef.current === requestedAccountId) return;
+    const match = accounts.find(
+      (acc) => acc.id.toLowerCase() === requestedAccountId.toLowerCase(),
+    );
+    if (!match) return;
+    autoSelectedAccountIdRef.current = requestedAccountId;
+    const timer = setTimeout(() => {
+      void handlePullTransactions(match);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [accounts, authLoading, handlePullTransactions, isOwner, requestedAccountId]);
+
   const handleBatchSyncAll = useCallback(
     async (overrideDays?: PluggySyncRangeDays) => {
       if (!isOwner || fetchingRef.current || nonDuplicateAccounts.length === 0) return;
@@ -545,6 +577,8 @@ export default function PluggyPassportScreen() {
       setSelectedAccount(null);
       setSelectedCardId(null);
       setSelectionOverrides({});
+      setRowTypeOverrides({});
+      setExpandFutureOverrides({});
       setPreviewFilter('all');
       setBatchFailedCount(0);
       setBatchSkippedDupesCount(duplicateInfo.duplicateItemIds.length);
@@ -717,19 +751,37 @@ export default function PluggyPassportScreen() {
           }
         }
 
+        const overriddenType =
+          item.direction === 'outflow' ? (rowTypeOverrides[uniqueKey] ?? item.type) : item.type;
+
         const cardId =
-          item.type === 'credit'
+          overriddenType === 'credit'
             ? bundle.account.type === 'CREDIT'
               ? effectiveCardId
-              : item.cardId
+              : (item.cardId ??
+                selectedCardId ??
+                (creditCards.length === 1 ? creditCards[0].id : null))
             : null;
+
+        const defaultExpandFuture = Boolean(
+          item.expandFutureInstallments ??
+            (typeof item.installmentNumber === 'number' &&
+              typeof item.totalInstallments === 'number' &&
+              item.installmentNumber < item.totalInstallments),
+        );
+        const expandFutureInstallments =
+          expandFutureOverrides[uniqueKey] !== undefined
+            ? expandFutureOverrides[uniqueKey]
+            : defaultExpandFuture;
 
         draftItems.push({
           ...item,
           key: uniqueKey,
+          type: overriddenType,
           isDuplicate,
           duplicateReason,
           cardId,
+          expandFutureInstallments,
           accountId: bundle.account.id,
           inferredBankName: bundle.bankName,
           classification,
@@ -782,10 +834,12 @@ export default function PluggyPassportScreen() {
     creditCards,
     defaultOutflowType,
     existingTransactions,
+    expandFutureOverrides,
     fetchedBundles,
     includePending,
     knownRefs,
     previewMode,
+    rowTypeOverrides,
     selectedCardId,
     selectionOverrides,
     tagKeywords,
@@ -807,6 +861,17 @@ export default function PluggyPassportScreen() {
 
   const handleToggleRow = useCallback((key: string, currentSelected: boolean) => {
     setSelectionOverrides((prev) => ({ ...prev, [key]: !currentSelected }));
+  }, []);
+
+  const handleSetRowType = useCallback(
+    (key: string, nextType: 'daily' | 'expense' | 'credit') => {
+      setRowTypeOverrides((prev) => ({ ...prev, [key]: nextType }));
+    },
+    [],
+  );
+
+  const handleToggleExpandFuture = useCallback((key: string, currentExpand: boolean) => {
+    setExpandFutureOverrides((prev) => ({ ...prev, [key]: !currentExpand }));
   }, []);
 
   const handleSelectToggleAll = useCallback(() => {
@@ -844,27 +909,80 @@ export default function PluggyPassportScreen() {
     setStatusError(null);
     try {
       const result = await commitBankImport(
-        selectedRows.map((item) => ({
-          dateYmd: item.dateYmd,
-          amount: item.amount,
-          type: item.type as Transaction['type'],
-          description: item.description,
-          tagId: item.tagId,
-          cardId: item.type === 'credit' ? item.cardId : null,
-          externalId: item.externalId,
-        })),
+        selectedRows.map((item) => {
+          const hasInstallment =
+            typeof item.installmentNumber === 'number' &&
+            typeof item.totalInstallments === 'number' &&
+            item.totalInstallments >= 2;
+
+          const shouldProjectFuture =
+            hasInstallment &&
+            Boolean(item.expandFutureInstallments) &&
+            (item.installmentNumber as number) < (item.totalInstallments as number);
+
+          const projectedFutureRows = shouldProjectFuture
+            ? buildRemainingInstallmentProjections({
+                info: {
+                  installmentNumber: item.installmentNumber as number,
+                  totalInstallments: item.totalInstallments as number,
+                  baseDescription:
+                    stripPluggyInstallmentCues(item.description) || item.description,
+                },
+                currentDateYmd: item.dateYmd,
+                perInstallmentAmount: item.amount,
+                groupId: item.reconcileGroupId ?? '',
+                existingTransactions,
+              }).map((proj) => ({
+                dateYmd: proj.dateYmd,
+                amount: proj.amount,
+                description: proj.description,
+                installmentIndex: proj.installmentIndex,
+                installmentTotal: proj.installmentTotal,
+              }))
+            : undefined;
+
+          return {
+            dateYmd: item.dateYmd,
+            amount: item.amount,
+            type: item.type as Transaction['type'],
+            description: item.description,
+            tagId: item.tagId,
+            cardId: item.type === 'credit' ? item.cardId : null,
+            externalId: item.externalId,
+            installmentGroupId: item.reconcileGroupId ?? null,
+            installmentIndex: hasInstallment ? item.installmentNumber : null,
+            installmentTotal: hasInstallment ? item.totalInstallments : null,
+            reconcileTargetId: item.reconcileTargetId ?? null,
+            projectedFutureRows,
+          };
+        }),
         { userId: user?.id ?? null },
       );
 
       const updatedRefs = await loadImportedStatementRefs();
       setKnownRefs(updatedRefs);
       setSelectionOverrides({});
+      setRowTypeOverrides({});
+      setExpandFutureOverrides({});
       if (user) void syncNow();
 
-      const msg =
-        result.insertedCount === 1
-          ? t('pluggy.toast_imported_one')
-          : interpolate(t('pluggy.toast_imported'), { count: result.insertedCount });
+      let msg: string;
+      if (result.insertedCount > 0 && result.updatedCount > 0) {
+        msg = interpolate(t('pluggy_inst.toast_imported_and_updated'), {
+          inserted: result.insertedCount,
+          updated: result.updatedCount,
+        });
+      } else if (result.updatedCount > 0) {
+        msg =
+          result.updatedCount === 1
+            ? t('pluggy_inst.toast_updated_one')
+            : interpolate(t('pluggy_inst.toast_updated'), { count: result.updatedCount });
+      } else {
+        msg =
+          result.insertedCount === 1
+            ? t('pluggy.toast_imported_one')
+            : interpolate(t('pluggy.toast_imported'), { count: result.insertedCount });
+      }
 
       if (result.insertedIds.length > 0) {
         showToast({
@@ -875,6 +993,11 @@ export default function PluggyPassportScreen() {
             void handleUndoImport(result.insertedIds);
           },
         });
+      } else if (result.updatedCount > 0) {
+        showToast({
+          message: msg,
+          durationMs: 5000,
+        });
       }
     } catch {
       setStatusError(t('pluggy.err_generic'));
@@ -882,7 +1005,7 @@ export default function PluggyPassportScreen() {
       importingRef.current = false;
       setIsImporting(false);
     }
-  }, [handleUndoImport, previewItems, syncNow, t, user]);
+  }, [existingTransactions, handleUndoImport, previewItems, syncNow, t, user]);
 
   // Strict owner gate before rendering any private UI.
   if (authLoading) {
@@ -1734,150 +1857,304 @@ export default function PluggyPassportScreen() {
                           ? t('pluggy_smart.badge_fee_tarifa')
                           : null;
 
+                  const hasInstallment =
+                    typeof item.installmentNumber === 'number' &&
+                    typeof item.totalInstallments === 'number' &&
+                    item.totalInstallments >= 2;
+                  const remainingInstallments = hasInstallment
+                    ? Math.max(0, (item.totalInstallments as number) - (item.installmentNumber as number))
+                    : 0;
+                  const canProjectFuture = hasInstallment && remainingInstallments > 0;
+                  const isReconciling = Boolean(item.reconcileTargetId);
+                  const installmentBadgeLabel = hasInstallment
+                    ? canProjectFuture && item.expandFutureInstallments
+                      ? interpolate(t('pluggy_inst.badge_installment_with_future'), {
+                          current: item.installmentNumber as number,
+                          total: item.totalInstallments as number,
+                          remaining: remainingInstallments,
+                        })
+                      : interpolate(t('pluggy_inst.badge_installment'), {
+                          current: item.installmentNumber as number,
+                          total: item.totalInstallments as number,
+                        })
+                    : null;
+                  const showOutflowSwitcher = item.direction === 'outflow' && !item.isBillPayment;
+                  const hasAnyBadge = Boolean(
+                    installmentBadgeLabel ||
+                      isReconciling ||
+                      item.classification.isSamePersonTransfer ||
+                      item.isMirrorPair ||
+                      feeLabel ||
+                      item.classification.isYieldOrRedemption,
+                  );
+
                   return (
-                    <Pressable
+                    <View
                       key={item.key}
-                      accessibilityRole="checkbox"
-                      accessibilityState={{ checked: item.selected }}
-                      accessibilityLabel={`${item.description}, ${signedAmountText}`}
-                      onPress={() => handleToggleRow(item.key, item.selected)}
                       style={[
-                        styles.previewRow,
+                        styles.previewRowWrap,
                         {
                           borderBottomColor: colors.border,
                           opacity: item.isDuplicate || item.isShielded ? 0.84 : 1,
                         },
                       ]}
                     >
-                      <View
-                        style={[
-                          styles.checkbox,
-                          {
-                            backgroundColor: item.selected ? colors.brand : 'transparent',
-                            borderColor: item.selected ? colors.brand : colors.border,
-                          },
-                        ]}
-                      >
-                        {item.selected ? <Check size={14} color={colors.brandOn} /> : null}
-                      </View>
-                      <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text
-                          style={[styles.previewDesc, { color: colors.textPrimary }]}
-                          numberOfLines={2}
-                        >
-                          {item.description}
-                        </Text>
-                        <Text style={[styles.metaText, { color: colors.textSecondary }]}>
-                          {item.dateYmd}
-                          {previewMode === 'batch' ? ` · ${item.inferredBankName}` : ''}
-                          {item.tagName ? ' · ' : ''}
-                          {item.tagName ? (
-                            <Text style={{ color: tagTone, fontWeight: '600' }}>
-                              {item.tagName}
-                            </Text>
-                          ) : null}
-                          {item.isDuplicate ? ` · ${t('pluggy.badge_duplicate')}` : ''}
-                          {item.isBillPayment ? ` · ${t('pluggy.badge_bill_payment')}` : ''}
-                        </Text>
-                        {item.classification.isSamePersonTransfer ||
-                        item.isMirrorPair ||
-                        feeLabel ||
-                        item.classification.isYieldOrRedemption ? (
-                          <View style={styles.badgeRow}>
-                            {item.classification.isSamePersonTransfer ? (
-                              <View
-                                style={[
-                                  styles.pill,
-                                  {
-                                    backgroundColor: colors.brandSoft,
-                                    borderColor: hexToRgba(colors.brand, 0.35),
-                                  },
-                                ]}
-                              >
-                                <ShieldCheck size={11} color={colors.brandText} />
-                                <Text style={[styles.pillText, { color: colors.brandText }]}>
-                                  {t('pluggy_smart.badge_self_transfer')}
-                                </Text>
-                              </View>
-                            ) : null}
-                            {item.isMirrorPair ? (
-                              <View
-                                style={[
-                                  styles.pill,
-                                  {
-                                    backgroundColor: colors.brandSoft,
-                                    borderColor: hexToRgba(colors.brand, 0.35),
-                                  },
-                                ]}
-                              >
-                                <ShieldCheck size={11} color={colors.brandText} />
-                                <Text style={[styles.pillText, { color: colors.brandText }]}>
-                                  {t('pluggy_smart.badge_mirror')}
-                                </Text>
-                              </View>
-                            ) : null}
-                            {feeLabel ? (
-                              <View
-                                style={[
-                                  styles.pill,
-                                  {
-                                    backgroundColor: hideBalances
-                                      ? colors.surface
-                                      : hexToRgba(warnBase, 0.14),
-                                    borderColor: hideBalances
-                                      ? colors.border
-                                      : hexToRgba(warnBase, 0.35),
-                                  },
-                                ]}
-                              >
-                                <AlertTriangle
-                                  size={11}
-                                  color={hideBalances ? colors.textSecondary : warnPillColor}
-                                />
-                                <Text
-                                  style={[
-                                    styles.pillText,
-                                    { color: hideBalances ? colors.textSecondary : warnPillColor },
-                                  ]}
-                                >
-                                  {feeLabel}
-                                </Text>
-                              </View>
-                            ) : null}
-                            {item.classification.isYieldOrRedemption ? (
-                              <View
-                                style={[
-                                  styles.pill,
-                                  {
-                                    backgroundColor: hideBalances
-                                      ? colors.surface
-                                      : hexToRgba(okBase, 0.12),
-                                    borderColor: hideBalances
-                                      ? colors.border
-                                      : hexToRgba(okBase, 0.3),
-                                  },
-                                ]}
-                              >
-                                <Text
-                                  style={[
-                                    styles.pillText,
-                                    { color: hideBalances ? colors.textSecondary : okPillColor },
-                                  ]}
-                                >
-                                  {t('pluggy_smart.badge_yield')}
-                                </Text>
-                              </View>
-                            ) : null}
-                          </View>
-                        ) : null}
-                      </View>
-                      <Text
-                        style={[styles.previewAmount, { color: amountColor }]}
+                      <Pressable
+                        accessibilityRole="checkbox"
+                        accessibilityState={{ checked: item.selected }}
                         accessibilityLabel={`${item.description}, ${signedAmountText}`}
+                        onPress={() => handleToggleRow(item.key, item.selected)}
+                        style={styles.previewRow}
                       >
-                        {signedAmountText}
-                      </Text>
-                    </Pressable>
+                        <View
+                          style={[
+                            styles.checkbox,
+                            {
+                              backgroundColor: item.selected ? colors.brand : 'transparent',
+                              borderColor: item.selected ? colors.brand : colors.border,
+                            },
+                          ]}
+                        >
+                          {item.selected ? <Check size={14} color={colors.brandOn} /> : null}
+                        </View>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text
+                            style={[styles.previewDesc, { color: colors.textPrimary }]}
+                            numberOfLines={2}
+                          >
+                            {item.description}
+                          </Text>
+                          <Text style={[styles.metaText, { color: colors.textSecondary }]}>
+                            {item.dateYmd}
+                            {previewMode === 'batch' ? ` · ${item.inferredBankName}` : ''}
+                            {item.tagName ? ' · ' : ''}
+                            {item.tagName ? (
+                              <Text style={{ color: tagTone, fontWeight: '600' }}>
+                                {item.tagName}
+                              </Text>
+                            ) : null}
+                            {item.isDuplicate ? ` · ${t('pluggy.badge_duplicate')}` : ''}
+                            {item.isBillPayment ? ` · ${t('pluggy.badge_bill_payment')}` : ''}
+                          </Text>
+                          {hasAnyBadge ? (
+                            <View style={styles.badgeRow}>
+                              {installmentBadgeLabel ? (
+                                <View
+                                  style={[
+                                    styles.pill,
+                                    {
+                                      backgroundColor: colors.brandSoft,
+                                      borderColor: hexToRgba(colors.brand, 0.35),
+                                    },
+                                  ]}
+                                >
+                                  <CalendarClock size={11} color={colors.brandText} />
+                                  <Text style={[styles.pillText, { color: colors.brandText }]}>
+                                    {installmentBadgeLabel}
+                                  </Text>
+                                </View>
+                              ) : null}
+                              {isReconciling ? (
+                                <View
+                                  style={[
+                                    styles.pill,
+                                    {
+                                      backgroundColor: hexToRgba(okBase, 0.12),
+                                      borderColor: hexToRgba(okBase, 0.32),
+                                    },
+                                  ]}
+                                >
+                                  <Check size={11} color={okPillColor} />
+                                  <Text style={[styles.pillText, { color: okPillColor }]}>
+                                    {t('pluggy_inst.badge_reconcile')}
+                                  </Text>
+                                </View>
+                              ) : null}
+                              {item.classification.isSamePersonTransfer ? (
+                                <View
+                                  style={[
+                                    styles.pill,
+                                    {
+                                      backgroundColor: colors.brandSoft,
+                                      borderColor: hexToRgba(colors.brand, 0.35),
+                                    },
+                                  ]}
+                                >
+                                  <ShieldCheck size={11} color={colors.brandText} />
+                                  <Text style={[styles.pillText, { color: colors.brandText }]}>
+                                    {t('pluggy_smart.badge_self_transfer')}
+                                  </Text>
+                                </View>
+                              ) : null}
+                              {item.isMirrorPair ? (
+                                <View
+                                  style={[
+                                    styles.pill,
+                                    {
+                                      backgroundColor: colors.brandSoft,
+                                      borderColor: hexToRgba(colors.brand, 0.35),
+                                    },
+                                  ]}
+                                >
+                                  <ShieldCheck size={11} color={colors.brandText} />
+                                  <Text style={[styles.pillText, { color: colors.brandText }]}>
+                                    {t('pluggy_smart.badge_mirror')}
+                                  </Text>
+                                </View>
+                              ) : null}
+                              {feeLabel ? (
+                                <View
+                                  style={[
+                                    styles.pill,
+                                    {
+                                      backgroundColor: hideBalances
+                                        ? colors.surface
+                                        : hexToRgba(warnBase, 0.14),
+                                      borderColor: hideBalances
+                                        ? colors.border
+                                        : hexToRgba(warnBase, 0.35),
+                                    },
+                                  ]}
+                                >
+                                  <AlertTriangle
+                                    size={11}
+                                    color={hideBalances ? colors.textSecondary : warnPillColor}
+                                  />
+                                  <Text
+                                    style={[
+                                      styles.pillText,
+                                      { color: hideBalances ? colors.textSecondary : warnPillColor },
+                                    ]}
+                                  >
+                                    {feeLabel}
+                                  </Text>
+                                </View>
+                              ) : null}
+                              {item.classification.isYieldOrRedemption ? (
+                                <View
+                                  style={[
+                                    styles.pill,
+                                    {
+                                      backgroundColor: hideBalances
+                                        ? colors.surface
+                                        : hexToRgba(okBase, 0.12),
+                                      borderColor: hideBalances
+                                        ? colors.border
+                                        : hexToRgba(okBase, 0.3),
+                                    },
+                                  ]}
+                                >
+                                  <Text
+                                    style={[
+                                      styles.pillText,
+                                      { color: hideBalances ? colors.textSecondary : okPillColor },
+                                    ]}
+                                  >
+                                    {t('pluggy_smart.badge_yield')}
+                                  </Text>
+                                </View>
+                              ) : null}
+                            </View>
+                          ) : null}
+                        </View>
+                        <Text
+                          style={[styles.previewAmount, { color: amountColor }]}
+                          accessibilityLabel={`${item.description}, ${signedAmountText}`}
+                        >
+                          {signedAmountText}
+                        </Text>
+                      </Pressable>
+
+                      {showOutflowSwitcher || canProjectFuture ? (
+                        <View style={styles.rowControls}>
+                          {showOutflowSwitcher
+                            ? (
+                                [
+                                  ['daily', t('pluggy_inst.type_debit_daily')],
+                                  ['expense', t('pluggy_inst.type_debit_expense')],
+                                  ['credit', t('pluggy_inst.type_credit')],
+                                ] as const
+                              ).map(([typeOpt, label]) => {
+                                const active = item.type === typeOpt;
+                                return (
+                                  <Pressable
+                                    key={typeOpt}
+                                    accessibilityRole="radio"
+                                    accessibilityState={{ selected: active }}
+                                    accessibilityLabel={interpolate(
+                                      t('pluggy_inst.type_switch_a11y'),
+                                      { type: label },
+                                    )}
+                                    onPress={() => handleSetRowType(item.key, typeOpt)}
+                                    style={[
+                                      styles.rowControlChip,
+                                      {
+                                        backgroundColor: active ? colors.brandSoft : colors.surface,
+                                        borderColor: active ? colors.brand : colors.border,
+                                      },
+                                    ]}
+                                  >
+                                    <Text
+                                      style={[
+                                        styles.rowControlChipText,
+                                        { color: active ? colors.brandText : colors.textSecondary },
+                                      ]}
+                                    >
+                                      {label}
+                                    </Text>
+                                  </Pressable>
+                                );
+                              })
+                            : null}
+
+                          {canProjectFuture ? (
+                            <Pressable
+                              accessibilityRole="switch"
+                              accessibilityState={{ checked: Boolean(item.expandFutureInstallments) }}
+                              accessibilityLabel={t('pluggy_inst.toggle_project_future')}
+                              onPress={() =>
+                                handleToggleExpandFuture(
+                                  item.key,
+                                  Boolean(item.expandFutureInstallments),
+                                )
+                              }
+                              style={[
+                                styles.rowControlChip,
+                                {
+                                  backgroundColor: item.expandFutureInstallments
+                                    ? colors.brandSoft
+                                    : colors.surface,
+                                  borderColor: item.expandFutureInstallments
+                                    ? colors.brand
+                                    : colors.border,
+                                },
+                              ]}
+                            >
+                              <CalendarClock
+                                size={13}
+                                color={
+                                  item.expandFutureInstallments
+                                    ? colors.brandText
+                                    : colors.textSecondary
+                                }
+                              />
+                              <Text
+                                style={[
+                                  styles.rowControlChipText,
+                                  {
+                                    color: item.expandFutureInstallments
+                                      ? colors.brandText
+                                      : colors.textSecondary,
+                                  },
+                                ]}
+                              >
+                                {t('pluggy_inst.toggle_project_future')}
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                        </View>
+                      ) : null}
+                    </View>
                   );
                 })}
               </View>
@@ -2102,13 +2379,38 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   previewList: { marginTop: 10 },
+  previewRowWrap: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingBottom: 6,
+  },
   previewRow: {
     minHeight: 54,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     paddingVertical: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  rowControls: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    paddingLeft: 32,
+    paddingBottom: 6,
+  },
+  rowControlChip: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  rowControlChipText: {
+    fontSize: 12,
+    fontWeight: '600',
   },
   checkbox: {
     width: 22,

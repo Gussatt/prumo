@@ -227,4 +227,137 @@ describe('bankImportCommit', () => {
     });
     expect(thirdPreview.items.every((i) => !i.isDuplicate && i.selected)).toBe(true);
   });
+
+  it('inserts installment parent + projectedFutureRows with a real RFC-4122 UUID groupId and supports atomic Undo', async () => {
+    await db.exec(
+      `INSERT INTO credit_cards (id, name, closing_day, due_day, color, updated_at, deleted_at)
+       VALUES (?, ?, 3, 10, ?, ?, NULL)`,
+      ['card-nu', 'Nubank', '#8A05BE', '2026-05-01T00:00:00.000Z']
+    );
+
+    const result = await commitBankImport(
+      [
+        {
+          dateYmd: '2026-01-31',
+          amount: 100,
+          type: 'credit',
+          description: 'Notebook Store (1/3)',
+          cardId: 'card-nu',
+          externalId: 'pluggy:tx-inst-1',
+          installmentGroupId: 'pluggy_grp:cc-1:notebook-store:2026-01-31:3', // non-UUID must be replaced with real UUID
+          installmentIndex: 1,
+          installmentTotal: 3,
+          projectedFutureRows: [
+            {
+              dateYmd: '2026-02-28',
+              amount: 100,
+              description: 'Notebook Store (2/3)',
+              installmentIndex: 2,
+              installmentTotal: 3,
+            },
+            {
+              dateYmd: '2026-03-31',
+              amount: 100,
+              description: 'Notebook Store (3/3)',
+              installmentIndex: 3,
+              installmentTotal: 3,
+            },
+          ],
+        },
+      ],
+      { userId: 'user-1' }
+    );
+
+    expect(result.insertedCount).toBe(3);
+    expect(result.updatedCount).toBe(0);
+    expect(result.insertedIds).toHaveLength(3);
+
+    const rows = await db.query<Transaction>(
+      'SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY installment_index ASC'
+    );
+    expect(rows).toHaveLength(3);
+    const sharedGroupId = rows[0].installmentGroupId;
+    expect(sharedGroupId).toBeTruthy();
+    expect(UUID_V4_REGEX.test(sharedGroupId!)).toBe(true);
+    expect(rows.every((r) => r.installmentGroupId === sharedGroupId)).toBe(true);
+    expect(rows.map((r) => r.installmentIndex)).toEqual([1, 2, 3]);
+
+    // Undo cleanly removes parent + projected siblings
+    await softDeleteTransactions(result.insertedIds);
+    const remaining = await db.query<Transaction>(
+      'SELECT * FROM transactions WHERE deleted_at IS NULL'
+    );
+    expect(remaining).toHaveLength(0);
+  });
+
+  it('reconciles a projected installment slot in-place without adding it to insertedIds', async () => {
+    const groupUuid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const existingSlotId = '99999999-8888-4777-8666-555555555555';
+
+    await db.exec(
+      `INSERT INTO credit_cards (id, name, closing_day, due_day, color, updated_at, deleted_at)
+       VALUES (?, ?, 3, 10, ?, ?, NULL)`,
+      ['card-nu', 'Nubank', '#8A05BE', '2026-05-01T00:00:00.000Z']
+    );
+
+    await db.exec(
+      `INSERT INTO transactions (
+         id, user_id, amount, type, date, description, tag_id, card_id, is_recurring,
+         recurring_frequency, recurring_indefinite, recurring_count,
+         installment_group_id, installment_index, installment_total,
+         updated_at, deleted_at
+       ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 0, NULL, 1, NULL, ?, ?, ?, ?, NULL)`,
+      [
+        existingSlotId,
+        'user-1',
+        199.9,
+        'credit',
+        '2026-02-28T12:00:00.000Z',
+        'Loja Exemplo (2/6)',
+        'card-nu',
+        groupUuid,
+        2,
+        6,
+        '2026-01-31T12:00:00.000Z',
+      ]
+    );
+
+    const result = await commitBankImport(
+      [
+        {
+          dateYmd: '2026-03-01',
+          amount: 199.92,
+          type: 'credit',
+          description: 'Loja Exemplo (2/6)',
+          cardId: 'card-nu',
+          externalId: 'pluggy:real-inst-2',
+          installmentGroupId: groupUuid,
+          installmentIndex: 2,
+          installmentTotal: 6,
+          reconcileTargetId: existingSlotId,
+        },
+      ],
+      { userId: 'user-1' }
+    );
+
+    expect(result.insertedIds).toEqual([]);
+    expect(result.insertedCount).toBe(0);
+    expect(result.updatedIds).toEqual([existingSlotId]);
+    expect(result.updatedCount).toBe(1);
+
+    const rows = await db.query<Transaction>(
+      'SELECT * FROM transactions WHERE deleted_at IS NULL'
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: existingSlotId,
+      amount: 199.92,
+      date: '2026-03-01T12:00:00.000Z',
+      description: 'Loja Exemplo (2/6)',
+      installmentGroupId: groupUuid,
+    });
+
+    const refs = await loadImportedStatementRefs();
+    expect(refs['pluggy:real-inst-2']).toBe(existingSlotId);
+  });
 });

@@ -1,6 +1,11 @@
 import type { CreditCard, Tag, Transaction } from '../db/db';
 import { findMatchingTagId, type KeywordEntry } from './autoTag';
 import { getDateKey, parseDateKey } from './dateKey';
+import {
+  findExistingInstallmentMatch,
+  stripPluggyInstallmentCues,
+  type ExistingInstallmentMatch,
+} from './pluggyInstallments';
 
 export type StatementFormat = 'csv' | 'ofx';
 export type StatementKind = 'bank' | 'credit_card' | 'prumo_csv';
@@ -37,6 +42,10 @@ export interface ParsedStatementRow {
   explicitType: Transaction['type'] | null;
   explicitCardId: string | null;
   isBillPayment: boolean;
+  installmentNumber?: number | null;
+  totalInstallments?: number | null;
+  installmentGroupKey?: string | null;
+  installmentPurchaseDateYmd?: string | null;
 }
 
 export interface SkippedStatementRow {
@@ -72,6 +81,13 @@ export interface BankImportPreviewItem {
   matchedTransactionId: string | null;
   isBillPayment: boolean;
   selected: boolean;
+  installmentNumber?: number | null;
+  totalInstallments?: number | null;
+  installmentGroupKey?: string | null;
+  installmentPurchaseDateYmd?: string | null;
+  reconcileTargetId?: string | null;
+  reconcileGroupId?: string | null;
+  expandFutureInstallments?: boolean;
 }
 
 export interface BankImportPreviewOptions {
@@ -1505,9 +1521,74 @@ export function buildBankImportPreview(
     };
   });
 
-  // Pass 2: Layer 2 consumptive multiset content fingerprint against remaining active DB rows
+  // Pass 1.5: Installment slot reconciliation BEFORE Pass 2 Layer-2 dedup so arriving real
+  // installments update pre-projected local slots in-place instead of being skipped as duplicates.
+  const linkedPluggyTxIds = new Set<string>();
+  for (const [extId, txId] of knownMap.entries()) {
+    if (extId.startsWith('pluggy:')) {
+      linkedPluggyTxIds.add(txId);
+    }
+  }
+
+  const activeExistingList = Array.from(activeTxById.values());
+  const reconcileMatches: (ExistingInstallmentMatch | null)[] = parsed.rows.map(() => null);
+
   for (let i = 0; i < parsed.rows.length; i += 1) {
     if (dedupResults[i].isDuplicate) continue;
+    const row = parsed.rows[i];
+    if (
+      typeof row.installmentNumber !== 'number' ||
+      typeof row.totalInstallments !== 'number' ||
+      row.totalInstallments < 2
+    ) {
+      continue;
+    }
+
+    const resolvedType: Transaction['type'] = row.explicitType
+      ? row.explicitType
+      : row.direction === 'inflow'
+        ? 'income'
+        : parsed.statementKind === 'credit_card'
+          ? 'credit'
+          : defaultOutflowType;
+
+    const resolvedCardId =
+      resolvedType === 'credit'
+        ? row.explicitCardId && cardById.has(row.explicitCardId)
+          ? row.explicitCardId
+          : suggestedCardId
+        : null;
+
+    const availableExisting = activeExistingList.filter((tx) => !consumedExistingIds.has(tx.id));
+    const match = findExistingInstallmentMatch(
+      {
+        installmentNumber: row.installmentNumber,
+        totalInstallments: row.totalInstallments,
+        baseDescription: stripPluggyInstallmentCues(row.description) || row.description,
+      },
+      row.amount,
+      resolvedCardId,
+      availableExisting,
+      linkedPluggyTxIds,
+    );
+
+    if (match) {
+      consumedExistingIds.add(match.existingTxId);
+      if (match.matchKind === 'projected_slot') {
+        reconcileMatches[i] = match;
+      } else {
+        dedupResults[i] = {
+          isDuplicate: true,
+          duplicateReason: 'existing_match',
+          matchedTransactionId: match.existingTxId,
+        };
+      }
+    }
+  }
+
+  // Pass 2: Layer 2 consumptive multiset content fingerprint against remaining active DB rows
+  for (let i = 0; i < parsed.rows.length; i += 1) {
+    if (dedupResults[i].isDuplicate || reconcileMatches[i] !== null) continue;
 
     const row = parsed.rows[i];
     const bucketKey = `${row.dateYmd}|${amountToCents(row.amount)}|${row.direction}`;
@@ -1532,6 +1613,7 @@ export function buildBankImportPreview(
 
   const items: BankImportPreviewItem[] = parsed.rows.map((row, idx) => {
     const dedup = dedupResults[idx];
+    const reconcile = reconcileMatches[idx];
 
     // Resolve Prumo transaction type
     let type: Transaction['type'];
@@ -1571,7 +1653,7 @@ export function buildBankImportPreview(
       }
     }
 
-    return {
+    const baseItem: BankImportPreviewItem = {
       key: `${row.rowIndex}-${row.dateYmd}-${amountToCents(row.amount)}`,
       dateYmd: row.dateYmd,
       amount: row.amount,
@@ -1590,6 +1672,22 @@ export function buildBankImportPreview(
       isBillPayment: row.isBillPayment,
       selected: !dedup.isDuplicate && !row.isBillPayment,
     };
+
+    if (
+      typeof row.installmentNumber === 'number' &&
+      typeof row.totalInstallments === 'number' &&
+      row.totalInstallments >= 2
+    ) {
+      baseItem.installmentNumber = row.installmentNumber;
+      baseItem.totalInstallments = row.totalInstallments;
+      baseItem.installmentGroupKey = row.installmentGroupKey ?? null;
+      baseItem.installmentPurchaseDateYmd = row.installmentPurchaseDateYmd ?? null;
+      baseItem.reconcileTargetId = reconcile?.existingTxId ?? null;
+      baseItem.reconcileGroupId = reconcile?.existingGroupId ?? null;
+      baseItem.expandFutureInstallments = row.installmentNumber < row.totalInstallments;
+    }
+
+    return baseItem;
   });
 
   return { items, suggestedCardId };

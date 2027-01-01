@@ -18,6 +18,23 @@ const VALID_TX_TYPES = new Set<Transaction['type']>([
 
 const MAX_AMOUNT_ABS = 9_999_999_999.99;
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function normalizeValidUuid(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().toLowerCase();
+  return UUID_REGEX.test(trimmed) ? trimmed : null;
+}
+
+export interface CommitProjectedInstallmentRow {
+  dateYmd: string;
+  amount: number;
+  description: string;
+  installmentIndex: number;
+  installmentTotal: number;
+}
+
 export interface CommitBankImportRow {
   dateYmd: string;
   amount: number;
@@ -26,6 +43,11 @@ export interface CommitBankImportRow {
   tagId?: string | null;
   cardId?: string | null;
   externalId?: string | null;
+  installmentGroupId?: string | null;
+  installmentIndex?: number | null;
+  installmentTotal?: number | null;
+  reconcileTargetId?: string | null;
+  projectedFutureRows?: CommitProjectedInstallmentRow[];
 }
 
 export interface CommitBankImportOptions {
@@ -34,7 +56,9 @@ export interface CommitBankImportOptions {
 
 export interface CommitBankImportResult {
   insertedIds: string[];
+  updatedIds: string[];
   insertedCount: number;
+  updatedCount: number;
 }
 
 export async function loadImportedStatementRefs(): Promise<Record<string, string>> {
@@ -46,9 +70,9 @@ export async function loadImportedStatementRefs(): Promise<Record<string, string
 }
 
 /**
- * Atomically insert selected bank statement rows into local SQLite with RFC-4122 UUIDs,
- * local-noon ISO dates, FK validation for tagId/cardId, effectiveUserId ownership,
- * and bounded local-only externalId deduplication refs.
+ * Atomically insert (and/or reconcile in-place) selected bank statement rows into local SQLite
+ * with RFC-4122 UUIDs, local-noon ISO dates, FK validation for tagId/cardId, effectiveUserId
+ * ownership, optional installment projection siblings, and bounded externalId deduplication refs.
  */
 export async function commitBankImport(
   items: CommitBankImportRow[],
@@ -64,6 +88,58 @@ export async function commitBankImport(
       if (!Number.isFinite(amount) || amount <= 0 || amount > MAX_AMOUNT_ABS || !dateIso || !type) {
         return null;
       }
+
+      const instIdx =
+        typeof item.installmentIndex === 'number' &&
+        Number.isInteger(item.installmentIndex) &&
+        item.installmentIndex >= 1
+          ? item.installmentIndex
+          : null;
+      const instTotal =
+        typeof item.installmentTotal === 'number' &&
+        Number.isInteger(item.installmentTotal) &&
+        item.installmentTotal >= 2
+          ? item.installmentTotal
+          : null;
+      const hasInstallmentPair = instIdx !== null && instTotal !== null && instIdx <= instTotal;
+
+      const validProjected = Array.isArray(item.projectedFutureRows)
+        ? item.projectedFutureRows
+            .map((proj) => {
+              const pAmount = Math.round(Number(proj.amount) * 100) / 100;
+              const pDateIso = toLocalNoonIso(proj.dateYmd);
+              const pIdx =
+                typeof proj.installmentIndex === 'number' && Number.isInteger(proj.installmentIndex)
+                  ? proj.installmentIndex
+                  : null;
+              const pTotal =
+                typeof proj.installmentTotal === 'number' && Number.isInteger(proj.installmentTotal)
+                  ? proj.installmentTotal
+                  : null;
+              if (
+                !Number.isFinite(pAmount) ||
+                pAmount <= 0 ||
+                pAmount > MAX_AMOUNT_ABS ||
+                !pDateIso ||
+                pIdx === null ||
+                pTotal === null ||
+                pTotal < 2 ||
+                pIdx < 1 ||
+                pIdx > pTotal
+              ) {
+                return null;
+              }
+              return {
+                amount: pAmount,
+                dateIso: pDateIso,
+                description: (proj.description || '').trim() || 'Lançamento bancário',
+                installmentIndex: pIdx,
+                installmentTotal: pTotal,
+              };
+            })
+            .filter((p): p is NonNullable<typeof p> => p !== null)
+        : [];
+
       return {
         amount,
         type,
@@ -72,16 +148,22 @@ export async function commitBankImport(
         tagId: item.tagId || null,
         cardId: item.cardId || null,
         externalId: item.externalId?.trim() || null,
+        installmentGroupId: normalizeValidUuid(item.installmentGroupId),
+        installmentIndex: hasInstallmentPair ? instIdx : null,
+        installmentTotal: hasInstallmentPair ? instTotal : null,
+        reconcileTargetId: item.reconcileTargetId?.trim() || null,
+        projectedFutureRows: validProjected,
       };
     })
     .filter((row): row is NonNullable<typeof row> => row !== null);
 
   if (validRows.length === 0) {
-    return { insertedIds: [], insertedCount: 0 };
+    return { insertedIds: [], updatedIds: [], insertedCount: 0, updatedCount: 0 };
   }
 
   const now = nowIso();
   const insertedIds: string[] = [];
+  const updatedIds: string[] = [];
   const addedRefs: Record<string, string> = {};
 
   await db.withTransactionAsync(async () => {
@@ -103,34 +185,117 @@ export async function commitBankImport(
     const validCardIds = new Set(activeCards.map((c) => c.id));
 
     for (const row of validRows) {
-      const newId = Crypto.randomUUID();
       const safeTagId = row.tagId && validTagIds.has(row.tagId) ? row.tagId : null;
       const safeCardId =
         row.type === 'credit' && row.cardId && validCardIds.has(row.cardId) ? row.cardId : null;
 
-      await db.exec(
-        `INSERT INTO transactions (
-           id, user_id, amount, type, date, description, tag_id, card_id, is_recurring,
-           recurring_frequency, recurring_indefinite, recurring_count,
-           installment_group_id, installment_index, installment_total,
-           updated_at, deleted_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 1, NULL, NULL, NULL, NULL, ?, NULL)`,
-        [
-          newId,
-          effectiveUserId,
-          row.amount,
-          row.type,
-          row.dateIso,
-          row.description,
-          safeTagId,
-          safeCardId,
-          now,
-        ]
-      );
+      let resolvedGroupId: string | null = null;
+      let didReconcile = false;
 
-      insertedIds.push(newId);
-      if (row.externalId) {
-        addedRefs[row.externalId] = newId;
+      if (row.reconcileTargetId) {
+        const existingTarget = await db.query<{ id: string; installmentGroupId?: string | null }>(
+          'SELECT id, installment_group_id FROM transactions WHERE id = ? AND deleted_at IS NULL',
+          [row.reconcileTargetId]
+        );
+        if (existingTarget.length > 0) {
+          didReconcile = true;
+          resolvedGroupId =
+            normalizeValidUuid(existingTarget[0].installmentGroupId) ??
+            row.installmentGroupId ??
+            (row.projectedFutureRows.length > 0 ? Crypto.randomUUID() : null);
+
+          await db.exec(
+            'UPDATE transactions SET amount = ?, date = ?, description = ?, updated_at = ? WHERE id = ?',
+            [row.amount, row.dateIso, row.description, now, row.reconcileTargetId]
+          );
+
+          updatedIds.push(row.reconcileTargetId);
+          if (row.externalId) {
+            addedRefs[row.externalId] = row.reconcileTargetId;
+          }
+        }
+      }
+
+      if (!didReconcile) {
+        const newId = Crypto.randomUUID();
+        const needsGroupUuid =
+          (row.installmentIndex !== null && row.installmentTotal !== null) ||
+          row.projectedFutureRows.length > 0;
+        resolvedGroupId = needsGroupUuid
+          ? (row.installmentGroupId ?? Crypto.randomUUID())
+          : null;
+
+        await db.exec(
+          `INSERT INTO transactions (
+             id, user_id, amount, type, date, description, tag_id, card_id, is_recurring,
+             recurring_frequency, recurring_indefinite, recurring_count,
+             installment_group_id, installment_index, installment_total,
+             updated_at, deleted_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 1, NULL, ?, ?, ?, ?, NULL)`,
+          [
+            newId,
+            effectiveUserId,
+            row.amount,
+            row.type,
+            row.dateIso,
+            row.description,
+            safeTagId,
+            safeCardId,
+            resolvedGroupId,
+            row.installmentIndex,
+            row.installmentTotal,
+            now,
+          ]
+        );
+
+        insertedIds.push(newId);
+        if (row.externalId) {
+          addedRefs[row.externalId] = newId;
+        }
+      }
+
+      if (row.projectedFutureRows.length > 0) {
+        const groupUuid = resolvedGroupId ?? Crypto.randomUUID();
+        const existingSiblings = await db.query<{ installmentIndex?: number | null }>(
+          'SELECT installment_index FROM transactions WHERE installment_group_id = ? AND deleted_at IS NULL',
+          [groupUuid]
+        );
+        const existingIndices = new Set<number>();
+        for (const sib of existingSiblings) {
+          if (typeof sib.installmentIndex === 'number') {
+            existingIndices.add(sib.installmentIndex);
+          }
+        }
+
+        for (const proj of row.projectedFutureRows) {
+          if (existingIndices.has(proj.installmentIndex)) continue;
+          existingIndices.add(proj.installmentIndex);
+
+          const projId = Crypto.randomUUID();
+          await db.exec(
+            `INSERT INTO transactions (
+               id, user_id, amount, type, date, description, tag_id, card_id, is_recurring,
+               recurring_frequency, recurring_indefinite, recurring_count,
+               installment_group_id, installment_index, installment_total,
+               updated_at, deleted_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 1, NULL, ?, ?, ?, ?, NULL)`,
+            [
+              projId,
+              effectiveUserId,
+              proj.amount,
+              row.type,
+              proj.dateIso,
+              proj.description,
+              safeTagId,
+              safeCardId,
+              groupUuid,
+              proj.installmentIndex,
+              proj.installmentTotal,
+              now,
+            ]
+          );
+          insertedIds.push(projId);
+        }
       }
     }
 
@@ -147,6 +312,8 @@ export async function commitBankImport(
 
   return {
     insertedIds,
+    updatedIds,
     insertedCount: insertedIds.length,
+    updatedCount: updatedIds.length,
   };
 }
