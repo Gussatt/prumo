@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import * as SQLite from 'expo-sqlite';
 import { WebStorageSQLFallback, type SqlValue } from './webStorageFallback';
 import { sqlQueryCache, makeQueryCacheKey } from './queryCache';
+import { isLocalOnlyConfigKey } from '../utils/localOnlyConfigKeys';
 
 export type SqlParam = SqlValue;
 
@@ -97,7 +98,41 @@ export function mapKeys<T>(obj: unknown, mapper: (s: string) => string): T {
   return obj as T;
 }
 
-type Listener = (changedTables?: ReadonlySet<string>) => void;
+export type DbEventOrigin = 'local' | 'sync' | 'local_only';
+
+let syncWriteDepth = 0;
+let localOnlyWriteDepth = 0;
+
+function resolveCurrentDbEventOrigin(): DbEventOrigin {
+  if (syncWriteDepth > 0) return 'sync';
+  if (localOnlyWriteDepth > 0) return 'local_only';
+  return 'local';
+}
+
+function mergeTxOrigin(
+  current: DbEventOrigin | null,
+  next: DbEventOrigin,
+): DbEventOrigin {
+  if (current === 'local' || next === 'local') return 'local';
+  if (current === 'local_only' || next === 'local_only') return 'local_only';
+  return 'sync';
+}
+
+/**
+ * Runs local SQLite writes originating from cloud sync inside a tagged scope
+ * so auto-sync listeners suppress echo loops while UI subscribers still refresh.
+ * Never wrap network calls inside this helper.
+ */
+export async function runWithSyncWriteOrigin<T>(task: () => Promise<T>): Promise<T> {
+  syncWriteDepth += 1;
+  try {
+    return await task();
+  } finally {
+    syncWriteDepth = Math.max(0, syncWriteDepth - 1);
+  }
+}
+
+type Listener = (changedTables?: ReadonlySet<string>, origin?: DbEventOrigin) => void;
 interface SubscriptionEntry {
   listener: Listener;
   tables?: ReadonlySet<string>;
@@ -113,18 +148,18 @@ export const dbEvents = {
     listeners.add(entry);
     return { unsubscribe: () => listeners.delete(entry) };
   },
-  next: (changedTables?: Iterable<string>) => {
+  next: (changedTables?: Iterable<string>, origin: DbEventOrigin = resolveCurrentDbEventOrigin()) => {
     const changedSet = changedTables ? new Set(changedTables) : undefined;
     const hasScopedChanges = Boolean(changedSet && changedSet.size > 0);
     sqlQueryCache.invalidate(hasScopedChanges ? changedSet : undefined);
     listeners.forEach(({ listener, tables }) => {
       if (!hasScopedChanges || !tables) {
-        listener(changedSet);
+        listener(changedSet, origin);
         return;
       }
       for (const tbl of changedSet!) {
         if (tables.has(tbl)) {
-          listener(changedSet);
+          listener(changedSet, origin);
           return;
         }
       }
@@ -175,6 +210,7 @@ class SheetingSQLiteDB {
   private initPromise: Promise<void> | null = null;
   private activeTxDepth = 0;
   private pendingChangedTables: Set<string> | null = null;
+  private pendingTxOrigin: DbEventOrigin | null = null;
   private hasCommittedInBatch = false;
   private webLockFallback = false;
 
@@ -377,14 +413,18 @@ class SheetingSQLiteDB {
     }
 
     const mutatedTable = extractMutatedTable(sqliteQuery);
+    const currentOrigin = resolveCurrentDbEventOrigin();
     if (this.activeTxDepth === 0) {
-      dbEvents.next(mutatedTable ? [mutatedTable] : undefined);
-    } else if (this.pendingChangedTables) {
-      if (mutatedTable) {
-        this.pendingChangedTables.add(mutatedTable);
-      } else {
-        // Unknown table mutation inside transaction -> invalidate all listeners
-        this.pendingChangedTables = null;
+      dbEvents.next(mutatedTable ? [mutatedTable] : undefined, currentOrigin);
+    } else {
+      this.pendingTxOrigin = mergeTxOrigin(this.pendingTxOrigin, currentOrigin);
+      if (this.pendingChangedTables) {
+        if (mutatedTable) {
+          this.pendingChangedTables.add(mutatedTable);
+        } else {
+          // Unknown table mutation inside transaction -> invalidate all listeners
+          this.pendingChangedTables = null;
+        }
       }
     }
   }
@@ -395,6 +435,7 @@ class SheetingSQLiteDB {
     this.activeTxDepth += 1;
     if (this.activeTxDepth === 1) {
       this.pendingChangedTables = new Set<string>();
+      this.pendingTxOrigin = null;
       this.hasCommittedInBatch = false;
     }
     try {
@@ -409,13 +450,15 @@ class SheetingSQLiteDB {
       if (this.activeTxDepth === 0) {
         const shouldEmit = this.hasCommittedInBatch;
         const changedTables = this.pendingChangedTables;
+        const txOrigin = this.pendingTxOrigin ?? resolveCurrentDbEventOrigin();
         this.pendingChangedTables = null;
+        this.pendingTxOrigin = null;
         this.hasCommittedInBatch = false;
         if (shouldEmit) {
           if (changedTables === null) {
-            dbEvents.next(undefined);
+            dbEvents.next(undefined, txOrigin);
           } else if (changedTables.size > 0) {
-            dbEvents.next(changedTables);
+            dbEvents.next(changedTables, txOrigin);
           }
         }
       }
@@ -431,16 +474,21 @@ class SheetingSQLiteDB {
    * user switch, or explicit full reset).
    */
   async clearAllLocalData(): Promise<void> {
-    await this.withTransactionAsync(async () => {
-      await this.exec('DELETE FROM tag_keywords');
-      await this.exec('DELETE FROM transactions');
-      await this.exec('DELETE FROM budget_categories');
-      await this.exec('DELETE FROM tags');
-      await this.exec('DELETE FROM daily_status');
-      await this.exec('DELETE FROM credit_cards');
-      await this.exec('DELETE FROM config');
-      this.pendingChangedTables = null;
-    });
+    localOnlyWriteDepth += 1;
+    try {
+      await this.withTransactionAsync(async () => {
+        await this.exec('DELETE FROM tag_keywords');
+        await this.exec('DELETE FROM transactions');
+        await this.exec('DELETE FROM budget_categories');
+        await this.exec('DELETE FROM tags');
+        await this.exec('DELETE FROM daily_status');
+        await this.exec('DELETE FROM credit_cards');
+        await this.exec('DELETE FROM config');
+        this.pendingChangedTables = null;
+      });
+    } finally {
+      localOnlyWriteDepth = Math.max(0, localOnlyWriteDepth - 1);
+    }
   }
 }
 
@@ -503,14 +551,24 @@ export async function setConfigValue(
   userId?: string | null
 ): Promise<void> {
   const now = nowIso();
-  await db.exec(
-    `INSERT INTO config (key, user_id, value, updated_at, deleted_at)
-     VALUES (?, ?, ?, ?, NULL)
-     ON CONFLICT(key) DO UPDATE SET
-       value = excluded.value,
-       user_id = COALESCE(excluded.user_id, config.user_id),
-       updated_at = excluded.updated_at,
-       deleted_at = NULL`,
-    [key, userId ?? null, value, now]
-  );
+  const isLocalOnly = isLocalOnlyConfigKey(key);
+  if (isLocalOnly) {
+    localOnlyWriteDepth += 1;
+  }
+  try {
+    await db.exec(
+      `INSERT INTO config (key, user_id, value, updated_at, deleted_at)
+       VALUES (?, ?, ?, ?, NULL)
+       ON CONFLICT(key) DO UPDATE SET
+         value = excluded.value,
+         user_id = COALESCE(excluded.user_id, config.user_id),
+         updated_at = excluded.updated_at,
+         deleted_at = NULL`,
+      [key, userId ?? null, value, now]
+    );
+  } finally {
+    if (isLocalOnly) {
+      localOnlyWriteDepth = Math.max(0, localOnlyWriteDepth - 1);
+    }
+  }
 }
