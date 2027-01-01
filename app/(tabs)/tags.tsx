@@ -469,7 +469,7 @@ export default function TagsScreen() {
       )}
 
       <ScrollView
-        style={{ overflow: 'hidden' }}
+        style={{ overflow: 'hidden', backgroundColor: isDark ? colors.bg : colors.surface }}
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled"
       >
@@ -485,7 +485,11 @@ export default function TagsScreen() {
             <View
               style={[
                 styles.searchContainer,
-                { backgroundColor: colors.surface },
+                {
+                  backgroundColor: isDark ? colors.surface : colors.cardBg,
+                  borderColor: colors.border,
+                  borderWidth: isDark ? 0 : StyleSheet.hairlineWidth,
+                },
               ]}
             >
               <Search size={17} color={colors.textSecondary} style={styles.searchIcon} />
@@ -509,7 +513,9 @@ export default function TagsScreen() {
               style={({ pressed }) => [
                 styles.addIconBtn,
                 {
-                  backgroundColor: colors.surface,
+                  backgroundColor: isDark ? colors.surface : colors.cardBg,
+                  borderColor: colors.border,
+                  borderWidth: isDark ? 0 : StyleSheet.hairlineWidth,
                   opacity: pressed ? 0.75 : 1,
                 },
               ]}

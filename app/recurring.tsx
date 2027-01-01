@@ -258,6 +258,7 @@ export default function RecurringBillsScreen() {
       </View>
 
       <ScrollView
+        style={{ backgroundColor: isDark ? colors.bg : colors.surface }}
         contentContainerStyle={[
           styles.scrollContent,
           { paddingBottom: Math.max(100, insets.bottom + 28) },

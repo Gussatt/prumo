@@ -287,6 +287,7 @@ export default function AnnualReportScreen() {
       </View>
 
       <ScrollView
+        style={{ backgroundColor: isDark ? colors.bg : colors.surface }}
         contentContainerStyle={[
           styles.scrollContent,
           { paddingBottom: Math.max(40, insets.bottom + 28) },

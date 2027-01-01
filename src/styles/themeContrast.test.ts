@@ -120,10 +120,15 @@ describe('COLOR_SCHEMES WCAG 2.1 AA contrast', () => {
     ).toBeGreaterThanOrEqual(WCAG_AA_MIN);
   });
 
-  it('keeps all 5 schemes visually distinct in brand and light background tokens', () => {
+  it('keeps pure white light backgrounds and distinct brand, surface, and dark bg tokens', () => {
+    for (const scheme of COLOR_SCHEME_LIST) {
+      expect(scheme.light.bg).toBe('#FFFFFF');
+      expect(scheme.light.cardBg).toBe('#FFFFFF');
+    }
     expect(new Set(COLOR_SCHEME_LIST.map((s) => s.light.brand)).size).toBe(5);
     expect(new Set(COLOR_SCHEME_LIST.map((s) => s.dark.brand)).size).toBe(5);
-    expect(new Set(COLOR_SCHEME_LIST.map((s) => s.light.bg)).size).toBe(5);
+    expect(new Set(COLOR_SCHEME_LIST.map((s) => s.light.surface)).size).toBe(5);
+    expect(new Set(COLOR_SCHEME_LIST.map((s) => s.dark.bg)).size).toBe(5);
   });
 
   for (const scheme of COLOR_SCHEME_LIST) {

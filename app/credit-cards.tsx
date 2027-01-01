@@ -463,6 +463,7 @@ export default function CreditCardsScreen() {
       </View>
 
       <ScrollView
+        style={{ backgroundColor: isDark ? colors.bg : colors.surface }}
         contentContainerStyle={[
           styles.content,
           !isDesktop && styles.contentMobile,
@@ -473,7 +474,7 @@ export default function CreditCardsScreen() {
           <View
             style={[
               styles.emptyCard,
-              { backgroundColor: colors.surface },
+              { backgroundColor: colors.cardBg },
             ]}
           >
             <CardIcon size={30} color={colors.brandText} />

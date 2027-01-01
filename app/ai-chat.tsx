@@ -1912,7 +1912,12 @@ export default function AiChatScreen() {
       if (item.role === 'user') {
         return (
           <View style={styles.userMsgWrap}>
-            <View style={[styles.userBubble, { backgroundColor: colors.surface }]}>
+            <View
+              style={[
+                styles.userBubble,
+                { backgroundColor: isDark ? colors.surface : colors.brandSoft },
+              ]}
+            >
               <Text style={[styles.userBubbleText, { color: colors.textPrimary }]}>
                 {item.text}
               </Text>
@@ -2232,7 +2237,7 @@ export default function AiChatScreen() {
       >
         {messages.length === 0 ? (
           <ScrollView
-            style={styles.flex1}
+            style={[styles.flex1, { backgroundColor: isDark ? colors.bg : colors.surface }]}
             contentContainerStyle={styles.emptyScrollContent}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="on-drag"
@@ -2284,7 +2289,7 @@ export default function AiChatScreen() {
             data={messages}
             keyExtractor={(item) => item.id}
             renderItem={renderMessage}
-            style={styles.flex1}
+            style={[styles.flex1, { backgroundColor: isDark ? colors.bg : colors.surface }]}
             contentContainerStyle={styles.listContent}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="on-drag"

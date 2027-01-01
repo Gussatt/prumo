@@ -482,7 +482,7 @@ export default function PerformanceScreen() {
       )}
 
       <ScrollView
-        style={{ flex: 1, overflow: 'hidden' }}
+        style={{ flex: 1, overflow: 'hidden', backgroundColor: isDark ? colors.bg : colors.surface }}
         contentContainerStyle={styles.scrollContent}
       >
         <FadeSlideIn

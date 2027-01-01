@@ -122,9 +122,7 @@ export const ThemeSchemePicker: React.FC<ThemeSchemePickerProps> = ({
                   backgroundColor: selected
                     ? colors.brandSoft
                     : hovered || pressed
-                      ? compact
-                        ? colors.bg
-                        : colors.surface
+                      ? colors.surface
                       : compact
                         ? 'transparent'
                         : colors.cardBg,

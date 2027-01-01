@@ -117,7 +117,7 @@ const SettingItem = ({
           borderBottomColor: colors.border,
           borderBottomWidth: isLast ? 0 : StyleSheet.hairlineWidth,
           opacity: disabled ? 0.55 : pressed ? 0.7 : 1,
-          backgroundColor: hovered && !disabled ? colors.bg : 'transparent',
+          backgroundColor: hovered && !disabled ? colors.surface : 'transparent',
         },
       ]}
     >
@@ -532,9 +532,9 @@ export default function MenuScreen() {
   const appVersion = Constants.expoConfig?.version ?? '1.0.0';
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.bg, paddingTop: insets.top }]}>
+    <View style={[styles.container, { backgroundColor: isDark ? colors.bg : colors.surface, paddingTop: insets.top }]}>
       {isDesktop && (
-        <View style={[styles.desktopTopBar, { borderBottomColor: colors.border }]}>
+        <View style={[styles.desktopTopBar, { backgroundColor: colors.bg, borderBottomColor: colors.border }]}>
           <Text style={[styles.desktopPageTitle, { color: colors.textPrimary }]}>
             {t('menu.title')}
           </Text>
@@ -561,7 +561,7 @@ export default function MenuScreen() {
             onPress={openProfileModal}
             style={[
               styles.profileCard,
-              { backgroundColor: colors.surface },
+              { backgroundColor: colors.cardBg },
             ]}
           >
             {userPhoto ? (
@@ -603,7 +603,7 @@ export default function MenuScreen() {
           <View
             style={[
               styles.sectionCard,
-              { backgroundColor: colors.surface },
+              { backgroundColor: colors.cardBg },
             ]}
           >
             {!user ? (
@@ -647,7 +647,7 @@ export default function MenuScreen() {
           <View
             style={[
               styles.sectionCard,
-              { backgroundColor: colors.surface },
+              { backgroundColor: colors.cardBg },
             ]}
           >
             <SettingItem
@@ -736,7 +736,7 @@ export default function MenuScreen() {
           <View
             style={[
               styles.sectionCard,
-              { backgroundColor: colors.surface },
+              { backgroundColor: colors.cardBg },
             ]}
           >
             <SettingItem
