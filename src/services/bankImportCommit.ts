@@ -44,6 +44,7 @@ export interface CommitBankImportRow {
   cardId?: string | null;
   externalId?: string | null;
   installmentGroupId?: string | null;
+  installmentGroupKey?: string | null;
   installmentIndex?: number | null;
   installmentTotal?: number | null;
   reconcileTargetId?: string | null;
@@ -149,6 +150,7 @@ export async function commitBankImport(
         cardId: item.cardId || null,
         externalId: item.externalId?.trim() || null,
         installmentGroupId: normalizeValidUuid(item.installmentGroupId),
+        installmentGroupKey: item.installmentGroupKey?.trim() || null,
         installmentIndex: hasInstallmentPair ? instIdx : null,
         installmentTotal: hasInstallmentPair ? instTotal : null,
         reconcileTargetId: item.reconcileTargetId?.trim() || null,
@@ -184,45 +186,102 @@ export async function commitBankImport(
     );
     const validCardIds = new Set(activeCards.map((c) => c.id));
 
-    for (const row of validRows) {
-      const safeTagId = row.tagId && validTagIds.has(row.tagId) ? row.tagId : null;
-      const safeCardId =
-        row.type === 'credit' && row.cardId && validCardIds.has(row.cardId) ? row.cardId : null;
+    // Pre-fetch reconcile targets and resolve one shared RFC-4122 UUID per installmentGroupKey
+    // so multiple installments from the same purchase in a single batch (e.g. 1/6 + 2/6)
+    // share one group UUID and never duplicate each other or projected siblings.
+    const existingTargetByRowIdx = new Map<
+      number,
+      { id: string; installmentGroupId: string | null }
+    >();
+    const groupUuidByKey = new Map<string, string>();
 
-      let resolvedGroupId: string | null = null;
-      let didReconcile = false;
-
+    for (let i = 0; i < validRows.length; i += 1) {
+      const row = validRows[i];
+      let targetGroupUuid: string | null = null;
       if (row.reconcileTargetId) {
         const existingTarget = await db.query<{ id: string; installmentGroupId?: string | null }>(
           'SELECT id, installment_group_id FROM transactions WHERE id = ? AND deleted_at IS NULL',
           [row.reconcileTargetId]
         );
         if (existingTarget.length > 0) {
-          didReconcile = true;
-          resolvedGroupId =
-            normalizeValidUuid(existingTarget[0].installmentGroupId) ??
-            row.installmentGroupId ??
-            (row.projectedFutureRows.length > 0 ? Crypto.randomUUID() : null);
-
-          await db.exec(
-            'UPDATE transactions SET amount = ?, date = ?, description = ?, updated_at = ? WHERE id = ?',
-            [row.amount, row.dateIso, row.description, now, row.reconcileTargetId]
-          );
-
-          updatedIds.push(row.reconcileTargetId);
-          if (row.externalId) {
-            addedRefs[row.externalId] = row.reconcileTargetId;
-          }
+          targetGroupUuid = normalizeValidUuid(existingTarget[0].installmentGroupId);
+          existingTargetByRowIdx.set(i, {
+            id: existingTarget[0].id,
+            installmentGroupId: targetGroupUuid,
+          });
         }
       }
 
-      if (!didReconcile) {
+      if (row.installmentGroupKey && !groupUuidByKey.has(row.installmentGroupKey)) {
+        const existingUuid = targetGroupUuid ?? row.installmentGroupId;
+        if (existingUuid) {
+          groupUuidByKey.set(row.installmentGroupKey, existingUuid);
+        }
+      }
+    }
+
+    for (const row of validRows) {
+      if (!row.installmentGroupKey || groupUuidByKey.has(row.installmentGroupKey)) continue;
+      const needsGroupUuid =
+        (row.installmentIndex !== null && row.installmentTotal !== null) ||
+        row.projectedFutureRows.length > 0;
+      if (needsGroupUuid) {
+        groupUuidByKey.set(row.installmentGroupKey, Crypto.randomUUID());
+      }
+    }
+
+    const pendingProjections: {
+      row: (typeof validRows)[number];
+      safeTagId: string | null;
+      safeCardId: string | null;
+      groupUuid: string;
+    }[] = [];
+
+    // Pass 1: Reconcile or insert all primary rows first so every batch installment
+    // is present in SQLite before any future projections are generated.
+    for (let i = 0; i < validRows.length; i += 1) {
+      const row = validRows[i];
+      const safeTagId = row.tagId && validTagIds.has(row.tagId) ? row.tagId : null;
+      const safeCardId =
+        row.type === 'credit' && row.cardId && validCardIds.has(row.cardId) ? row.cardId : null;
+
+      const existingTarget = existingTargetByRowIdx.get(i);
+      const sharedKeyUuid = row.installmentGroupKey
+        ? (groupUuidByKey.get(row.installmentGroupKey) ?? null)
+        : null;
+      const needsGroupUuid =
+        (row.installmentIndex !== null && row.installmentTotal !== null) ||
+        row.projectedFutureRows.length > 0;
+
+      let resolvedGroupId: string | null;
+
+      if (existingTarget) {
+        resolvedGroupId =
+          existingTarget.installmentGroupId ??
+          sharedKeyUuid ??
+          row.installmentGroupId ??
+          (row.projectedFutureRows.length > 0 ? Crypto.randomUUID() : null);
+
+        if (!existingTarget.installmentGroupId && resolvedGroupId) {
+          await db.exec(
+            'UPDATE transactions SET amount = ?, date = ?, description = ?, installment_group_id = ?, updated_at = ? WHERE id = ?',
+            [row.amount, row.dateIso, row.description, resolvedGroupId, now, existingTarget.id]
+          );
+        } else {
+          await db.exec(
+            'UPDATE transactions SET amount = ?, date = ?, description = ?, updated_at = ? WHERE id = ?',
+            [row.amount, row.dateIso, row.description, now, existingTarget.id]
+          );
+        }
+
+        updatedIds.push(existingTarget.id);
+        if (row.externalId) {
+          addedRefs[row.externalId] = existingTarget.id;
+        }
+      } else {
         const newId = Crypto.randomUUID();
-        const needsGroupUuid =
-          (row.installmentIndex !== null && row.installmentTotal !== null) ||
-          row.projectedFutureRows.length > 0;
         resolvedGroupId = needsGroupUuid
-          ? (row.installmentGroupId ?? Crypto.randomUUID())
+          ? (sharedKeyUuid ?? row.installmentGroupId ?? Crypto.randomUUID())
           : null;
 
         await db.exec(
@@ -255,47 +314,57 @@ export async function commitBankImport(
       }
 
       if (row.projectedFutureRows.length > 0) {
-        const groupUuid = resolvedGroupId ?? Crypto.randomUUID();
-        const existingSiblings = await db.query<{ installmentIndex?: number | null }>(
-          'SELECT installment_index FROM transactions WHERE installment_group_id = ? AND deleted_at IS NULL',
-          [groupUuid]
+        pendingProjections.push({
+          row,
+          safeTagId,
+          safeCardId,
+          groupUuid: resolvedGroupId ?? Crypto.randomUUID(),
+        });
+      }
+    }
+
+    // Pass 2: Insert projected future rows, skipping any installment index already present
+    // in SQLite for that groupUuid (including siblings inserted in Pass 1 or earlier in Pass 2).
+    for (const { row, safeTagId, safeCardId, groupUuid } of pendingProjections) {
+      const existingSiblings = await db.query<{ installmentIndex?: number | null }>(
+        'SELECT installment_index FROM transactions WHERE installment_group_id = ? AND deleted_at IS NULL',
+        [groupUuid]
+      );
+      const existingIndices = new Set<number>();
+      for (const sib of existingSiblings) {
+        if (typeof sib.installmentIndex === 'number') {
+          existingIndices.add(sib.installmentIndex);
+        }
+      }
+
+      for (const proj of row.projectedFutureRows) {
+        if (existingIndices.has(proj.installmentIndex)) continue;
+        existingIndices.add(proj.installmentIndex);
+
+        const projId = Crypto.randomUUID();
+        await db.exec(
+          `INSERT INTO transactions (
+             id, user_id, amount, type, date, description, tag_id, card_id, is_recurring,
+             recurring_frequency, recurring_indefinite, recurring_count,
+             installment_group_id, installment_index, installment_total,
+             updated_at, deleted_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 1, NULL, ?, ?, ?, ?, NULL)`,
+          [
+            projId,
+            effectiveUserId,
+            proj.amount,
+            row.type,
+            proj.dateIso,
+            proj.description,
+            safeTagId,
+            safeCardId,
+            groupUuid,
+            proj.installmentIndex,
+            proj.installmentTotal,
+            now,
+          ]
         );
-        const existingIndices = new Set<number>();
-        for (const sib of existingSiblings) {
-          if (typeof sib.installmentIndex === 'number') {
-            existingIndices.add(sib.installmentIndex);
-          }
-        }
-
-        for (const proj of row.projectedFutureRows) {
-          if (existingIndices.has(proj.installmentIndex)) continue;
-          existingIndices.add(proj.installmentIndex);
-
-          const projId = Crypto.randomUUID();
-          await db.exec(
-            `INSERT INTO transactions (
-               id, user_id, amount, type, date, description, tag_id, card_id, is_recurring,
-               recurring_frequency, recurring_indefinite, recurring_count,
-               installment_group_id, installment_index, installment_total,
-               updated_at, deleted_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 1, NULL, ?, ?, ?, ?, NULL)`,
-            [
-              projId,
-              effectiveUserId,
-              proj.amount,
-              row.type,
-              proj.dateIso,
-              proj.description,
-              safeTagId,
-              safeCardId,
-              groupUuid,
-              proj.installmentIndex,
-              proj.installmentTotal,
-              now,
-            ]
-          );
-          insertedIds.push(projId);
-        }
+        insertedIds.push(projId);
       }
     }
 

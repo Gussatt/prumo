@@ -135,12 +135,15 @@ describe('extractPluggyInstallmentInfo', () => {
     });
   });
 
-  it('strictly rejects bare calendar dates and out-of-range installment totals', () => {
+  it('strictly rejects bare calendar dates, non-finite values, and out-of-range installment totals', () => {
     expect(
       extractPluggyInstallmentInfo(makeTx({ description: 'COMPRA 02/10' }), '2026-10-02', 'acc-1'),
     ).toBeNull();
     expect(
       extractPluggyInstallmentInfo(makeTx({ description: 'PIX 15/03' }), '2026-03-15', 'acc-1'),
+    ).toBeNull();
+    expect(
+      extractPluggyInstallmentInfo(makeTx({ description: 'PAGTO 01/12' }), '2026-12-01', 'acc-1'),
     ).toBeNull();
     expect(
       extractPluggyInstallmentInfo(
@@ -156,7 +159,7 @@ describe('extractPluggyInstallmentInfo', () => {
       extractPluggyInstallmentInfo(
         makeTx({
           description: 'Too many parcels',
-          creditCardMetadata: { installmentNumber: 1, totalInstallments: 60 },
+          creditCardMetadata: { installmentNumber: 1, totalInstallments: 49 },
         }),
         '2026-03-15',
         'acc-1',
@@ -167,6 +170,46 @@ describe('extractPluggyInstallmentInfo', () => {
         makeTx({
           description: 'Invalid index',
           creditCardMetadata: { installmentNumber: 7, totalInstallments: 6 },
+        }),
+        '2026-03-15',
+        'acc-1',
+      ),
+    ).toBeNull();
+    expect(
+      extractPluggyInstallmentInfo(
+        makeTx({
+          description: 'NaN metadata',
+          creditCardMetadata: { installmentNumber: Number.NaN, totalInstallments: 6 },
+        }),
+        '2026-03-15',
+        'acc-1',
+      ),
+    ).toBeNull();
+    expect(
+      extractPluggyInstallmentInfo(
+        makeTx({
+          description: 'Infinity metadata',
+          creditCardMetadata: { installmentNumber: 1, totalInstallments: Number.POSITIVE_INFINITY },
+        }),
+        '2026-03-15',
+        'acc-1',
+      ),
+    ).toBeNull();
+    expect(
+      extractPluggyInstallmentInfo(
+        makeTx({
+          description: 'Negative zero metadata',
+          creditCardMetadata: { installmentNumber: -0, totalInstallments: 6 },
+        }),
+        '2026-03-15',
+        'acc-1',
+      ),
+    ).toBeNull();
+    expect(
+      extractPluggyInstallmentInfo(
+        makeTx({
+          description: 'Float metadata',
+          creditCardMetadata: { installmentNumber: 1.5, totalInstallments: 6 },
         }),
         '2026-03-15',
         'acc-1',
@@ -204,13 +247,35 @@ describe('findExistingInstallmentMatch', () => {
     });
   });
 
-  it('rejects amount differences larger than ±5 cents or mismatched cardId', () => {
-    const existing = [makeLocalTx({ id: 'slot-2', amount: 199.96, cardId: 'card-nu' })];
+  it('rejects amount differences larger than ±5 cents, non-finite amounts, or mismatched cardId', () => {
+    const existing = [
+      makeLocalTx({ id: 'corrupt-nan', amount: Number.NaN, cardId: 'card-nu' }),
+      makeLocalTx({ id: 'corrupt-inf', amount: Number.POSITIVE_INFINITY, cardId: 'card-nu' }),
+      makeLocalTx({ id: 'slot-2', amount: 199.96, cardId: 'card-nu' }),
+    ];
 
     expect(
       findExistingInstallmentMatch(
         { installmentNumber: 2, totalInstallments: 6, baseDescription: 'Loja Exemplo' },
-        199.9, // 6 cents diff
+        199.9, // 6 cents diff — must also ignore corrupt NaN/Infinity rows
+        'card-nu',
+        existing,
+      ),
+    ).toBeNull();
+
+    expect(
+      findExistingInstallmentMatch(
+        { installmentNumber: 2, totalInstallments: 6, baseDescription: 'Loja Exemplo' },
+        Number.NaN,
+        'card-nu',
+        existing,
+      ),
+    ).toBeNull();
+
+    expect(
+      findExistingInstallmentMatch(
+        { installmentNumber: 2, totalInstallments: 6, baseDescription: 'Loja Exemplo' },
+        -0,
         'card-nu',
         existing,
       ),
@@ -296,6 +361,29 @@ describe('buildRemainingInstallmentProjections', () => {
         installmentGroupId: groupId,
       },
     ]);
+  });
+
+  it('clamps leap-year Jan 31 to Feb 29 and rejects non-finite or zero amounts', () => {
+    const groupId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const leap = buildRemainingInstallmentProjections({
+      info: { installmentNumber: 1, totalInstallments: 2, baseDescription: 'Loja Leap' },
+      currentDateYmd: '2024-01-31',
+      perInstallmentAmount: 50,
+      groupId,
+    });
+    expect(leap).toHaveLength(1);
+    expect(leap[0].dateYmd).toBe('2024-02-29');
+
+    for (const badAmount of [Number.NaN, Number.POSITIVE_INFINITY, -0, 0, -10]) {
+      expect(
+        buildRemainingInstallmentProjections({
+          info: { installmentNumber: 1, totalInstallments: 3, baseDescription: 'Bad' },
+          currentDateYmd: '2026-01-15',
+          perInstallmentAmount: badAmount,
+          groupId,
+        }),
+      ).toEqual([]);
+    }
   });
 
   it('returns empty array on the final installment', () => {

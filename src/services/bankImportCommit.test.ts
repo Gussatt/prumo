@@ -360,4 +360,267 @@ describe('bankImportCommit', () => {
     const refs = await loadImportedStatementRefs();
     expect(refs['pluggy:real-inst-2']).toBe(existingSlotId);
   });
+
+  it('runs full 2-month lifecycle: import 1/4 + projections, then reconcile real 2/4 in-place with zero duplicates', async () => {
+    const { mapPluggyTransactionsToStatementResult } = await import('../utils/pluggyPassport');
+    const { buildRemainingInstallmentProjections, stripPluggyInstallmentCues } = await import(
+      '../utils/pluggyInstallments'
+    );
+
+    await db.exec(
+      `INSERT INTO credit_cards (id, name, closing_day, due_day, color, updated_at, deleted_at)
+       VALUES (?, ?, 3, 10, ?, ?, NULL)`,
+      ['card-nu', 'Nubank', '#8A05BE', '2026-01-01T00:00:00.000Z']
+    );
+
+    // Month 1: 1/4 arrives
+    const month1Mapped = mapPluggyTransactionsToStatementResult(
+      { id: 'cc-1', type: 'CREDIT', name: 'Nu', marketingName: 'Nubank' },
+      [
+        {
+          id: 'tx-m1',
+          accountId: 'cc-1',
+          description: 'Notebook Store',
+          amount: 250,
+          date: '2026-01-31T00:00:00.000Z',
+          type: 'DEBIT',
+          status: 'POSTED',
+          providerId: 'prov-1-of-4',
+          creditCardMetadata: {
+            installmentNumber: 1,
+            totalInstallments: 4,
+            purchaseDate: '2026-01-31T00:00:00.000Z',
+          },
+        },
+      ],
+      { creditCardId: 'card-nu' }
+    );
+
+    const m1Preview = buildBankImportPreview(month1Mapped.result, {
+      existingTransactions: [],
+      tags: [],
+      tagKeywords: [],
+      creditCards: [{ id: 'card-nu', name: 'Nubank', color: '#8A05BE' }],
+      knownExternalIdToTxId: await loadImportedStatementRefs(),
+    });
+    expect(m1Preview.items).toHaveLength(1);
+    const m1Item = m1Preview.items[0];
+
+    const m1Commit = await commitBankImport(
+      [
+        {
+          dateYmd: m1Item.dateYmd,
+          amount: m1Item.amount,
+          type: m1Item.type,
+          description: m1Item.description,
+          cardId: m1Item.cardId,
+          externalId: m1Item.externalId,
+          installmentGroupKey: m1Item.installmentGroupKey,
+          installmentIndex: m1Item.installmentNumber,
+          installmentTotal: m1Item.totalInstallments,
+          projectedFutureRows: buildRemainingInstallmentProjections({
+            info: {
+              installmentNumber: m1Item.installmentNumber!,
+              totalInstallments: m1Item.totalInstallments!,
+              baseDescription: stripPluggyInstallmentCues(m1Item.description),
+            },
+            currentDateYmd: m1Item.dateYmd,
+            perInstallmentAmount: m1Item.amount,
+            groupId: '',
+            existingTransactions: [],
+          }),
+        },
+      ],
+      { userId: 'user-1' }
+    );
+
+    expect(m1Commit.insertedCount).toBe(4);
+    const afterM1 = await db.query<Transaction>(
+      'SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY installment_index ASC'
+    );
+    expect(afterM1).toHaveLength(4);
+    const groupUuid = afterM1[0].installmentGroupId!;
+    const projectedSlot2Id = afterM1[1].id;
+    expect(UUID_V4_REGEX.test(groupUuid)).toBe(true);
+    expect(afterM1.every((r) => r.installmentGroupId === groupUuid)).toBe(true);
+
+    // Month 2: Real 2/4 arrives (+2 cents rounding diff, 1 day later)
+    const month2Mapped = mapPluggyTransactionsToStatementResult(
+      { id: 'cc-1', type: 'CREDIT', name: 'Nu', marketingName: 'Nubank' },
+      [
+        {
+          id: 'tx-m2',
+          accountId: 'cc-1',
+          description: 'Notebook Store',
+          amount: 250.02,
+          date: '2026-03-01T00:00:00.000Z',
+          type: 'DEBIT',
+          status: 'POSTED',
+          providerId: 'prov-2-of-4',
+          creditCardMetadata: {
+            installmentNumber: 2,
+            totalInstallments: 4,
+            purchaseDate: '2026-01-31T00:00:00.000Z',
+          },
+        },
+      ],
+      { creditCardId: 'card-nu' }
+    );
+
+    const m2Preview = buildBankImportPreview(month2Mapped.result, {
+      existingTransactions: afterM1,
+      tags: [],
+      tagKeywords: [],
+      creditCards: [{ id: 'card-nu', name: 'Nubank', color: '#8A05BE' }],
+      knownExternalIdToTxId: await loadImportedStatementRefs(),
+    });
+    expect(m2Preview.items[0]).toMatchObject({
+      isDuplicate: false,
+      selected: true,
+      reconcileTargetId: projectedSlot2Id,
+      reconcileGroupId: groupUuid,
+    });
+
+    const m2Item = m2Preview.items[0];
+    const m2Commit = await commitBankImport(
+      [
+        {
+          dateYmd: m2Item.dateYmd,
+          amount: m2Item.amount,
+          type: m2Item.type,
+          description: m2Item.description,
+          cardId: m2Item.cardId,
+          externalId: m2Item.externalId,
+          installmentGroupId: m2Item.reconcileGroupId,
+          installmentGroupKey: m2Item.installmentGroupKey,
+          installmentIndex: m2Item.installmentNumber,
+          installmentTotal: m2Item.totalInstallments,
+          reconcileTargetId: m2Item.reconcileTargetId,
+          // Even if caller passes projections for 3/4..4/4, commitBankImport must skip them
+          projectedFutureRows: [
+            {
+              dateYmd: '2026-04-01',
+              amount: 250.02,
+              description: 'Notebook Store (3/4)',
+              installmentIndex: 3,
+              installmentTotal: 4,
+            },
+            {
+              dateYmd: '2026-05-01',
+              amount: 250.02,
+              description: 'Notebook Store (4/4)',
+              installmentIndex: 4,
+              installmentTotal: 4,
+            },
+          ],
+        },
+      ],
+      { userId: 'user-1' }
+    );
+
+    // Must update in-place ONLY — zero new rows, reconcileTargetId NEVER in insertedIds
+    expect(m2Commit.insertedIds).toEqual([]);
+    expect(m2Commit.insertedCount).toBe(0);
+    expect(m2Commit.updatedIds).toEqual([projectedSlot2Id]);
+    expect(m2Commit.updatedCount).toBe(1);
+
+    const afterM2 = await db.query<Transaction>(
+      'SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY installment_index ASC'
+    );
+    expect(afterM2).toHaveLength(4);
+    expect(afterM2[1]).toMatchObject({
+      id: projectedSlot2Id,
+      amount: 250.02,
+      date: '2026-03-01T12:00:00.000Z',
+      installmentGroupId: groupUuid,
+    });
+
+    const refs = await loadImportedStatementRefs();
+    expect(refs['pluggy:prov-2-of-4']).toBe(projectedSlot2Id);
+
+    // Re-pulling 2/4 is now flagged as duplicate
+    const m2Repull = buildBankImportPreview(month2Mapped.result, {
+      existingTransactions: afterM2,
+      tags: [],
+      tagKeywords: [],
+      creditCards: [{ id: 'card-nu', name: 'Nubank', color: '#8A05BE' }],
+      knownExternalIdToTxId: refs,
+    });
+    expect(m2Repull.items[0].isDuplicate).toBe(true);
+    expect(m2Repull.items[0].selected).toBe(false);
+  });
+
+  it('shares one RFC-4122 group UUID and avoids duplicate projections when 1/6 and 2/6 arrive in the same pull', async () => {
+    await db.exec(
+      `INSERT INTO credit_cards (id, name, closing_day, due_day, color, updated_at, deleted_at)
+       VALUES (?, ?, 3, 10, ?, ?, NULL)`,
+      ['card-nu', 'Nubank', '#8A05BE', '2026-01-01T00:00:00.000Z']
+    );
+
+    const sharedKey = 'pluggy_grp:cc-1:amazon-brasil:2026-01-15:6';
+
+    // Simulate newest-first preview order: 2/6 first, 1/6 second, both with expandFutureInstallments=true
+    const result = await commitBankImport(
+      [
+        {
+          dateYmd: '2026-02-15',
+          amount: 100,
+          type: 'credit',
+          description: 'Amazon Brasil (2/6)',
+          cardId: 'card-nu',
+          externalId: 'pluggy:amz-2',
+          installmentGroupKey: sharedKey,
+          installmentIndex: 2,
+          installmentTotal: 6,
+          projectedFutureRows: [
+            { dateYmd: '2026-03-15', amount: 100, description: 'Amazon Brasil (3/6)', installmentIndex: 3, installmentTotal: 6 },
+            { dateYmd: '2026-04-15', amount: 100, description: 'Amazon Brasil (4/6)', installmentIndex: 4, installmentTotal: 6 },
+            { dateYmd: '2026-05-15', amount: 100, description: 'Amazon Brasil (5/6)', installmentIndex: 5, installmentTotal: 6 },
+            { dateYmd: '2026-06-15', amount: 100, description: 'Amazon Brasil (6/6)', installmentIndex: 6, installmentTotal: 6 },
+          ],
+        },
+        {
+          dateYmd: '2026-01-15',
+          amount: 100,
+          type: 'credit',
+          description: 'Amazon Brasil (1/6)',
+          cardId: 'card-nu',
+          externalId: 'pluggy:amz-1',
+          installmentGroupKey: sharedKey,
+          installmentIndex: 1,
+          installmentTotal: 6,
+          projectedFutureRows: [
+            { dateYmd: '2026-02-15', amount: 100, description: 'Amazon Brasil (2/6)', installmentIndex: 2, installmentTotal: 6 },
+            { dateYmd: '2026-03-15', amount: 100, description: 'Amazon Brasil (3/6)', installmentIndex: 3, installmentTotal: 6 },
+            { dateYmd: '2026-04-15', amount: 100, description: 'Amazon Brasil (4/6)', installmentIndex: 4, installmentTotal: 6 },
+            { dateYmd: '2026-05-15', amount: 100, description: 'Amazon Brasil (5/6)', installmentIndex: 5, installmentTotal: 6 },
+            { dateYmd: '2026-06-15', amount: 100, description: 'Amazon Brasil (6/6)', installmentIndex: 6, installmentTotal: 6 },
+          ],
+        },
+      ],
+      { userId: 'user-1' }
+    );
+
+    expect(result.insertedCount).toBe(6);
+    expect(result.updatedCount).toBe(0);
+    expect(result.insertedIds).toHaveLength(6);
+
+    const rows = await db.query<Transaction>(
+      'SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY installment_index ASC'
+    );
+    expect(rows).toHaveLength(6);
+    expect(rows.map((r) => r.installmentIndex)).toEqual([1, 2, 3, 4, 5, 6]);
+
+    const sharedGroupUuid = rows[0].installmentGroupId;
+    expect(sharedGroupUuid).toBeTruthy();
+    expect(UUID_V4_REGEX.test(sharedGroupUuid!)).toBe(true);
+    expect(rows.every((r) => r.installmentGroupId === sharedGroupUuid)).toBe(true);
+
+    // Atomic Undo removes all 6 cleanly
+    await softDeleteTransactions(result.insertedIds);
+    const remaining = await db.query<Transaction>(
+      'SELECT * FROM transactions WHERE deleted_at IS NULL'
+    );
+    expect(remaining).toHaveLength(0);
+  });
 });

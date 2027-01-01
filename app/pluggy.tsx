@@ -559,8 +559,9 @@ export default function PluggyPassportScreen() {
       (acc) => acc.id.toLowerCase() === requestedAccountId.toLowerCase(),
     );
     if (!match) return;
-    autoSelectedAccountIdRef.current = requestedAccountId;
     const timer = setTimeout(() => {
+      if (autoSelectedAccountIdRef.current === requestedAccountId) return;
+      autoSelectedAccountIdRef.current = requestedAccountId;
       void handlePullTransactions(match);
     }, 0);
     return () => clearTimeout(timer);
@@ -950,6 +951,7 @@ export default function PluggyPassportScreen() {
             cardId: item.type === 'credit' ? item.cardId : null,
             externalId: item.externalId,
             installmentGroupId: item.reconcileGroupId ?? null,
+            installmentGroupKey: hasInstallment ? (item.installmentGroupKey ?? null) : null,
             installmentIndex: hasInstallment ? item.installmentNumber : null,
             installmentTotal: hasInstallment ? item.totalInstallments : null,
             reconcileTargetId: item.reconcileTargetId ?? null,

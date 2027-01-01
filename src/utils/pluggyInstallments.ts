@@ -220,6 +220,7 @@ export function findExistingInstallmentMatch(
     if (cardId && tx.cardId !== cardId) continue;
 
     const txCents = Math.round(Number(tx.amount) * 100);
+    if (!Number.isFinite(txCents)) continue;
     const delta = Math.abs(targetCents - txCents);
     if (delta > INSTALLMENT_RECONCILE_TOLERANCE_CENTS) continue;
 
