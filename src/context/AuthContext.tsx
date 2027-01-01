@@ -218,8 +218,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
     autoSyncSchedulerRef.current = scheduler;
 
-    const dbSub = dbEvents.subscribe(() => {
-      if (sessionRef.current?.user?.id) {
+    const dbSub = dbEvents.subscribe((changedTables) => {
+      if (!sessionRef.current?.user?.id) return;
+      if (changedTables?.has('transactions')) {
+        scheduler.notifyImmediateMutation();
+      } else {
         scheduler.notifyLocalMutation();
       }
     });
@@ -366,6 +369,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             scheduler.notifyReconnect();
           }
         } else {
+          if (sessionRef.current?.user?.id) {
+            scheduler.flushPending();
+          }
           void client.auth.stopAutoRefresh();
         }
       });
@@ -376,7 +382,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } else if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const handleWebResume = () => {
         if (!mounted) return;
-        if (document.visibilityState === 'hidden') return;
+        if (document.visibilityState === 'hidden') {
+          if (sessionRef.current?.user?.id) {
+            scheduler.flushPending();
+          }
+          return;
+        }
         if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
         void client.auth.startAutoRefresh();
         const now = Date.now();

@@ -304,4 +304,53 @@ describe('createAutoSyncScheduler', () => {
     await vi.advanceTimersByTimeAsync(30000);
     expect(onTrigger).toHaveBeenCalledTimes(1);
   });
+
+  it('fires immediately on notifyImmediateMutation while still honoring remoteApply suppression', async () => {
+    const onTrigger = vi.fn().mockResolvedValue(true);
+    const scheduler = createAutoSyncScheduler({
+      debounceMs: 2500,
+      maxBackoffMs: 60000,
+      onTrigger,
+    });
+
+    // Ignored during remote pull
+    scheduler.beginRemoteApply();
+    scheduler.notifyImmediateMutation();
+    scheduler.endRemoteApply();
+    expect(onTrigger).toHaveBeenCalledTimes(0);
+
+    // Fires immediately (0ms) outside remote pull and cancels any pending debounce
+    scheduler.notifyLocalMutation();
+    scheduler.notifyImmediateMutation();
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+
+    scheduler.dispose();
+  });
+
+  it('flushes only when a debounced mutation is pending via flushPending', async () => {
+    const onTrigger = vi.fn().mockResolvedValue(true);
+    const scheduler = createAutoSyncScheduler({
+      debounceMs: 2500,
+      maxBackoffMs: 60000,
+      onTrigger,
+    });
+
+    // No-op when nothing is pending
+    scheduler.flushPending();
+    expect(onTrigger).toHaveBeenCalledTimes(0);
+
+    // Flushes pending debounced edit immediately
+    scheduler.notifyLocalMutation();
+    scheduler.flushPending();
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+
+    // Original timer was cleared so no duplicate fire
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+
+    scheduler.dispose();
+  });
 });

@@ -7,6 +7,8 @@ export interface AutoSyncSchedulerParams {
 
 export interface AutoSyncScheduler {
   notifyLocalMutation(): void;
+  notifyImmediateMutation(): void;
+  flushPending(): void;
   notifyReconnect(): void;
   beginRemoteApply(): void;
   endRemoteApply(): void;
@@ -111,6 +113,19 @@ export function createAutoSyncScheduler(params: AutoSyncSchedulerParams): AutoSy
         debounceTimer = null;
         void runTrigger();
       }, debounceMs);
+    },
+
+    notifyImmediateMutation() {
+      if (disposed || remoteApplyDepth > 0) return;
+      clearAllTimers();
+      void runTrigger();
+    },
+
+    flushPending() {
+      if (disposed || remoteApplyDepth > 0) return;
+      if (debounceTimer === null) return;
+      clearDebounceTimer();
+      void runTrigger();
     },
 
     notifyReconnect() {
