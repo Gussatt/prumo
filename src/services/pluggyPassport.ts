@@ -10,6 +10,7 @@ import {
   type PluggyRawTransaction,
   type StoredPluggyItem,
 } from '../utils/pluggyPassport';
+import type { PluggyRawInvestment, PluggyRawLoan } from '../utils/pluggyPortfolio';
 
 export const PLUGGY_REQUEST_TIMEOUT_MS = 30_000;
 export const PLUGGY_RETRY_DELAY_MS = 600;
@@ -267,4 +268,26 @@ export async function loadStoredPluggyItems(): Promise<StoredPluggyItem[]> {
 
 export async function saveStoredPluggyItems(items: readonly StoredPluggyItem[]): Promise<void> {
   await setConfigValue(PLUGGY_ITEMS_CONFIG_KEY, serializeStoredPluggyItems(items));
+}
+
+export interface PluggySyncPortfolioResponse {
+  ok: true;
+  investments: PluggyRawInvestment[];
+  loans: PluggyRawLoan[];
+  failedItemIds: string[];
+  syncedAt: string;
+}
+
+export async function fetchPluggyPortfolio(
+  itemIds: readonly string[],
+  options?: PluggyServiceOptions,
+): Promise<PluggySyncPortfolioResponse> {
+  const normalized = normalizePluggyItemIds(itemIds);
+  if (normalized.length === 0) {
+    throw new PluggyServiceError('invalid_response', 'At least one valid itemId is required');
+  }
+  return callPluggyProxy<PluggySyncPortfolioResponse>(
+    { action: 'sync_portfolio', itemIds: normalized },
+    options,
+  );
 }

@@ -404,4 +404,168 @@ describe('prumo-pluggy-passport Edge Function contract', () => {
     expect(safe).not.toContain('pluggy-csec-supersecret');
     expect(safe).not.toContain('abc.def.ghi');
   });
+
+  it('rejects unauthenticated and non-owner sync_portfolio calls before contacting Pluggy', async () => {
+    const fetchMock = vi.fn();
+    const unauthHandler = createPluggyPassportHandler({
+      getEnv: makeEnv(),
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      createSupabaseClient: makeSupabaseMock(null),
+    });
+
+    const unauthRes = await unauthHandler(
+      new Request('https://fn.test/prumo-pluggy-passport', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'sync_portfolio', itemIds: [ITEM_1] }),
+      }),
+    );
+    expect(unauthRes.status).toBe(401);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const nonOwnerHandler = createPluggyPassportHandler({
+      getEnv: makeEnv(),
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      createSupabaseClient: makeSupabaseMock({
+        id: 'other-user',
+        email: 'other@example.com',
+      }),
+    });
+    const forbiddenRes = await nonOwnerHandler(
+      new Request('https://fn.test/prumo-pluggy-passport', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid.other.token',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ action: 'sync_portfolio', itemIds: [ITEM_1] }),
+      }),
+    );
+    expect(forbiddenRes.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('validates sync_portfolio itemIds and tolerates per-item failures with read-only GET calls', async () => {
+    const seenRequests: Array<{ url: string; method: string }> = [];
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      seenRequests.push({ url, method });
+
+      if (url.endsWith('/auth')) {
+        return new Response(JSON.stringify({ apiKey: 'pluggy-api-key-port' }), { status: 200 });
+      }
+      if (url.endsWith(`/investments?itemId=${ITEM_1}`)) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: 'inv-1',
+                itemId: ITEM_1,
+                institution: { name: 'Nubank' },
+                name: 'CDB 110% CDI',
+                type: 'FIXED_INCOME',
+                subtype: 'CDB',
+                balance: 2500.5,
+                rate: 110,
+                rateType: 'CDI',
+                dueDate: '2027-06-15T00:00:00.000Z',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith(`/loans?itemId=${ITEM_1}`)) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: 'loan-1',
+                itemId: ITEM_1,
+                productName: 'Crédito Pessoal',
+                payments: { contractOutstandingBalance: 1200.4 },
+                installments: { paidInstallments: 3, totalNumberOfInstallments: 12 },
+                nextDueDate: '2027-02-05T00:00:00.000Z',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith(`/investments?itemId=${ITEM_2}`)) {
+        return new Response('upstream error pluggy-csec-supersecret', { status: 500 });
+      }
+      if (url.endsWith(`/loans?itemId=${ITEM_2}`)) {
+        return new Response(JSON.stringify({ results: [] }), { status: 200 });
+      }
+      return new Response('unexpected', { status: 404 });
+    });
+
+    try {
+      const handler = createPluggyPassportHandler({
+        getEnv: makeEnv(),
+        fetchImpl: fetchMock as unknown as typeof fetch,
+        createSupabaseClient: makeSupabaseMock({
+          id: 'owner-1',
+          email: 'gustavoasaturnino@gmail.com',
+        }),
+      });
+
+      const badRes = await handler(
+        new Request('https://fn.test/prumo-pluggy-passport', {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer owner.token',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ action: 'sync_portfolio', itemIds: ['not-a-uuid'] }),
+        }),
+      );
+      expect(badRes.status).toBe(400);
+
+      const res = await handler(
+        new Request('https://fn.test/prumo-pluggy-passport', {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer owner.token',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ action: 'sync_portfolio', itemIds: [ITEM_1, ITEM_2] }),
+        }),
+      );
+
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.ok).toBe(true);
+      expect(body.investments).toHaveLength(1);
+      expect(body.investments[0].institutionName).toBe('Nubank');
+      expect(body.investments[0].balance).toBe(2500.5);
+      expect(body.loans).toHaveLength(1);
+      expect(body.loans[0].contractName).toBe('Crédito Pessoal');
+      expect(body.loans[0].outstandingBalance).toBe(1200.4);
+      expect(body.loans[0].paidInstallments).toBe(3);
+      expect(body.loans[0].totalInstallments).toBe(12);
+      expect(body.failedItemIds).toEqual([ITEM_2]);
+      expect(typeof body.syncedAt).toBe('string');
+
+      // Only POST /auth may be non-GET; all portfolio endpoints are strictly GET read-only.
+      for (const req of seenRequests) {
+        if (req.url.endsWith('/auth')) {
+          expect(req.method).toBe('POST');
+        } else {
+          expect(req.method).toBe('GET');
+        }
+      }
+
+      // Redacted secret check on error logs.
+      const loggedText = JSON.stringify(errorSpy.mock.calls);
+      expect(loggedText).not.toContain('pluggy-csec-supersecret');
+      expect(loggedText).toContain('[REDACTED]');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });
