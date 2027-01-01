@@ -401,31 +401,42 @@ function extractAccountSummaries(raw: unknown, fallbackItemId: string): Record<s
     .filter((acc) => acc.id.length > 0);
 }
 
+const FORBIDDEN_PORTFOLIO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isSafePortfolioId(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 && !FORBIDDEN_PORTFOLIO_KEYS.has(trimmed.toLowerCase());
+}
+
 function toFiniteNumberOrNull(raw: unknown): number | null {
-  return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
+  return raw === 0 ? 0 : raw;
 }
 
 function extractInvestmentSummaries(raw: unknown, fallbackItemId: string): Record<string, unknown>[] {
   const obj = raw && typeof raw === 'object' ? (raw as { results?: unknown }) : {};
   const list = Array.isArray(obj.results) ? obj.results : Array.isArray(raw) ? raw : [];
   return list
-    .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object')
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry))
     .map((inv) => {
       const instRaw =
         inv.institution && typeof inv.institution === 'object'
           ? (inv.institution as Record<string, unknown>)
           : null;
+      const safeId = isSafePortfolioId(inv.id) ? inv.id.trim() : '';
+      const safeItemId = isSafePortfolioId(inv.itemId) ? inv.itemId.trim().toLowerCase() : fallbackItemId;
       return {
-        id: typeof inv.id === 'string' ? inv.id : '',
-        itemId: typeof inv.itemId === 'string' ? inv.itemId : fallbackItemId,
+        id: safeId,
+        itemId: safeItemId,
         institutionName:
           typeof instRaw?.name === 'string' && instRaw.name.trim()
             ? instRaw.name.trim()
             : typeof inv.institutionName === 'string' && inv.institutionName.trim()
               ? inv.institutionName.trim()
               : null,
-        name: typeof inv.name === 'string' ? inv.name : 'Investment',
-        type: typeof inv.type === 'string' ? inv.type : 'OTHER',
+        name: typeof inv.name === 'string' && inv.name.trim() ? inv.name.trim() : 'Investment',
+        type: typeof inv.type === 'string' && inv.type.trim() ? inv.type.trim() : 'OTHER',
         subtype: typeof inv.subtype === 'string' ? inv.subtype : null,
         issuer: typeof inv.issuer === 'string' ? inv.issuer : null,
         code: typeof inv.code === 'string' ? inv.code : null,
@@ -440,7 +451,7 @@ function extractInvestmentSummaries(raw: unknown, fallbackItemId: string): Recor
         dueDate: typeof inv.dueDate === 'string' ? inv.dueDate : null,
         issueDate: typeof inv.issueDate === 'string' ? inv.issueDate : null,
         status: typeof inv.status === 'string' ? inv.status : null,
-        currencyCode: typeof inv.currencyCode === 'string' ? inv.currencyCode : 'BRL',
+        currencyCode: typeof inv.currencyCode === 'string' && inv.currencyCode.trim() ? inv.currencyCode.trim() : 'BRL',
       };
     })
     .filter((inv) => inv.id.length > 0);
@@ -450,7 +461,7 @@ function extractLoanSummaries(raw: unknown, fallbackItemId: string): Record<stri
   const obj = raw && typeof raw === 'object' ? (raw as { results?: unknown }) : {};
   const list = Array.isArray(obj.results) ? obj.results : Array.isArray(raw) ? raw : [];
   return list
-    .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object')
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry))
     .map((loan) => {
       const instRaw =
         loan.institution && typeof loan.institution === 'object'
@@ -490,9 +501,12 @@ function extractLoanSummaries(raw: unknown, fallbackItemId: string): Record<stri
         toFiniteNumberOrNull(firstRate?.preFixedRate) ??
         toFiniteNumberOrNull(firstRate?.postFixedRate);
 
+      const safeId = isSafePortfolioId(loan.id) ? loan.id.trim() : '';
+      const safeItemId = isSafePortfolioId(loan.itemId) ? loan.itemId.trim().toLowerCase() : fallbackItemId;
+
       return {
-        id: typeof loan.id === 'string' ? loan.id : '',
-        itemId: typeof loan.itemId === 'string' ? loan.itemId : fallbackItemId,
+        id: safeId,
+        itemId: safeItemId,
         institutionName:
           typeof instRaw?.name === 'string' && instRaw.name.trim()
             ? instRaw.name.trim()
@@ -521,7 +535,7 @@ function extractLoanSummaries(raw: unknown, fallbackItemId: string): Record<stri
               : null,
         nextInstallmentAmount,
         interestRatePercent,
-        currencyCode: typeof loan.currencyCode === 'string' ? loan.currencyCode : 'BRL',
+        currencyCode: typeof loan.currencyCode === 'string' && loan.currencyCode.trim() ? loan.currencyCode.trim() : 'BRL',
       };
     })
     .filter((loan) => loan.id.length > 0);

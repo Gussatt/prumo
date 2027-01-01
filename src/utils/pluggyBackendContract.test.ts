@@ -568,4 +568,91 @@ describe('prumo-pluggy-passport Edge Function contract', () => {
       errorSpy.mockRestore();
     }
   });
+
+  it('handles sync_portfolio fallback shapes and drops malformed or prototype-key rows', async () => {
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith('/auth')) {
+        return new Response(JSON.stringify({ apiKey: 'pluggy-api-key-edge' }), { status: 200 });
+      }
+      if (url.endsWith(`/investments?itemId=${ITEM_1}`)) {
+        // Raw array shape instead of { results: [...] }
+        return new Response(
+          JSON.stringify([
+            null,
+            ['bad'],
+            { id: '   ', itemId: ITEM_1, amount: 100 },
+            { id: '__proto__', itemId: ITEM_1, amount: 200 },
+            { id: 'constructor', itemId: ITEM_1, amount: 300 },
+            { id: ' inv-edge ', itemId: ITEM_1.toUpperCase(), name: '  Tesouro  ', amount: 750.25 },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith(`/loans?itemId=${ITEM_1}`)) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              null,
+              { id: 'prototype', itemId: ITEM_1, settlementAmount: 50 },
+              {
+                id: ' loan-edge ',
+                itemId: 'constructor',
+                contractNumber: 'CT-99',
+                settlementAmount: 980.4,
+                firstPaymentDate: '2027-03-10T00:00:00.000Z',
+                installmentAmount: 120.5,
+                interestRates: [{ preFixedRate: 2.15 }],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('unexpected', { status: 404 });
+    });
+
+    const handler = createPluggyPassportHandler({
+      getEnv: makeEnv(),
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      createSupabaseClient: makeSupabaseMock({
+        id: 'owner-1',
+        email: 'gustavoasaturnino@gmail.com',
+      }),
+    });
+
+    const res = await handler(
+      new Request('https://fn.test/prumo-pluggy-passport', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer owner.token',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ action: 'sync_portfolio', itemIds: [ITEM_1] }),
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.failedItemIds).toEqual([]);
+    expect(body.investments).toHaveLength(1);
+    expect(body.investments[0]).toMatchObject({
+      id: 'inv-edge',
+      itemId: ITEM_1,
+      name: 'Tesouro',
+      balance: 750.25,
+      currencyCode: 'BRL',
+    });
+    expect(body.loans).toHaveLength(1);
+    expect(body.loans[0]).toMatchObject({
+      id: 'loan-edge',
+      itemId: ITEM_1,
+      contractName: 'CT-99',
+      outstandingBalance: 980.4,
+      nextDueDate: '2027-03-10T00:00:00.000Z',
+      nextInstallmentAmount: 120.5,
+      interestRatePercent: 2.15,
+      currencyCode: 'BRL',
+    });
+  });
 });

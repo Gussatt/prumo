@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -46,7 +46,6 @@ import {
   PLUGGY_PORTFOLIO_SNAPSHOT_CONFIG_KEY,
   applyInvestedTotalToSavingsGoal,
   buildPluggyPortfolioSnapshot,
-  centsToReais,
   computeLoanProgressRatio,
   countLinkedSavingsTransactions,
   formatInvestmentYieldLabel,
@@ -89,7 +88,7 @@ export default function PluggyPortfolioScreen() {
   const { colors, isDark } = useAppTheme();
   const { user, loading: authLoading, syncNow } = useAuth();
   const { language, t } = useLanguage();
-  const { formatMoney } = usePrivacy();
+  const { formatMoney, hideBalances } = usePrivacy();
   const { transactions } = useFinanceData();
 
   const isOwner = useMemo(() => isPluggyPassportOwner(user), [user]);
@@ -109,6 +108,17 @@ export default function PluggyPortfolioScreen() {
   const [selectedGoalKey, setSelectedGoalKey] = useState<string>(CREATE_NEW_GOAL_KEY);
   const [isSavingGoal, setIsSavingGoal] = useState(false);
 
+  const isMountedRef = useRef(true);
+  const syncInFlightRef = useRef(false);
+  const saveGoalInFlightRef = useRef(false);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   const rawPositiveColor = isDark ? colors.greenDark : colors.green;
   const rawDangerColor = isDark ? colors.redDark : colors.red;
   const positiveColor = useMemo(
@@ -123,6 +133,14 @@ export default function PluggyPortfolioScreen() {
     () => ensureBadgeTextTone(rawDangerColor, colors.cardBg, isDark),
     [colors.cardBg, isDark, rawDangerColor],
   );
+  const dangerOnSurface = useMemo(
+    () => ensureBadgeTextTone(rawDangerColor, colors.surface, isDark),
+    [colors.surface, isDark, rawDangerColor],
+  );
+  const dangerOnBrandSoft = useMemo(() => {
+    const brandSoftBg = compositeHex(colors.brand, colors.cardBg, isDark ? 0.17 : 0.14);
+    return ensureBadgeTextTone(rawDangerColor, brandSoftBg, isDark);
+  }, [colors.brand, colors.cardBg, isDark, rawDangerColor]);
   const dangerBannerInk = useMemo(() => {
     const pillBg = compositeHex(rawDangerColor, colors.cardBg, 0.1);
     return ensureBadgeTextTone(rawDangerColor, pillBg, isDark);
@@ -154,14 +172,14 @@ export default function PluggyPortfolioScreen() {
             [PLUGGY_PORTFOLIO_SNAPSHOT_CONFIG_KEY],
           ),
         ]);
-        if (!cancelled) {
+        if (!cancelled && isMountedRef.current) {
           setStoredItems(items);
           setSnapshot(parsePluggyPortfolioSnapshot(snapRows[0]?.value));
         }
       } catch {
         // Keep empty offline state cleanly on read error.
       } finally {
-        if (!cancelled) {
+        if (!cancelled && isMountedRef.current) {
           setHydrating(false);
         }
       }
@@ -172,10 +190,11 @@ export default function PluggyPortfolioScreen() {
   }, [authLoading, isOwner]);
 
   const handleSyncPortfolio = useCallback(async () => {
-    if (!isOwner || isSyncing) return;
+    if (!isOwner || syncInFlightRef.current) return;
     const itemIds = storedItems.map((entry) => entry.itemId);
     if (itemIds.length === 0) return;
 
+    syncInFlightRef.current = true;
     setIsSyncing(true);
     setSyncError(null);
     try {
@@ -194,7 +213,9 @@ export default function PluggyPortfolioScreen() {
         syncedAt: res.syncedAt,
         institutionNamesByItemId,
       });
-      setSnapshot(nextSnapshot);
+      if (isMountedRef.current) {
+        setSnapshot(nextSnapshot);
+      }
       await setConfigValue(
         PLUGGY_PORTFOLIO_SNAPSHOT_CONFIG_KEY,
         serializePluggyPortfolioSnapshot(nextSnapshot),
@@ -202,11 +223,16 @@ export default function PluggyPortfolioScreen() {
       );
       if (user) void syncNow();
     } catch (err) {
-      setSyncError(formatServiceError(err));
+      if (isMountedRef.current) {
+        setSyncError(formatServiceError(err));
+      }
     } finally {
-      setIsSyncing(false);
+      syncInFlightRef.current = false;
+      if (isMountedRef.current) {
+        setIsSyncing(false);
+      }
     }
-  }, [formatServiceError, isOwner, isSyncing, storedItems, syncNow, user]);
+  }, [formatServiceError, isOwner, storedItems, syncNow, user]);
 
   const investmentGroups = useMemo(() => {
     if (!snapshot) return [];
@@ -232,33 +258,45 @@ export default function PluggyPortfolioScreen() {
   }, [savingsGoals, snapshot]);
 
   const handleConfirmGoalSync = useCallback(async () => {
-    if (!snapshot || isSavingGoal) return;
+    if (!snapshot || saveGoalInFlightRef.current) return;
+    saveGoalInFlightRef.current = true;
     setIsSavingGoal(true);
     try {
       const targetId = selectedGoalKey === CREATE_NEW_GOAL_KEY ? null : selectedGoalKey;
-      const investedReais = centsToReais(snapshot.totalInvestedBalance);
-      const result = applyInvestedTotalToSavingsGoal(savingsGoals, targetId, investedReais, {
-        defaultName: DEFAULT_INVESTMENTS_GOAL_NAME,
-      });
+      const result = applyInvestedTotalToSavingsGoal(
+        savingsGoals,
+        targetId,
+        snapshot.totalInvestedBalance,
+        {
+          defaultName: DEFAULT_INVESTMENTS_GOAL_NAME,
+        },
+      );
       await setConfigValue(
         SAVINGS_GOALS_CONFIG_KEY,
         serializeSavingsGoals(result.goals),
         user?.id ?? null,
       );
       if (user) void syncNow();
-      setIsGoalModalOpen(false);
-      showToast({
-        message: interpolate(
-          result.created ? t('pluggy_port.goal_created_toast') : t('pluggy_port.goal_synced_toast'),
-          { name: result.updatedGoal.name },
-        ),
-      });
+      if (isMountedRef.current) {
+        setIsGoalModalOpen(false);
+        showToast({
+          message: interpolate(
+            result.created ? t('pluggy_port.goal_created_toast') : t('pluggy_port.goal_synced_toast'),
+            { name: result.updatedGoal.name },
+          ),
+        });
+      }
     } catch {
-      showToast({ message: t('pluggy_port.err_generic') });
+      if (isMountedRef.current) {
+        showToast({ message: t('pluggy_port.err_generic') });
+      }
     } finally {
-      setIsSavingGoal(false);
+      saveGoalInFlightRef.current = false;
+      if (isMountedRef.current) {
+        setIsSavingGoal(false);
+      }
     }
-  }, [isSavingGoal, savingsGoals, selectedGoalKey, snapshot, syncNow, t, user]);
+  }, [savingsGoals, selectedGoalKey, snapshot, syncNow, t, user]);
 
   // Strict owner gate before rendering any private UI or triggering network calls.
   if (authLoading) {
@@ -300,9 +338,9 @@ export default function PluggyPortfolioScreen() {
   }
 
   const headerTopPad = Platform.OS === 'web' ? 16 : Math.max(insets.top, 12);
-  const investedReais = centsToReais(snapshot?.totalInvestedBalance ?? 0);
-  const loansReais = centsToReais(snapshot?.totalLoanOutstanding ?? 0);
-  const netWorthReais = centsToReais(snapshot?.netWorthDelta ?? 0);
+  const investedReais = snapshot?.totalInvestedBalance ?? 0;
+  const loansReais = snapshot?.totalLoanOutstanding ?? 0;
+  const netWorthReais = snapshot?.netWorthDelta ?? 0;
   const dupesSkipped =
     (snapshot?.duplicateInvestmentsSkipped ?? 0) + (snapshot?.duplicateLoansSkipped ?? 0);
   const failedCount = snapshot?.failedItemIds.length ?? 0;
@@ -445,7 +483,10 @@ export default function PluggyPortfolioScreen() {
                 {t('pluggy_port.summary_invested')}
               </Text>
               <Text
-                style={[styles.metricValue, { color: positiveColor }]}
+                style={[
+                  styles.metricValue,
+                  { color: hideBalances ? colors.textPrimary : positiveColor },
+                ]}
                 numberOfLines={1}
                 adjustsFontSizeToFit
               >
@@ -457,7 +498,16 @@ export default function PluggyPortfolioScreen() {
                 {t('pluggy_port.summary_loans')}
               </Text>
               <Text
-                style={[styles.metricValue, { color: loansReais > 0 ? dangerColor : colors.textPrimary }]}
+                style={[
+                  styles.metricValue,
+                  {
+                    color: hideBalances
+                      ? colors.textPrimary
+                      : loansReais > 0
+                        ? dangerOnSurface
+                        : colors.textPrimary,
+                  },
+                ]}
                 numberOfLines={1}
                 adjustsFontSizeToFit
               >
@@ -476,7 +526,13 @@ export default function PluggyPortfolioScreen() {
               <Text
                 style={[
                   styles.netWorthValue,
-                  { color: netWorthReais < 0 ? dangerColor : colors.textPrimary },
+                  {
+                    color: hideBalances
+                      ? colors.textPrimary
+                      : netWorthReais < 0
+                        ? dangerOnBrandSoft
+                        : colors.textPrimary,
+                  },
                 ]}
                 numberOfLines={1}
                 adjustsFontSizeToFit
@@ -591,6 +647,7 @@ export default function PluggyPortfolioScreen() {
                   >
                     <Text
                       numberOfLines={1}
+                      adjustsFontSizeToFit
                       style={[
                         styles.segmentedLabel,
                         { color: selected ? colors.textPrimary : colors.textSecondary },
@@ -610,7 +667,7 @@ export default function PluggyPortfolioScreen() {
             ) : (
               investmentGroups.map((group) => {
                 const collapsed = Boolean(collapsedGroups[`${groupMode}:${group.key}`]);
-                const groupTotalText = formatMoney(centsToReais(group.subtotalCents), language);
+                const groupTotalText = formatMoney(group.subtotal, language);
                 return (
                   <View
                     key={`${groupMode}:${group.key}`}
@@ -653,7 +710,7 @@ export default function PluggyPortfolioScreen() {
 
                     {!collapsed
                       ? group.items.map((inv, idx) => {
-                          const balanceText = formatMoney(centsToReais(inv.balance), language);
+                          const balanceText = formatMoney(inv.balance, language);
                           const yieldLabel = formatInvestmentYieldLabel(inv, language);
                           const dueText = inv.dueDate
                             ? interpolate(t('pluggy_port.maturity_label'), {
@@ -663,7 +720,7 @@ export default function PluggyPortfolioScreen() {
                           const withdrawalText =
                             inv.amountWithdrawal != null && inv.amountWithdrawal > 0
                               ? interpolate(t('pluggy_port.net_withdrawal'), {
-                                  amount: formatMoney(centsToReais(inv.amountWithdrawal), language),
+                                  amount: formatMoney(inv.amountWithdrawal, language),
                                 })
                               : null;
 
@@ -744,7 +801,16 @@ export default function PluggyPortfolioScreen() {
           <View style={[styles.card, { backgroundColor: colors.cardBg, borderColor: colors.border }]}>
             <View style={styles.sectionHeaderRow}>
               <View style={styles.sectionTitleWrap}>
-                <Landmark size={18} color={loansReais > 0 ? dangerColor : colors.textSecondary} />
+                <Landmark
+                  size={18}
+                  color={
+                    hideBalances
+                      ? colors.textSecondary
+                      : loansReais > 0
+                        ? dangerColor
+                        : colors.textSecondary
+                  }
+                />
                 <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
                   {t('pluggy_port.section_loans')}
                 </Text>
@@ -760,7 +826,7 @@ export default function PluggyPortfolioScreen() {
               </Text>
             ) : (
               snapshot.loans.map((loan, idx) => {
-                const outstandingText = formatMoney(centsToReais(loan.outstandingBalance), language);
+                const outstandingText = formatMoney(loan.outstandingBalance, language);
                 const ratio = computeLoanProgressRatio(loan);
                 const nextDueText = loan.nextDueDate
                   ? interpolate(t('pluggy_port.next_due'), {
@@ -770,7 +836,7 @@ export default function PluggyPortfolioScreen() {
                 const nextInstText =
                   loan.nextInstallmentAmount != null && loan.nextInstallmentAmount > 0
                     ? interpolate(t('pluggy_port.next_installment'), {
-                        amount: formatMoney(centsToReais(loan.nextInstallmentAmount), language),
+                        amount: formatMoney(loan.nextInstallmentAmount, language),
                       })
                     : null;
 
@@ -805,7 +871,12 @@ export default function PluggyPortfolioScreen() {
                             : ''}
                         </Text>
                       </View>
-                      <Text style={[styles.itemAmount, { color: dangerColor }]}>
+                      <Text
+                        style={[
+                          styles.itemAmount,
+                          { color: hideBalances ? colors.textPrimary : dangerColor },
+                        ]}
+                      >
                         {outstandingText}
                       </Text>
                     </View>
@@ -1120,7 +1191,7 @@ const styles = StyleSheet.create({
     borderRadius: 9,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 8,
+    paddingHorizontal: 6,
   },
   segmentedLabel: { fontSize: 13, fontWeight: '700' },
   groupBlock: {
@@ -1146,7 +1217,7 @@ const styles = StyleSheet.create({
   },
   groupTitle: { fontSize: 14, fontWeight: '700', flexShrink: 1 },
   groupCount: { fontSize: 12, fontWeight: '600', fontVariant: ['tabular-nums'] },
-  groupHeaderRight: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  groupHeaderRight: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },
   groupSubtotal: { fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] },
   itemRow: {
     flexDirection: 'row',

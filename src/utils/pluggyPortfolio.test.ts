@@ -91,16 +91,18 @@ describe('pluggyPortfolio pure domain logic', () => {
 
     expect(snapshot.investments).toHaveLength(2);
     expect(snapshot.duplicateInvestmentsSkipped).toBe(2);
-    // Integer-cent arithmetic: 150010 + 200020 = 350030 (zero float drift)
-    expect(snapshot.totalInvestedBalance).toBe(350030);
-    expect(snapshot.netWorthDelta).toBe(350030);
+    // Persisted reais rounded to 2 decimals via integer-cent arithmetic (zero float drift)
+    expect(snapshot.investments[0].balance).toBe(1500.1);
+    expect(snapshot.investments[1].balance).toBe(2000.2);
+    expect(snapshot.totalInvestedBalance).toBe(3500.3);
+    expect(snapshot.netWorthDelta).toBe(3500.3);
     // Midnight-UTC date stays on exact calendar date in BRT
     expect(snapshot.investments[0].dueDate).toBe('2027-06-15');
     expect(snapshot.investments[0].issueDate).toBe('2026-01-10');
     expect(snapshot.investments[1].dueDate).toBe('2029-03-01');
   });
 
-  it('deduplicates mirror loans and computes integer-cent netWorthDelta', () => {
+  it('deduplicates mirror loans and computes reais netWorthDelta via integer-cent math', () => {
     const snapshot = buildPluggyPortfolioSnapshot({
       investments: [
         {
@@ -147,11 +149,183 @@ describe('pluggyPortfolio pure domain logic', () => {
     expect(snapshot.duplicateLoansSkipped).toBe(1);
     expect(snapshot.loans[0].dueDate).toBe('2028-06-10');
     expect(snapshot.loans[0].nextDueDate).toBe('2027-02-10');
-    expect(snapshot.loans[0].nextInstallmentAmount).toBe(51235);
-    expect(snapshot.totalLoanOutstanding).toBe(420020);
-    expect(snapshot.totalInvestedBalance).toBe(100010);
-    expect(snapshot.netWorthDelta).toBe(-320010);
+    expect(snapshot.loans[0].contractAmount).toBe(10000);
+    expect(snapshot.loans[0].nextInstallmentAmount).toBe(512.35);
+    expect(snapshot.totalLoanOutstanding).toBe(4200.2);
+    expect(snapshot.totalInvestedBalance).toBe(1000.1);
+    expect(snapshot.netWorthDelta).toBe(-3200.1);
     expect(snapshot.failedItemIds).toEqual([ITEM_2]);
+  });
+
+  it('prevents float drift and handles NaN, Infinity, -0, 1e16, and MAX_SAFE_INTEGER safely', () => {
+    const snapshot = buildPluggyPortfolioSnapshot({
+      investments: [
+        {
+          id: 'inv-d1',
+          itemId: ITEM_1,
+          name: 'Asset 0.1',
+          balance: 0.1,
+        },
+        {
+          id: 'inv-d2',
+          itemId: ITEM_1,
+          name: 'Asset 0.2',
+          balance: 0.2,
+        },
+        {
+          id: 'inv-neg-zero',
+          itemId: ITEM_1,
+          name: 'Zero Asset',
+          balance: -0,
+          amountOriginal: -0,
+          amountWithdrawal: -0,
+          annualRate: -0,
+        },
+        {
+          id: 'inv-bad-nums',
+          itemId: ITEM_1,
+          name: 'Corrupt Numbers',
+          balance: 1e16,
+          amountOriginal: Number.MAX_SAFE_INTEGER,
+          amountWithdrawal: Infinity,
+          rate: NaN,
+          fixedAnnualRate: -Infinity,
+        },
+        {
+          id: 'inv-nan',
+          itemId: ITEM_1,
+          name: 'NaN Balance',
+          balance: NaN,
+          amount: 12.345,
+        },
+        null as unknown as { id: string; itemId: string },
+      ],
+      loans: [
+        {
+          id: 'loan-bad',
+          itemId: ITEM_1,
+          contractName: 'Overflow Loan',
+          outstandingBalance: Number.MAX_SAFE_INTEGER,
+          contractAmount: 1e16,
+          nextInstallmentAmount: -0,
+          paidInstallments: 1e20,
+          totalInstallments: -2,
+        },
+        undefined as unknown as { id: string; itemId: string },
+      ],
+      syncedItemCount: Number.NaN,
+      syncedAt: '2027-01-01T12:00:00.000Z',
+    });
+
+    expect(snapshot.totalInvestedBalance).toBe(12.65);
+    expect(snapshot.totalLoanOutstanding).toBe(0);
+    expect(snapshot.netWorthDelta).toBe(12.65);
+    expect(snapshot.syncedItemCount).toBe(0);
+
+    const zeroAsset = snapshot.investments.find((inv) => inv.id === 'inv-neg-zero');
+    expect(Object.is(zeroAsset?.balance, 0)).toBe(true);
+    expect(Object.is(zeroAsset?.amountOriginal, 0)).toBe(true);
+    expect(Object.is(zeroAsset?.amountWithdrawal, 0)).toBe(true);
+    expect(Object.is(zeroAsset?.annualRate, 0)).toBe(true);
+
+    const corruptAsset = snapshot.investments.find((inv) => inv.id === 'inv-bad-nums');
+    expect(corruptAsset?.balance).toBe(0);
+    expect(corruptAsset?.amountOriginal).toBeNull();
+    expect(corruptAsset?.amountWithdrawal).toBeNull();
+    expect(corruptAsset?.rate).toBeNull();
+    expect(corruptAsset?.fixedAnnualRate).toBeNull();
+
+    const badLoan = snapshot.loans[0];
+    expect(badLoan.outstandingBalance).toBe(0);
+    expect(badLoan.contractAmount).toBeNull();
+    expect(Object.is(badLoan.nextInstallmentAmount, 0)).toBe(true);
+    expect(badLoan.paidInstallments).toBeNull();
+    expect(badLoan.totalInstallments).toBeNull();
+
+    expect(buildPluggyPortfolioSnapshot({ investments: [], loans: [], syncedItemCount: Infinity }).syncedItemCount).toBe(0);
+    expect(buildPluggyPortfolioSnapshot({ investments: [], loans: [], syncedItemCount: -5 }).syncedItemCount).toBe(0);
+    expect(buildPluggyPortfolioSnapshot({ investments: [], loans: [], syncedItemCount: 1e20 }).syncedItemCount).toBe(0);
+  });
+
+  it('rejects prototype-pollution keys and does not read Object.prototype overrides', () => {
+    const snapshot = buildPluggyPortfolioSnapshot({
+      investments: [
+        { id: '__proto__', itemId: ITEM_1, name: 'Bad 1', balance: 10 },
+        { id: 'constructor', itemId: ITEM_1, name: 'Bad 2', balance: 20 },
+        { id: 'prototype', itemId: ITEM_1, name: 'Bad 3', balance: 30 },
+        { id: 'ok-1', itemId: 'constructor', name: 'Bad itemId', balance: 40 },
+        { id: 'ok-2', itemId: 'toString', name: 'Proto lookup', balance: 50 },
+      ],
+      loans: [
+        { id: '__proto__', itemId: ITEM_1, contractName: 'Bad Loan', outstandingBalance: 99 },
+      ],
+      failedItemIds: ['__proto__', 'constructor', 'prototype', ITEM_2],
+      institutionNamesByItemId: { [ITEM_1]: 'My Bank' },
+      syncedItemCount: 1,
+    });
+
+    expect(snapshot.investments.map((i) => i.id)).toEqual(['ok-2']);
+    expect(snapshot.investments[0].institutionName).toBe('Open Finance');
+    expect(snapshot.loans).toHaveLength(0);
+    expect(snapshot.failedItemIds).toEqual([ITEM_2]);
+
+    const poisonedJson = JSON.stringify({
+      version: 1,
+      syncedAt: '2027-01-01T10:00:00.000Z',
+      investments: [
+        { id: '__proto__', itemId: ITEM_1, name: 'Evil', balance: 100 },
+        { id: 'inv-safe', itemId: ITEM_1.toUpperCase(), name: 'Safe', type: 'fixed_income', balance: 50.25 },
+      ],
+      loans: [
+        { id: 'constructor', itemId: ITEM_1, contractName: 'Evil Loan', outstandingBalance: 100 },
+      ],
+      totalInvestedBalance: 1e16,
+      totalLoanOutstanding: Number.MAX_SAFE_INTEGER,
+      netWorthDelta: Infinity,
+      failedItemIds: ['__proto__', ITEM_1.toUpperCase()],
+    });
+    const parsed = parsePluggyPortfolioSnapshot(poisonedJson);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.investments).toHaveLength(1);
+    expect(parsed?.investments[0].itemId).toBe(ITEM_1);
+    expect(parsed?.investments[0].type).toBe('FIXED_INCOME');
+    expect(parsed?.loans).toHaveLength(0);
+    // Out-of-range stored totals fall back cleanly to recomputed safe values
+    expect(parsed?.totalInvestedBalance).toBe(50.25);
+    expect(parsed?.totalLoanOutstanding).toBe(0);
+    expect(parsed?.netWorthDelta).toBe(50.25);
+    expect(parsed?.failedItemIds).toEqual([ITEM_1]);
+  });
+
+  it('preserves calendar dates for midnight UTC and converts non-midnight UTC in America/Sao_Paulo', () => {
+    const snapshot = buildPluggyPortfolioSnapshot({
+      investments: [
+        {
+          id: 'inv-tz',
+          itemId: ITEM_1,
+          name: 'CDB TZ',
+          balance: 100,
+          dueDate: '2027-06-15T00:00:00.000Z',
+          issueDate: '2027-06-15T01:00:00.000Z',
+        },
+      ],
+      loans: [
+        {
+          id: 'loan-tz',
+          itemId: ITEM_1,
+          contractName: 'Loan TZ',
+          outstandingBalance: 200,
+          dueDate: '2028-01-01T00:00:00.000Z',
+          nextDueDate: '2027-02-01T02:00:00.000Z',
+        },
+      ],
+      syncedItemCount: 1,
+    });
+
+    expect(snapshot.investments[0].dueDate).toBe('2027-06-15');
+    expect(snapshot.investments[0].issueDate).toBe('2027-06-14');
+    expect(snapshot.loans[0].dueDate).toBe('2028-01-01');
+    expect(snapshot.loans[0].nextDueDate).toBe('2027-01-31');
   });
 
   it('caps investments at 200 and loans at 50', () => {
@@ -177,7 +351,7 @@ describe('pluggyPortfolio pure domain logic', () => {
     expect(dedupePluggyLoans(manyLoans).loans).toHaveLength(MAX_PORTFOLIO_LOANS);
   });
 
-  it('groups investments by institution and by type with exact integer-cent subtotals', () => {
+  it('groups investments by institution and by type with exact reais subtotals (zero float drift)', () => {
     const items: PluggyInvestmentSnapshotV1[] = [
       {
         id: '1',
@@ -186,7 +360,7 @@ describe('pluggyPortfolio pure domain logic', () => {
         name: 'RDB 1',
         type: 'FIXED_INCOME',
         subtype: 'CDB',
-        balance: 100050,
+        balance: 0.1,
         currencyCode: 'BRL',
       },
       {
@@ -196,7 +370,7 @@ describe('pluggyPortfolio pure domain logic', () => {
         name: 'Tesouro',
         type: 'FIXED_INCOME',
         subtype: 'TREASURY',
-        balance: 200025,
+        balance: 0.2,
         currencyCode: 'BRL',
       },
       {
@@ -206,21 +380,21 @@ describe('pluggyPortfolio pure domain logic', () => {
         name: 'CDB XP',
         type: 'FIXED_INCOME',
         subtype: 'CDB',
-        balance: 500000,
+        balance: 5000,
         currencyCode: 'BRL',
       },
     ];
 
     const byInst = groupInvestmentsByInstitution(items);
-    expect(byInst.map((g) => [g.label, g.subtotalCents])).toEqual([
-      ['XP', 500000],
-      ['Nubank', 300075],
+    expect(byInst.map((g) => [g.label, g.subtotal])).toEqual([
+      ['XP', 5000],
+      ['Nubank', 0.3],
     ]);
 
     const byType = groupInvestmentsByType(items);
-    expect(byType.map((g) => [g.label, g.subtotalCents])).toEqual([
-      ['CDB', 600050],
-      ['TREASURY', 200025],
+    expect(byType.map((g) => [g.label, g.subtotal])).toEqual([
+      ['CDB', 5000.1],
+      ['TREASURY', 0.2],
     ]);
   });
 
@@ -266,6 +440,19 @@ describe('pluggyPortfolio pure domain logic', () => {
     });
     expect(createdZero.updatedGoal.targetAmount).toBe(1);
     expect(createdZero.updatedGoal.initialSaved).toBe(0);
+
+    const createdOverflow = applyInvestedTotalToSavingsGoal([], null, 1e16, {
+      newGoalId: 'goal-overflow',
+      nowIso: '2027-01-01T00:00:00.000Z',
+    });
+    expect(createdOverflow.updatedGoal.targetAmount).toBe(1);
+    expect(createdOverflow.updatedGoal.initialSaved).toBe(0);
+
+    const createdNaN = applyInvestedTotalToSavingsGoal([], null, NaN, {
+      newGoalId: 'goal-nan',
+      nowIso: '2027-01-01T00:00:00.000Z',
+    });
+    expect(createdNaN.updatedGoal.initialSaved).toBe(0);
   });
 
   it('counts linked active savings transactions accurately', () => {
@@ -281,7 +468,7 @@ describe('pluggyPortfolio pure domain logic', () => {
     expect(countLinkedSavingsTransactions({ tagId: null }, txs)).toBe(2);
   });
 
-  it('defensively parses and round-trips snapshots', () => {
+  it('defensively parses and round-trips reais snapshots', () => {
     expect(parsePluggyPortfolioSnapshot(null)).toBeNull();
     expect(parsePluggyPortfolioSnapshot('')).toBeNull();
     expect(parsePluggyPortfolioSnapshot('{bad json')).toBeNull();
@@ -309,7 +496,11 @@ describe('pluggyPortfolio pure domain logic', () => {
 
     const parsed = parsePluggyPortfolioSnapshot(serializePluggyPortfolioSnapshot(snap));
     expect(parsed).toEqual(snap);
+    expect(parsed?.investments[0].balance).toBe(1234.56);
+    expect(parsed?.totalInvestedBalance).toBe(1234.56);
     expect(centsToReais(123456)).toBe(1234.56);
+    expect(Object.is(centsToReais(-0), 0)).toBe(true);
+    expect(centsToReais(Infinity)).toBe(0);
   });
 
   it('formats dates, yields, and loan progress safely', () => {

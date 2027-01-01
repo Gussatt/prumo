@@ -8,7 +8,8 @@ export const DEFAULT_INVESTMENTS_GOAL_NAME = 'Investimentos (Open Finance)';
 
 /**
  * Snapshot representation of an Open Finance investment.
- * All monetary fields (`balance`, `amountOriginal`, `amountWithdrawal`) are integer cents.
+ * All persisted monetary fields (`balance`, `amountOriginal`, `amountWithdrawal`) are
+ * finite reais rounded to 2 decimal places (integer-cent math is used internally).
  */
 export interface PluggyInvestmentSnapshotV1 {
   id: string;
@@ -20,7 +21,7 @@ export interface PluggyInvestmentSnapshotV1 {
   issuer?: string | null;
   code?: string | null;
   isin?: string | null;
-  balance: number; // finite, cents
+  balance: number; // finite reais rounded to 2 decimals
   amountOriginal?: number | null;
   amountWithdrawal?: number | null;
   annualRate?: number | null;
@@ -35,7 +36,8 @@ export interface PluggyInvestmentSnapshotV1 {
 
 /**
  * Snapshot representation of an Open Finance loan.
- * All monetary fields (`contractAmount`, `outstandingBalance`, `nextInstallmentAmount`) are integer cents.
+ * All persisted monetary fields (`contractAmount`, `outstandingBalance`, `nextInstallmentAmount`)
+ * are finite reais rounded to 2 decimal places (integer-cent math is used internally).
  */
 export interface PluggyLoanSnapshotV1 {
   id: string;
@@ -44,7 +46,7 @@ export interface PluggyLoanSnapshotV1 {
   contractName: string;
   type?: string | null;
   contractAmount?: number | null;
-  outstandingBalance: number; // finite, cents
+  outstandingBalance: number; // finite reais rounded to 2 decimals
   paidInstallments?: number | null;
   totalInstallments?: number | null;
   dueDate?: string | null; // YYYY-MM-DD
@@ -61,9 +63,9 @@ export interface PluggyPortfolioSnapshotV1 {
   loans: PluggyLoanSnapshotV1[]; // deduped, capped at 50
   duplicateInvestmentsSkipped: number;
   duplicateLoansSkipped: number;
-  totalInvestedBalance: number; // cents
-  totalLoanOutstanding: number; // cents
-  netWorthDelta: number; // totalInvestedBalance - totalLoanOutstanding, cents
+  totalInvestedBalance: number; // reais rounded to 2 decimals
+  totalLoanOutstanding: number; // reais rounded to 2 decimals
+  netWorthDelta: number; // totalInvestedBalance - totalLoanOutstanding, reais rounded to 2 decimals
   syncedItemCount: number;
   failedItemIds: string[];
 }
@@ -115,7 +117,8 @@ export interface PluggyInvestmentGroup {
   key: string;
   label: string;
   items: PluggyInvestmentSnapshotV1[];
-  subtotalCents: number;
+  /** Group subtotal in reais rounded to 2 decimal places (summed via integer cents). */
+  subtotal: number;
 }
 
 export interface ApplyInvestedToGoalResult {
@@ -126,44 +129,63 @@ export interface ApplyInvestedToGoalResult {
 
 const DEFAULT_CURRENCY = 'BRL';
 const FALLBACK_INSTITUTION = 'Open Finance';
-const MAX_SAFE_CENTS = Number.MAX_SAFE_INTEGER;
+// Largest multiple of 100 below Number.MAX_SAFE_INTEGER so dividing by 100 round-trips cleanly.
+const MAX_SAFE_CENTS = Math.floor(Number.MAX_SAFE_INTEGER / 100) * 100;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function normalizeZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function isSafeIdentifier(value: string): boolean {
+  return value.length > 0 && !FORBIDDEN_KEYS.has(value.toLowerCase());
+}
 
 function addSafeCents(a: number, b: number): number {
   const sum = a + b;
   if (!Number.isSafeInteger(sum)) {
     return sum > 0 ? MAX_SAFE_CENTS : -MAX_SAFE_CENTS;
   }
-  return sum;
+  if (sum > MAX_SAFE_CENTS) return MAX_SAFE_CENTS;
+  if (sum < -MAX_SAFE_CENTS) return -MAX_SAFE_CENTS;
+  return normalizeZero(sum);
 }
 
 function toSafeReaisToCents(raw: unknown): number | null {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
   const cents = Math.round(raw * 100);
-  if (!Number.isSafeInteger(cents)) return null;
-  return cents;
+  if (!Number.isSafeInteger(cents) || Math.abs(cents) > MAX_SAFE_CENTS) return null;
+  return normalizeZero(cents);
 }
 
-function toSafeIntegerCents(raw: unknown): number | null {
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
-  const cents = Math.round(raw);
-  if (!Number.isSafeInteger(cents)) return null;
-  return cents;
+function toSafeReaisRounded(raw: unknown): number | null {
+  const cents = toSafeReaisToCents(raw);
+  if (cents === null) return null;
+  return centsToReais(cents);
 }
 
 function toOptionalFiniteNumber(raw: unknown): number | null {
-  return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
+  return normalizeZero(raw);
 }
 
 function toOptionalNonNegativeInt(raw: unknown): number | null {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
   const truncated = Math.trunc(raw);
-  return truncated >= 0 ? truncated : null;
+  if (!Number.isSafeInteger(truncated) || truncated < 0) return null;
+  return normalizeZero(truncated);
 }
 
 function toCleanString(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim().replace(/\s+/g, ' ');
   return trimmed.length > 0 ? trimmed : null;
+}
+
+function toSafeCleanId(raw: unknown): string | null {
+  const cleaned = toCleanString(raw);
+  if (!cleaned || !isSafeIdentifier(cleaned)) return null;
+  return cleaned;
 }
 
 function toOptionalDateYmd(raw: unknown): string | null {
@@ -173,11 +195,13 @@ function toOptionalDateYmd(raw: unknown): string | null {
 }
 
 /**
- * Convert integer cents to decimal reais for display (`usePrivacy().formatMoney`) or `SavingsGoal` math.
+ * Convert integer cents to decimal reais rounded to 2 decimal places (`-0` normalized to `0`).
  */
 export function centsToReais(cents: number): number {
-  if (!Number.isFinite(cents)) return 0;
-  return Math.round(cents) / 100;
+  if (typeof cents !== 'number' || !Number.isFinite(cents)) return 0;
+  const rounded = Math.round(cents);
+  if (!Number.isSafeInteger(rounded)) return 0;
+  return normalizeZero(rounded / 100);
 }
 
 /**
@@ -193,11 +217,16 @@ export function normalizeMirrorText(raw: string | null | undefined): string {
     .replace(/\s+/g, ' ');
 }
 
+function formatBalanceKey(value: number): string {
+  const cents = toSafeReaisToCents(value);
+  return cents === null ? '0' : String(cents);
+}
+
 function buildInvestmentMirrorKey(inv: PluggyInvestmentSnapshotV1): string {
   return [
     normalizeMirrorText(inv.name),
     normalizeMirrorText(inv.issuer),
-    String(inv.balance),
+    formatBalanceKey(inv.balance),
     inv.dueDate ?? '',
   ].join('|');
 }
@@ -205,7 +234,7 @@ function buildInvestmentMirrorKey(inv: PluggyInvestmentSnapshotV1): string {
 function buildLoanMirrorKey(loan: PluggyLoanSnapshotV1): string {
   return [
     normalizeMirrorText(loan.contractName),
-    String(loan.outstandingBalance),
+    formatBalanceKey(loan.outstandingBalance),
     loan.totalInstallments == null ? '' : String(loan.totalInstallments),
     loan.dueDate ?? '',
   ].join('|');
@@ -225,8 +254,9 @@ export function dedupePluggyInvestments(
   let duplicateInvestmentsSkipped = 0;
 
   for (const inv of items) {
-    const idKey = inv.id.trim().toLowerCase();
-    if (!idKey) continue;
+    if (!inv || typeof inv !== 'object') continue;
+    const idKey = typeof inv.id === 'string' ? inv.id.trim().toLowerCase() : '';
+    if (!isSafeIdentifier(idKey)) continue;
     const mirrorKey = buildInvestmentMirrorKey(inv);
     if (seenIds.has(idKey) || seenMirrors.has(mirrorKey)) {
       duplicateInvestmentsSkipped += 1;
@@ -256,8 +286,9 @@ export function dedupePluggyLoans(
   let duplicateLoansSkipped = 0;
 
   for (const loan of items) {
-    const idKey = loan.id.trim().toLowerCase();
-    if (!idKey) continue;
+    if (!loan || typeof loan !== 'object') continue;
+    const idKey = typeof loan.id === 'string' ? loan.id.trim().toLowerCase() : '';
+    if (!isSafeIdentifier(idKey)) continue;
     const mirrorKey = buildLoanMirrorKey(loan);
     if (seenIds.has(idKey) || seenMirrors.has(mirrorKey)) {
       duplicateLoansSkipped += 1;
@@ -273,17 +304,28 @@ export function dedupePluggyLoans(
   return { loans: out, duplicateLoansSkipped };
 }
 
+function getInstitutionOverride(
+  map: Record<string, string> | undefined,
+  itemId: string,
+): string | null {
+  if (!map || typeof map !== 'object' || !Object.prototype.hasOwnProperty.call(map, itemId)) {
+    return null;
+  }
+  return toCleanString(map[itemId]);
+}
+
 function normalizeRawInvestment(
   raw: PluggyRawInvestment,
   institutionNamesByItemId?: Record<string, string>,
 ): PluggyInvestmentSnapshotV1 | null {
-  const id = toCleanString(raw.id);
-  const itemId = toCleanString(raw.itemId)?.toLowerCase() ?? '';
+  if (!raw || typeof raw !== 'object') return null;
+  const id = toSafeCleanId(raw.id);
+  const itemId = toSafeCleanId(raw.itemId)?.toLowerCase() ?? null;
   if (!id || !itemId) return null;
 
-  const balanceCents = toSafeReaisToCents(raw.balance) ?? toSafeReaisToCents(raw.amount) ?? 0;
+  const balance = toSafeReaisRounded(raw.balance) ?? toSafeReaisRounded(raw.amount) ?? 0;
   const issuer = toCleanString(raw.issuer);
-  const mappedInst = toCleanString(institutionNamesByItemId?.[itemId]);
+  const mappedInst = getInstitutionOverride(institutionNamesByItemId, itemId);
   const institutionName =
     toCleanString(raw.institutionName) ?? mappedInst ?? issuer ?? FALLBACK_INSTITUTION;
 
@@ -297,9 +339,9 @@ function normalizeRawInvestment(
     issuer,
     code: toCleanString(raw.code),
     isin: toCleanString(raw.isin),
-    balance: balanceCents,
-    amountOriginal: toSafeReaisToCents(raw.amountOriginal),
-    amountWithdrawal: toSafeReaisToCents(raw.amountWithdrawal),
+    balance,
+    amountOriginal: toSafeReaisRounded(raw.amountOriginal),
+    amountWithdrawal: toSafeReaisRounded(raw.amountWithdrawal),
     annualRate: toOptionalFiniteNumber(raw.annualRate),
     rate: toOptionalFiniteNumber(raw.rate),
     rateType: toCleanString(raw.rateType),
@@ -315,12 +357,13 @@ function normalizeRawLoan(
   raw: PluggyRawLoan,
   institutionNamesByItemId?: Record<string, string>,
 ): PluggyLoanSnapshotV1 | null {
-  const id = toCleanString(raw.id);
-  const itemId = toCleanString(raw.itemId)?.toLowerCase() ?? '';
+  if (!raw || typeof raw !== 'object') return null;
+  const id = toSafeCleanId(raw.id);
+  const itemId = toSafeCleanId(raw.itemId)?.toLowerCase() ?? null;
   if (!id || !itemId) return null;
 
-  const outstandingCents = toSafeReaisToCents(raw.outstandingBalance) ?? 0;
-  const mappedInst = toCleanString(institutionNamesByItemId?.[itemId]);
+  const outstandingBalance = toSafeReaisRounded(raw.outstandingBalance) ?? 0;
+  const mappedInst = getInstitutionOverride(institutionNamesByItemId, itemId);
   const institutionName = toCleanString(raw.institutionName) ?? mappedInst ?? FALLBACK_INSTITUTION;
 
   return {
@@ -329,13 +372,13 @@ function normalizeRawLoan(
     institutionName,
     contractName: toCleanString(raw.contractName) ?? 'Loan',
     type: toCleanString(raw.type),
-    contractAmount: toSafeReaisToCents(raw.contractAmount),
-    outstandingBalance: outstandingCents,
+    contractAmount: toSafeReaisRounded(raw.contractAmount),
+    outstandingBalance,
     paidInstallments: toOptionalNonNegativeInt(raw.paidInstallments),
     totalInstallments: toOptionalNonNegativeInt(raw.totalInstallments),
     dueDate: toOptionalDateYmd(raw.dueDate),
     nextDueDate: toOptionalDateYmd(raw.nextDueDate),
-    nextInstallmentAmount: toSafeReaisToCents(raw.nextInstallmentAmount),
+    nextInstallmentAmount: toSafeReaisRounded(raw.nextInstallmentAmount),
     interestRatePercent: toOptionalFiniteNumber(raw.interestRatePercent),
     currencyCode: toCleanString(raw.currencyCode)?.toUpperCase() ?? DEFAULT_CURRENCY,
   };
@@ -343,7 +386,8 @@ function normalizeRawLoan(
 
 /**
  * Normalize, deduplicate, cap, and aggregate a raw `sync_portfolio` payload
- * into the `pluggy_portfolio_snapshot_v1` contract using integer-cent math.
+ * into the `pluggy_portfolio_snapshot_v1` contract. All intermediate totals use
+ * integer-cent math, and all persisted monetary fields are reais rounded to 2 decimal places.
  */
 export function buildPluggyPortfolioSnapshot(params: {
   investments: readonly PluggyRawInvestment[];
@@ -353,30 +397,33 @@ export function buildPluggyPortfolioSnapshot(params: {
   syncedAt?: string;
   institutionNamesByItemId?: Record<string, string>;
 }): PluggyPortfolioSnapshotV1 {
-  const normalizedInvs = params.investments
+  const rawInvestments = Array.isArray(params.investments) ? params.investments : [];
+  const rawLoans = Array.isArray(params.loans) ? params.loans : [];
+
+  const normalizedInvs = rawInvestments
     .map((entry) => normalizeRawInvestment(entry, params.institutionNamesByItemId))
     .filter((entry): entry is PluggyInvestmentSnapshotV1 => entry !== null);
 
-  const normalizedLoans = params.loans
+  const normalizedLoans = rawLoans
     .map((entry) => normalizeRawLoan(entry, params.institutionNamesByItemId))
     .filter((entry): entry is PluggyLoanSnapshotV1 => entry !== null);
 
   const { investments, duplicateInvestmentsSkipped } = dedupePluggyInvestments(normalizedInvs);
   const { loans, duplicateLoansSkipped } = dedupePluggyLoans(normalizedLoans);
 
-  const totalInvestedBalance = investments.reduce(
-    (sum, inv) => addSafeCents(sum, inv.balance),
+  const totalInvestedCents = investments.reduce(
+    (sum, inv) => addSafeCents(sum, toSafeReaisToCents(inv.balance) ?? 0),
     0,
   );
-  const totalLoanOutstanding = loans.reduce(
-    (sum, loan) => addSafeCents(sum, loan.outstandingBalance),
+  const totalLoanCents = loans.reduce(
+    (sum, loan) => addSafeCents(sum, toSafeReaisToCents(loan.outstandingBalance) ?? 0),
     0,
   );
-  const netWorthDelta = addSafeCents(totalInvestedBalance, -totalLoanOutstanding);
+  const netWorthDeltaCents = addSafeCents(totalInvestedCents, -totalLoanCents);
 
   const failedSet = new Set<string>();
   for (const id of params.failedItemIds ?? []) {
-    const clean = toCleanString(id)?.toLowerCase();
+    const clean = toSafeCleanId(id)?.toLowerCase();
     if (clean) failedSet.add(clean);
   }
 
@@ -387,10 +434,10 @@ export function buildPluggyPortfolioSnapshot(params: {
     loans,
     duplicateInvestmentsSkipped,
     duplicateLoansSkipped,
-    totalInvestedBalance,
-    totalLoanOutstanding,
-    netWorthDelta,
-    syncedItemCount: Math.max(0, Math.trunc(params.syncedItemCount)),
+    totalInvestedBalance: centsToReais(totalInvestedCents),
+    totalLoanOutstanding: centsToReais(totalLoanCents),
+    netWorthDelta: centsToReais(netWorthDeltaCents),
+    syncedItemCount: toOptionalNonNegativeInt(params.syncedItemCount) ?? 0,
     failedItemIds: Array.from(failedSet),
   };
 }
@@ -399,29 +446,38 @@ function groupInvestmentsByKey(
   investments: readonly PluggyInvestmentSnapshotV1[],
   getLabel: (inv: PluggyInvestmentSnapshotV1) => string,
 ): PluggyInvestmentGroup[] {
-  const map = new Map<string, PluggyInvestmentGroup>();
+  const map = new Map<
+    string,
+    { key: string; label: string; items: PluggyInvestmentSnapshotV1[]; subtotalCents: number }
+  >();
   for (const inv of investments) {
     const label = getLabel(inv);
     const key = normalizeMirrorText(label) || 'other';
+    const invCents = toSafeReaisToCents(inv.balance) ?? 0;
     const existing = map.get(key);
     if (existing) {
       existing.items.push(inv);
-      existing.subtotalCents = addSafeCents(existing.subtotalCents, inv.balance);
+      existing.subtotalCents = addSafeCents(existing.subtotalCents, invCents);
     } else {
       map.set(key, {
         key,
         label,
         items: [inv],
-        subtotalCents: inv.balance,
+        subtotalCents: invCents,
       });
     }
   }
-  const groups = Array.from(map.values());
-  for (const group of groups) {
-    group.items.sort((a, b) => b.balance - a.balance || a.name.localeCompare(b.name));
+  const entries = Array.from(map.values());
+  for (const entry of entries) {
+    entry.items.sort((a, b) => b.balance - a.balance || a.name.localeCompare(b.name));
   }
-  groups.sort((a, b) => b.subtotalCents - a.subtotalCents || a.label.localeCompare(b.label));
-  return groups;
+  entries.sort((a, b) => b.subtotalCents - a.subtotalCents || a.label.localeCompare(b.label));
+  return entries.map((entry) => ({
+    key: entry.key,
+    label: entry.label,
+    items: entry.items,
+    subtotal: centsToReais(entry.subtotalCents),
+  }));
 }
 
 export function groupInvestmentsByInstitution(
@@ -447,11 +503,9 @@ export function applyInvestedTotalToSavingsGoal(
   totalInvested: number,
   options?: { newGoalId?: string; nowIso?: string; defaultName?: string },
 ): ApplyInvestedToGoalResult {
-  const safeCents =
-    typeof totalInvested === 'number' && Number.isFinite(totalInvested) && totalInvested > 0
-      ? Math.round(totalInvested * 100)
-      : 0;
-  const safeReais = safeCents / 100;
+  const rawCents = toSafeReaisToCents(totalInvested);
+  const safeCents = rawCents !== null && rawCents > 0 ? rawCents : 0;
+  const safeReais = centsToReais(safeCents);
 
   if (goalId) {
     const idx = goals.findIndex((g) => g.id === goalId);
@@ -507,10 +561,10 @@ export function countLinkedSavingsTransactions(
 function parseSnapshotInvestment(entry: unknown): PluggyInvestmentSnapshotV1 | null {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
   const obj = entry as Record<string, unknown>;
-  const id = toCleanString(obj.id);
-  const itemId = toCleanString(obj.itemId);
+  const id = toSafeCleanId(obj.id);
+  const itemId = toSafeCleanId(obj.itemId)?.toLowerCase() ?? null;
   const name = toCleanString(obj.name);
-  const balance = toSafeIntegerCents(obj.balance);
+  const balance = toSafeReaisRounded(obj.balance);
   if (!id || !itemId || !name || balance === null) return null;
 
   return {
@@ -518,14 +572,14 @@ function parseSnapshotInvestment(entry: unknown): PluggyInvestmentSnapshotV1 | n
     itemId,
     institutionName: toCleanString(obj.institutionName) ?? FALLBACK_INSTITUTION,
     name,
-    type: toCleanString(obj.type) ?? 'OTHER',
+    type: (toCleanString(obj.type) ?? 'OTHER').toUpperCase(),
     subtype: toCleanString(obj.subtype),
     issuer: toCleanString(obj.issuer),
     code: toCleanString(obj.code),
     isin: toCleanString(obj.isin),
     balance,
-    amountOriginal: toSafeIntegerCents(obj.amountOriginal),
-    amountWithdrawal: toSafeIntegerCents(obj.amountWithdrawal),
+    amountOriginal: toSafeReaisRounded(obj.amountOriginal),
+    amountWithdrawal: toSafeReaisRounded(obj.amountWithdrawal),
     annualRate: toOptionalFiniteNumber(obj.annualRate),
     rate: toOptionalFiniteNumber(obj.rate),
     rateType: toCleanString(obj.rateType),
@@ -540,10 +594,10 @@ function parseSnapshotInvestment(entry: unknown): PluggyInvestmentSnapshotV1 | n
 function parseSnapshotLoan(entry: unknown): PluggyLoanSnapshotV1 | null {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
   const obj = entry as Record<string, unknown>;
-  const id = toCleanString(obj.id);
-  const itemId = toCleanString(obj.itemId);
+  const id = toSafeCleanId(obj.id);
+  const itemId = toSafeCleanId(obj.itemId)?.toLowerCase() ?? null;
   const contractName = toCleanString(obj.contractName);
-  const outstandingBalance = toSafeIntegerCents(obj.outstandingBalance);
+  const outstandingBalance = toSafeReaisRounded(obj.outstandingBalance);
   if (!id || !itemId || !contractName || outstandingBalance === null) return null;
 
   return {
@@ -552,13 +606,13 @@ function parseSnapshotLoan(entry: unknown): PluggyLoanSnapshotV1 | null {
     institutionName: toCleanString(obj.institutionName) ?? FALLBACK_INSTITUTION,
     contractName,
     type: toCleanString(obj.type),
-    contractAmount: toSafeIntegerCents(obj.contractAmount),
+    contractAmount: toSafeReaisRounded(obj.contractAmount),
     outstandingBalance,
     paidInstallments: toOptionalNonNegativeInt(obj.paidInstallments),
     totalInstallments: toOptionalNonNegativeInt(obj.totalInstallments),
     dueDate: toOptionalDateYmd(obj.dueDate),
     nextDueDate: toOptionalDateYmd(obj.nextDueDate),
-    nextInstallmentAmount: toSafeIntegerCents(obj.nextInstallmentAmount),
+    nextInstallmentAmount: toSafeReaisRounded(obj.nextInstallmentAmount),
     interestRatePercent: toOptionalFiniteNumber(obj.interestRatePercent),
     currencyCode: toCleanString(obj.currencyCode)?.toUpperCase() ?? DEFAULT_CURRENCY,
   };
@@ -590,19 +644,24 @@ export function parsePluggyPortfolioSnapshot(
       .filter((entry): entry is PluggyLoanSnapshotV1 => entry !== null)
       .slice(0, MAX_PORTFOLIO_LOANS);
 
-    const totalInvestedBalance =
-      toSafeIntegerCents(obj.totalInvestedBalance) ??
-      investments.reduce((sum, inv) => addSafeCents(sum, inv.balance), 0);
-    const totalLoanOutstanding =
-      toSafeIntegerCents(obj.totalLoanOutstanding) ??
-      loans.reduce((sum, loan) => addSafeCents(sum, loan.outstandingBalance), 0);
-    const netWorthDelta =
-      toSafeIntegerCents(obj.netWorthDelta) ??
-      addSafeCents(totalInvestedBalance, -totalLoanOutstanding);
+    const computedInvestedCents = investments.reduce(
+      (sum, inv) => addSafeCents(sum, toSafeReaisToCents(inv.balance) ?? 0),
+      0,
+    );
+    const computedLoanCents = loans.reduce(
+      (sum, loan) => addSafeCents(sum, toSafeReaisToCents(loan.outstandingBalance) ?? 0),
+      0,
+    );
+
+    const totalInvestedCents = toSafeReaisToCents(obj.totalInvestedBalance) ?? computedInvestedCents;
+    const totalLoanCents = toSafeReaisToCents(obj.totalLoanOutstanding) ?? computedLoanCents;
+    const netWorthDeltaCents =
+      toSafeReaisToCents(obj.netWorthDelta) ??
+      addSafeCents(totalInvestedCents, -totalLoanCents);
 
     const failedItemIds = Array.isArray(obj.failedItemIds)
       ? obj.failedItemIds
-          .map((id) => toCleanString(id)?.toLowerCase() ?? null)
+          .map((id) => toSafeCleanId(id)?.toLowerCase() ?? null)
           .filter((id): id is string => id !== null)
       : [];
 
@@ -613,9 +672,9 @@ export function parsePluggyPortfolioSnapshot(
       loans,
       duplicateInvestmentsSkipped: toOptionalNonNegativeInt(obj.duplicateInvestmentsSkipped) ?? 0,
       duplicateLoansSkipped: toOptionalNonNegativeInt(obj.duplicateLoansSkipped) ?? 0,
-      totalInvestedBalance,
-      totalLoanOutstanding,
-      netWorthDelta,
+      totalInvestedBalance: centsToReais(totalInvestedCents),
+      totalLoanOutstanding: centsToReais(totalLoanCents),
+      netWorthDelta: centsToReais(netWorthDeltaCents),
       syncedItemCount: toOptionalNonNegativeInt(obj.syncedItemCount) ?? 0,
       failedItemIds,
     };
