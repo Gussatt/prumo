@@ -1319,5 +1319,26 @@ describe('owner-only bank_snapshot integration', () => {
     expect(vague.intent).toBe('bank_snapshot');
     expect(vague.message).toContain('15.000,00');
     expect(vague.message).not.toContain('ótimos investimentos');
+
+    // Invalid/prototype bankSnapshotFocus falls back safely to overview
+    const protoFocus = parseAiChatStructuredResponse(
+      JSON.stringify({
+        intent: 'bank_snapshot',
+        bankSnapshotFocus: '__proto__',
+        message: 'Resumo genérico',
+      }),
+      ownerCtx,
+    );
+    expect(protoFocus.intent).toBe('bank_snapshot');
+    expect(protoFocus.bankSnapshotFocus).toBe('overview');
+
+    // Real purchase, bill, safe-to-spend, and setting prompts must not be hijacked
+    expect(runLocalAssistantTurn('gastei 50 no cartão', ownerCtx).intent).toBe('add_purchase');
+    expect(runLocalAssistantTurn('quanto posso gastar hoje?', ownerCtx).intent).toBe('safe_to_spend');
+    expect(runLocalAssistantTurn('paguei a Claro', ownerCtx).intent).toBe('confirm_bill_paid');
+    expect(runLocalAssistantTurn('muda o tema para escuro', ownerCtx).intent).toBe('change_setting');
+
+    // Full owner system prompt stays well under prumo-ai-chat's 12,000 char cap
+    expect(ownerPrompt.length).toBeLessThan(12000);
   });
 });

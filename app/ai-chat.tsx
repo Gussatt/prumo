@@ -294,8 +294,14 @@ export default function AiChatScreen() {
   const rawDailyDivisor = useConfigValue('daily_divisor', '30');
   const rawUserName = useConfigValue('user_name', '');
   const rawTagBudgets = useConfigValue(TAG_BUDGETS_CONFIG_KEY, '{}');
-  const rawPluggyAccounts = useConfigValue(PLUGGY_ACCOUNTS_SNAPSHOT_CONFIG_KEY, '');
-  const rawPluggyPortfolio = useConfigValue(PLUGGY_PORTFOLIO_SNAPSHOT_CONFIG_KEY, '');
+  const rawPluggyAccounts = useConfigValue(
+    isOwner ? PLUGGY_ACCOUNTS_SNAPSHOT_CONFIG_KEY : '__pluggy_disabled_accounts__',
+    '',
+  );
+  const rawPluggyPortfolio = useConfigValue(
+    isOwner ? PLUGGY_PORTFOLIO_SNAPSHOT_CONFIG_KEY : '__pluggy_disabled_portfolio__',
+    '',
+  );
   const tagBudgetsByTagId = useMemo(
     () => parseTagBudgetsConfig(rawTagBudgets),
     [rawTagBudgets],
@@ -711,6 +717,17 @@ export default function AiChatScreen() {
     prevMsgCountRef.current = 0;
   }, []);
 
+  const prevUserIdRef = useRef<string | null>(user?.id ?? null);
+  const prevIsOwnerRef = useRef<boolean>(isOwner);
+  useEffect(() => {
+    const nextUserId = user?.id ?? null;
+    if (prevUserIdRef.current !== nextUserId || (prevIsOwnerRef.current && !isOwner)) {
+      handleClearChat();
+    }
+    prevUserIdRef.current = nextUserId;
+    prevIsOwnerRef.current = isOwner;
+  }, [user?.id, isOwner, handleClearChat]);
+
   const applySettingChanges = useCallback(
     async (msgId: string, changes: readonly AiSettingChange[]) => {
       if (changes.length === 0) return;
@@ -869,10 +886,13 @@ export default function AiChatScreen() {
         text: trimmed,
       };
 
-      const historySnapshot: AiChatHistoryItem[] = messages.slice(-10).map((m) => ({
-        role: m.role,
-        content: m.text,
-      }));
+      const historySnapshot: AiChatHistoryItem[] = messages
+        .filter((m) => isOwner || (m.reply?.intent !== 'bank_snapshot' && !m.reply?.bankSnapshot))
+        .slice(-10)
+        .map((m) => ({
+          role: m.role,
+          content: m.text,
+        }));
 
       setMessages((prev) => [...prev, userMsg]);
 
@@ -919,7 +939,7 @@ export default function AiChatScreen() {
         }
       }
     },
-    [inputText, messages, assistantContext, applySettingChanges, t],
+    [inputText, messages, assistantContext, applySettingChanges, isOwner, t],
   );
 
   const handleSaveDrafts = useCallback(
@@ -2023,13 +2043,24 @@ export default function AiChatScreen() {
 
     let syncBadgeText = t('pluggy_ai.badge_local');
     if (summary.syncedAt) {
-      const parsedSync = new Date(summary.syncedAt);
-      if (!Number.isNaN(parsedSync.getTime())) {
-        const formattedTime =
-          language === 'pt'
-            ? format(parsedSync, 'dd/MM HH:mm')
-            : format(parsedSync, 'MMM d, HH:mm', { locale: getDateLocale(language) });
-        syncBadgeText = interpolate(t('pluggy_ai.badge_local_snapshot'), { time: formattedTime });
+      if (/^\d{4}-\d{2}-\d{2}$/.test(summary.syncedAt)) {
+        const parsedDay = parseDateKey(summary.syncedAt);
+        if (!Number.isNaN(parsedDay.getTime())) {
+          const formattedDate =
+            language === 'pt'
+              ? format(parsedDay, 'dd/MM')
+              : format(parsedDay, 'MMM d', { locale: getDateLocale(language) });
+          syncBadgeText = interpolate(t('pluggy_ai.badge_local_snapshot'), { time: formattedDate });
+        }
+      } else {
+        const parsedSync = new Date(summary.syncedAt);
+        if (!Number.isNaN(parsedSync.getTime())) {
+          const formattedTime =
+            language === 'pt'
+              ? format(parsedSync, 'dd/MM HH:mm')
+              : format(parsedSync, 'MMM d, HH:mm', { locale: getDateLocale(language) });
+          syncBadgeText = interpolate(t('pluggy_ai.badge_local_snapshot'), { time: formattedTime });
+        }
       }
     }
 
@@ -2056,14 +2087,14 @@ export default function AiChatScreen() {
         style={[styles.richCard, { backgroundColor: colors.cardBg }]}
         accessibilityLabel={cardA11yLabel}
       >
-        <View style={styles.cardHeaderRow}>
+        <View style={[styles.cardHeaderRow, styles.bankCardHeaderRow]}>
           <View style={styles.bankHeaderTitleWrap}>
             <VividFeatureIcon name="pluggy" size={22} />
             <Text style={[styles.cardSectionTitle, { color: colors.textSecondary }]} numberOfLines={1}>
               {`${t('pluggy_ai.card_title')} · ${t(focusLabelKey)}`}
             </Text>
           </View>
-          <View style={[styles.statusChip, { backgroundColor: chipBg }]}>
+          <View style={[styles.statusChip, styles.bankStatusChip, { backgroundColor: chipBg }]}>
             <Text style={[styles.statusChipText, { color: chipFg }]} numberOfLines={1}>
               {syncBadgeText}
             </Text>
@@ -2120,7 +2151,10 @@ export default function AiChatScreen() {
             style={styles.metricCol}
             accessibilityLabel={interpolate(t('pluggy_ai.a11y_metric'), {
               label: rightMetric.label,
-              amount: formatMoney(rightMetric.value, language),
+              amount:
+                focus === 'outside_prumo' && summary.prumoProjectedBalance === null
+                  ? '--'
+                  : formatMoney(rightMetric.value, language),
             })}
           >
             <Text style={[styles.metricLabel, { color: colors.textMuted }]} numberOfLines={1}>
@@ -2492,6 +2526,10 @@ export default function AiChatScreen() {
           </View>
         );
       };
+
+      if (!isOwner && (reply?.intent === 'bank_snapshot' || reply?.bankSnapshot)) {
+        return null;
+      }
 
       return (
         <View style={styles.assistantMsgWrap}>
@@ -3704,12 +3742,21 @@ const styles = StyleSheet.create({
     flexBasis: 140,
     paddingHorizontal: 12,
   },
+  bankCardHeaderRow: {
+    flexWrap: 'wrap',
+    rowGap: 6,
+  },
   bankHeaderTitleWrap: {
-    flex: 1,
-    minWidth: 0,
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: 140,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+  },
+  bankStatusChip: {
+    maxWidth: '100%',
+    flexShrink: 1,
   },
   bankRow: {
     flexDirection: 'row',

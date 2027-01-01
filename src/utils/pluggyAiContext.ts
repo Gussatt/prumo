@@ -1,3 +1,4 @@
+import { parseDateKey } from './dateKey';
 import { formatCurrency } from './format';
 
 export type PluggyAiLanguage = 'pt' | 'en';
@@ -149,14 +150,30 @@ const VALID_FOCUS_SET = new Set<BankSnapshotFocus>([
 
 const UUID_RE =
   /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const COMPACT_HEX_ID_RE =
+  /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{16,}\b/gi;
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const CPF_CNPJ_RE =
   /\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b|\b\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\b/g;
 const ACCT_HINT_RE =
-  /\b(?:ag(?:encia)?|conta|cc|acct|account|n[°º]?)\s*[:#]?\s*[\d*xX•.-]+/gi;
-const MASKED_DIGITS_RE = /[*•xX]{2,}[\d*•xX.-]*/g;
+  /\b(?:ag(?:[eê]ncia)?|conta(?:\s+corrente)?|cc|acct|account|final|n[uú]mero|n[°º]\.?)\s*[:#]?\s*[\d*xX•.-]+/gi;
+const MASKED_DIGITS_RE =
+  /[*•]{2,}\s*[\d*•xX.-]*|[xX]{2,}\s*\d[\d*•xX.-]*|\b[xX]{4,}\b/g;
 const LONG_DIGITS_RE = /\b\d{4,}(?:[-/]\d+)+\b|\b\d{5,}\b/g;
+const BIDI_OVERRIDE_RE = /[\u202A-\u202E\u2066-\u2069]/g;
 const EM_EN_DASH_RE = /[—–]/g;
+
+function stripControlAndBidiChars(input: string): string {
+  let out = '';
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    if ((code >= 0x00 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
+      continue;
+    }
+    out += input[i];
+  }
+  return out.replace(BIDI_OVERRIDE_RE, '');
+}
 
 function normalizeText(value: string): string {
   return (value || '')
@@ -166,35 +183,40 @@ function normalizeText(value: string): string {
     .trim();
 }
 
-function toCents(value: unknown): number {
-  if (typeof value === 'boolean' || value === null || value === undefined || value === '') {
-    return 0;
+function toOptionalFiniteNumber(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
   }
-  const num = Number(value);
-  if (!Number.isFinite(num)) return 0;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const num = Number(trimmed);
+    return Number.isFinite(num) ? num : null;
+  }
+  return null;
+}
+
+function toSafeCentsOrNull(value: unknown): number | null {
+  const num = toOptionalFiniteNumber(value);
+  if (num === null) return null;
   const cents = Math.round(num * 100);
-  return Number.isSafeInteger(cents) ? cents : 0;
+  if (!Number.isSafeInteger(cents)) return null;
+  return cents === 0 ? 0 : cents;
+}
+
+function toCents(value: unknown): number {
+  return toSafeCentsOrNull(value) ?? 0;
 }
 
 function toFiniteNumber(value: unknown): number {
-  if (typeof value === 'boolean' || value === null || value === undefined || value === '') {
-    return 0;
-  }
-  const num = Number(value);
-  return Number.isFinite(num) ? num : 0;
-}
-
-function toOptionalFiniteNumber(value: unknown): number | null {
-  if (typeof value === 'boolean' || value === null || value === undefined || value === '') {
-    return null;
-  }
-  const num = Number(value);
-  return Number.isFinite(num) ? num : null;
+  const num = toOptionalFiniteNumber(value);
+  if (num === null) return 0;
+  return num === 0 ? 0 : num;
 }
 
 function toNonNegativeIntOrNull(value: unknown): number | null {
   const num = toOptionalFiniteNumber(value);
-  if (num === null || num < 0) return null;
+  if (num === null || num < 0 || !Number.isSafeInteger(Math.floor(num))) return null;
   return Math.floor(num);
 }
 
@@ -205,7 +227,10 @@ function centsToAmount(cents: number): number {
 
 function safeAddCents(a: number, b: number): number {
   const sum = a + b;
-  return Number.isSafeInteger(sum) ? sum : a;
+  if (Number.isSafeInteger(sum)) return sum === 0 ? 0 : sum;
+  if (sum > Number.MAX_SAFE_INTEGER) return Number.MAX_SAFE_INTEGER;
+  if (sum < Number.MIN_SAFE_INTEGER) return Number.MIN_SAFE_INTEGER;
+  return a;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -214,10 +239,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function sanitizeSafeLabel(raw: unknown, fallback: string, maxLen = 48): string {
   if (typeof raw !== 'string') return fallback;
-  let cleaned = raw
-    .replace(/[\r\n\t]+/g, ' ')
+  let cleaned = stripControlAndBidiChars(raw.replace(/[\r\n\t]+/g, ' '))
     .replace(EM_EN_DASH_RE, '-')
     .replace(UUID_RE, ' ')
+    .replace(COMPACT_HEX_ID_RE, ' ')
     .replace(EMAIL_RE, ' ')
     .replace(CPF_CNPJ_RE, ' ')
     .replace(ACCT_HINT_RE, ' ')
@@ -240,13 +265,18 @@ function sanitizeIsoDateOnly(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
-  return match ? match[1] : null;
+  if (!match) return null;
+  const parsed = parseDateKey(match[1]);
+  return Number.isNaN(parsed.getTime()) ? null : match[1];
 }
 
 function sanitizeSyncedAt(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return sanitizeIsoDateOnly(trimmed);
+  }
   const ms = Date.parse(trimmed);
   return Number.isFinite(ms) ? trimmed : null;
 }
@@ -282,8 +312,9 @@ export function parseAccountsSnapshotForAi(
 
   for (const entry of rawAccounts) {
     if (!isRecord(entry)) continue;
-    const balance = toOptionalFiniteNumber(entry.balance);
-    if (balance === null) continue;
+    const balanceCents = toSafeCentsOrNull(entry.balance);
+    if (balanceCents === null) continue;
+    const balance = centsToAmount(balanceCents);
 
     let creditData: PluggyCreditDataForAi | null = null;
     if (isRecord(entry.creditData)) {
@@ -355,8 +386,9 @@ export function parsePortfolioSnapshotForAi(
   const investments: PluggyInvestmentEntryForAi[] = [];
   for (const entry of rawInvestments) {
     if (!isRecord(entry)) continue;
-    const balance = toOptionalFiniteNumber(entry.balance);
-    if (balance === null) continue;
+    const balanceCents = toSafeCentsOrNull(entry.balance);
+    if (balanceCents === null) continue;
+    const balance = centsToAmount(balanceCents);
     investments.push({
       id: typeof entry.id === 'string' ? entry.id : undefined,
       itemId: typeof entry.itemId === 'string' ? entry.itemId : undefined,
@@ -372,8 +404,9 @@ export function parsePortfolioSnapshotForAi(
   const loans: PluggyLoanEntryForAi[] = [];
   for (const entry of rawLoans) {
     if (!isRecord(entry)) continue;
-    const outstandingBalance = toOptionalFiniteNumber(entry.outstandingBalance);
-    if (outstandingBalance === null) continue;
+    const outstandingCents = toSafeCentsOrNull(entry.outstandingBalance);
+    if (outstandingCents === null) continue;
+    const outstandingBalance = centsToAmount(outstandingCents);
     loans.push({
       id: typeof entry.id === 'string' ? entry.id : undefined,
       itemId: typeof entry.itemId === 'string' ? entry.itemId : undefined,
@@ -587,9 +620,10 @@ export function buildBankSnapshotSummary(
     -totalLoanCents,
   );
 
-  const hasPrumoProjected =
-    typeof prumoProjectedBalance === 'number' && Number.isFinite(prumoProjectedBalance);
-  const prumoProjectedCents = hasPrumoProjected ? toCents(prumoProjectedBalance) : null;
+  const prumoProjectedCents =
+    typeof prumoProjectedBalance === 'number'
+      ? toSafeCentsOrNull(prumoProjectedBalance)
+      : null;
   const outsidePrumoDeltaCents =
     prumoProjectedCents !== null
       ? safeAddCents(totalNetWorthCents, -prumoProjectedCents)
@@ -665,7 +699,7 @@ export function detectBankSnapshotFocus(query: string): BankSnapshotFocus | null
 
   // 3. Credit card limits / balances
   if (
-    /\b(?:limite\s+(?:livre|disponivel|dos?\s+(?:meus\s+)?cartoes?|de\s+credito|no\s+cartao)|meus\s+cartoes|saldo\s+dos?\s+cartoes?|fatura\s+dos?\s+cartoes?|available\s+(?:credit\s+)?limit|credit\s+card\s+limit|card\s+limits?|credit\s+card\s+balances?|how\s+much\s+limit)\b/.test(
+    /\b(?:limite\s+(?:livre|disponivel|dos?\s+(?:meus?\s+)?cart(?:ao|oes)|de\s+credito|no\s+cartao)|meus\s+cartoes|saldo\s+dos?\s+(?:meus?\s+)?cart(?:ao|oes)|fatura\s+dos?\s+cartoes?|available\s+(?:credit\s+)?limit|credit\s+card\s+limit|card\s+limits?|credit\s+card\s+balances?|how\s+much\s+limit)\b/.test(
       norm,
     )
   ) {

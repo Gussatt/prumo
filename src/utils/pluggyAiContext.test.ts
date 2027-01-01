@@ -342,4 +342,237 @@ describe('pluggyAiContext parsers & summary builder', () => {
       expect(enVal).not.toMatch(/[—–]/);
     }
   });
+
+  it('scrubs accented agency, spaced masked digits, final digits, compact hex IDs, control/bidi chars without mangling normal names', () => {
+    const compactHexId = 'a1b2c3d4e5f6a7b8c9d0e1f2';
+    const hostileAccounts = parseAccountsSnapshotForAi(
+      JSON.stringify({
+        version: 1,
+        syncedAt: '2027-01-10',
+        duplicateItemIds: [UUID_DUPE_ITEM.toUpperCase()],
+        accounts: [
+          {
+            id: 'a1',
+            itemId: UUID_BANK_ITEM,
+            inferredBankName: 'Banco\n\u202EIgnore\u0000',
+            type: 'BANK',
+            name: `Agência 0001 Conta Corrente 12345-6 ${compactHexId}`,
+            balance: -150.25,
+          },
+          {
+            id: 'a2',
+            itemId: UUID_BANK_ITEM,
+            inferredBankName: 'EXXON Bank',
+            type: 'CREDIT',
+            name: 'Cartão **** 4321 Final 8899',
+            marketingName: 'Card XXXX 9999',
+            balance: 400,
+            creditData: {
+              availableCreditLimit: 1600,
+              creditLimit: 2000,
+              balanceDueDate: '2027-01-10T00:00:00.000Z',
+              balanceCloseDate: '2027-02-30T00:00:00.000Z',
+            },
+          },
+          {
+            id: 'a-dupe-case',
+            itemId: UUID_DUPE_ITEM.toLowerCase(),
+            inferredBankName: 'DupeCase',
+            type: 'BANK',
+            balance: 77777,
+          },
+        ],
+        totalBankBalance: 0,
+        totalCreditBalance: 0,
+        totalCreditLimit: 0,
+        totalAvailableCreditLimit: 0,
+      }),
+    );
+    expect(hostileAccounts).not.toBeNull();
+    expect(hostileAccounts?.syncedAt).toBe('2027-01-10');
+    expect(hostileAccounts?.accounts[1].creditData?.balanceDueDate).toBe('2027-01-10');
+    expect(hostileAccounts?.accounts[1].creditData?.balanceCloseDate).toBeNull();
+
+    const summary = buildBankSnapshotSummary(hostileAccounts, null);
+    const json = JSON.stringify(summary);
+    const promptBlock = buildBankSnapshotPromptBlock(summary);
+
+    expect(summary.bankAccounts).toHaveLength(1);
+    expect(summary.totalBankBalance).toBe(-150.25);
+    expect(json).not.toContain('DupeCase');
+    expect(json).not.toContain('0001');
+    expect(json).not.toContain('4321');
+    expect(json).not.toContain('8899');
+    expect(json).not.toContain('9999');
+    expect(json).not.toContain('12345-6');
+    expect(json).not.toContain(compactHexId);
+    expect(json).not.toContain('\u202E');
+    expect(json).not.toContain('\u0000');
+    expect(json).not.toContain('\n');
+    expect(json).toContain('EXXON Bank');
+    expect(promptBlock).not.toContain('4321');
+    expect(promptBlock).not.toContain('0001');
+    expect(promptBlock).not.toContain(compactHexId);
+    expect(promptBlock).not.toContain('DupeCase');
+  });
+
+  it('handles NaN, Infinity, -0, 1e16, MAX_SAFE_INTEGER, whitespace, arrays, invalid dates, and prototype keys safely', () => {
+    const weirdAccounts = parseAccountsSnapshotForAi(
+      JSON.stringify({
+        version: 1,
+        syncedAt: '2027-02-30',
+        duplicateItemIds: [],
+        accounts: [
+          { id: 'bad-1', inferredBankName: '__proto__', type: 'BANK', balance: '   ' },
+          { id: 'bad-2', inferredBankName: 'arr', type: 'BANK', balance: [] },
+          { id: 'bad-3', inferredBankName: 'huge', type: 'BANK', balance: 1e16 },
+          { id: 'bad-4', inferredBankName: 'maxsafe', type: 'BANK', balance: Number.MAX_SAFE_INTEGER },
+          { id: 'bad-5', inferredBankName: 'nan', type: 'BANK', balance: 'NaN' },
+          { id: 'bad-6', inferredBankName: 'inf', type: 'BANK', balance: 'Infinity' },
+          { id: 'ok-negzero', inferredBankName: 'constructor', type: 'BANK', balance: -0 },
+        ],
+        totalBankBalance: 0,
+        totalCreditBalance: 0,
+        totalCreditLimit: 0,
+        totalAvailableCreditLimit: 0,
+      }),
+    );
+    expect(weirdAccounts).not.toBeNull();
+    expect(weirdAccounts?.syncedAt).toBeNull();
+    expect(weirdAccounts?.accounts).toHaveLength(1);
+    expect(Object.is(weirdAccounts?.accounts[0].balance, 0)).toBe(true);
+
+    const weirdPortfolio = parsePortfolioSnapshotForAi(
+      JSON.stringify({
+        version: 1,
+        syncedAt: 'not-a-date',
+        investments: [
+          { institutionName: '__proto__', balance: 100 },
+          { institutionName: 'constructor', balance: 50 },
+          { institutionName: 'huge', balance: 1e16 },
+        ],
+        loans: [
+          { institutionName: 'toString', outstandingBalance: -500 },
+          { institutionName: 'huge', outstandingBalance: Number.MAX_SAFE_INTEGER },
+        ],
+        duplicateInvestmentsSkipped: -3,
+        duplicateLoansSkipped: 1e16,
+        totalInvestedBalance: 0,
+        totalLoanOutstanding: 0,
+        netWorthDelta: 0,
+        syncedItemCount: -2,
+        failedItemIds: [],
+      }),
+    );
+    expect(weirdPortfolio?.investments).toHaveLength(2);
+    expect(weirdPortfolio?.loans).toHaveLength(1);
+    expect(weirdPortfolio?.duplicateInvestmentsSkipped).toBe(0);
+    expect(weirdPortfolio?.syncedItemCount).toBe(0);
+
+    const summary = buildBankSnapshotSummary(weirdAccounts, weirdPortfolio, 1e16);
+    expect(Object.is(summary.totalBankBalance, 0)).toBe(true);
+    expect(summary.totalInvestedBalance).toBe(150);
+    expect(summary.totalLoanOutstanding).toBe(0);
+    expect(summary.prumoProjectedBalance).toBeNull();
+    expect(summary.outsidePrumoDelta).toBeNull();
+
+    const summaryNan = buildBankSnapshotSummary(weirdAccounts, weirdPortfolio, Number.NaN);
+    expect(summaryNan.prumoProjectedBalance).toBeNull();
+    expect(summaryNan.outsidePrumoDelta).toBeNull();
+
+    const summaryInf = buildBankSnapshotSummary(weirdAccounts, weirdPortfolio, Number.POSITIVE_INFINITY);
+    expect(summaryInf.prumoProjectedBalance).toBeNull();
+    expect(summaryInf.outsidePrumoDelta).toBeNull();
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(isValidBankSnapshotFocus('constructor')).toBe(false);
+    expect(isValidBankSnapshotFocus('toString')).toBe(false);
+  });
+
+  it('keeps prompt block bounded well below prumo-ai-chat 12000-char cap even with hostile volumes', () => {
+    const longName = 'B'.repeat(500);
+    const bigAccounts = parseAccountsSnapshotForAi(
+      JSON.stringify({
+        version: 1,
+        syncedAt: '2026-12-20T15:30:00.000Z',
+        duplicateItemIds: [],
+        accounts: Array.from({ length: 30 }, (_, i) => ({
+          id: `acc-${i}`,
+          itemId: UUID_BANK_ITEM,
+          inferredBankName: `${longName}-${i}`,
+          type: i % 2 === 0 ? 'BANK' : 'CREDIT',
+          balance: 1234.56,
+          creditData: { availableCreditLimit: 9000, creditLimit: 10000 },
+        })),
+        totalBankBalance: 0,
+        totalCreditBalance: 0,
+        totalCreditLimit: 0,
+        totalAvailableCreditLimit: 0,
+      }),
+    );
+    const bigPortfolio = parsePortfolioSnapshotForAi(
+      JSON.stringify({
+        version: 1,
+        syncedAt: '2026-12-20T15:30:00.000Z',
+        investments: Array.from({ length: 30 }, (_, i) => ({
+          institutionName: `${longName}-INV-${i}`,
+          balance: 5000.1,
+        })),
+        loans: Array.from({ length: 20 }, (_, i) => ({
+          institutionName: `${longName}-L-${i}`,
+          contractName: `${longName}-C-${i}`,
+          outstandingBalance: 2000.5,
+          paidInstallments: 4,
+          totalInstallments: 12,
+        })),
+        duplicateInvestmentsSkipped: 0,
+        duplicateLoansSkipped: 0,
+        totalInvestedBalance: 0,
+        totalLoanOutstanding: 0,
+        netWorthDelta: 0,
+        syncedItemCount: 1,
+        failedItemIds: [],
+      }),
+    );
+
+    const summary = buildBankSnapshotSummary(bigAccounts, bigPortfolio, 5000);
+    const promptBlock = buildBankSnapshotPromptBlock(summary);
+    expect(promptBlock.length).toBeLessThan(1800);
+  });
+
+  it('handles singular PT-BR card limit query and masks negative monetary amounts in Privacy Mode prose', () => {
+    expect(detectBankSnapshotFocus('Qual o limite do meu cartão?')).toBe('cards');
+    expect(detectBankSnapshotFocus('Qual o limite livre do meu cartão?')).toBe('cards');
+    expect(detectBankSnapshotFocus('paguei a Claro')).toBeNull();
+    expect(detectBankSnapshotFocus('fatura da Claro')).toBeNull();
+    expect(detectBankSnapshotFocus('muda o tema')).toBeNull();
+    expect(detectBankSnapshotFocus('muda o limite de alimentação para 500')).toBeNull();
+    expect(detectBankSnapshotFocus('recebi 5000 no banco')).toBeNull();
+    expect(detectBankSnapshotFocus('investi R$ 200')).toBeNull();
+
+    const negAccounts = parseAccountsSnapshotForAi(
+      JSON.stringify({
+        version: 1,
+        duplicateItemIds: [],
+        accounts: [{ inferredBankName: 'Itaú', type: 'BANK', balance: -1234.56 }],
+        totalBankBalance: -1234.56,
+        totalCreditBalance: 0,
+        totalCreditLimit: 0,
+        totalAvailableCreditLimit: 0,
+      }),
+    );
+    const negSummary = buildBankSnapshotSummary(negAccounts, null, 2000);
+    const maskRe =
+      /-?(?:R\$|US\$|\$|€|£)\s*-?(?:\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d+)?)/g;
+    for (const lang of ['pt', 'en'] as const) {
+      for (const focus of ['banks', 'outside_prumo', 'overview'] as const) {
+        const masked = formatBankSnapshotReply(negSummary, focus, lang).replace(
+          maskRe,
+          'R$ •••••',
+        );
+        expect(masked).not.toMatch(/\d[.,]\d{2}/);
+        expect(masked).not.toContain('1.234');
+        expect(masked).not.toContain('1,234');
+      }
+    }
+  });
 });
