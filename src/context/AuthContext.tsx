@@ -11,9 +11,13 @@ import { AppState, Linking, Platform } from 'react-native';
 import * as ExpoLinking from 'expo-linking';
 import type { Session, User } from '@supabase/supabase-js';
 import { authSessionStorage, supabase, isSupabaseConfigured } from '../lib/supabase';
-import { db } from '../db/db';
+import { db, dbEvents } from '../db/db';
 import { runCloudSync } from '../services/syncAdapters';
 import type { SyncResult } from '../services/sync';
+import {
+  createAutoSyncScheduler,
+  type AutoSyncScheduler,
+} from '../utils/autoSyncScheduler';
 import {
   claimAuthRedirectUrl,
   isRecoveryRedirectUrl,
@@ -129,6 +133,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const pendingWebRecoveryRef = useRef<boolean>(
     INITIAL_WEB_RECOVERY || hasLiveWebRecoveryUrl()
   );
+  const autoSyncSchedulerRef = useRef<AutoSyncScheduler | null>(null);
 
   rememberMeRef.current = rememberMe;
   sessionRef.current = session;
@@ -146,6 +151,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       isSyncingRef.current = true;
       setSyncState('syncing');
       setSyncError(null);
+      autoSyncSchedulerRef.current?.beginRemoteApply();
       try {
         const result = await runCloudSync(targetUserId);
         if (gen !== authGenRef.current) return null;
@@ -159,6 +165,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setSyncState('error');
         return null;
       } finally {
+        autoSyncSchedulerRef.current?.endRemoteApply();
         isSyncingRef.current = false;
         const queuedUserId = pendingSyncUserRef.current;
         pendingSyncUserRef.current = null;
@@ -194,6 +201,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const client = supabase;
+
+    const scheduler = createAutoSyncScheduler({
+      debounceMs: 2500,
+      maxBackoffMs: 60000,
+      onTrigger: async () => {
+        const uid = sessionRef.current?.user?.id;
+        if (!uid || !isSupabaseConfigured) return true;
+        if (isSyncingRef.current) {
+          pendingSyncUserRef.current = uid;
+          return true;
+        }
+        const res = await syncNowForUser(uid);
+        return res !== null || sessionRef.current?.user?.id !== uid;
+      },
+    });
+    autoSyncSchedulerRef.current = scheduler;
+
+    const dbSub = dbEvents.subscribe((changedTables) => {
+      if (!sessionRef.current?.user?.id) return;
+      if (changedTables?.has('transactions')) {
+        scheduler.notifyImmediateMutation();
+      } else {
+        scheduler.notifyLocalMutation();
+      }
+    });
 
     const handleNativeRedirectUrl = async (rawUrl: string | null | undefined): Promise<void> => {
       if (!rawUrl || !claimAuthRedirectUrl(processedUrlsRef.current, rawUrl)) {
@@ -333,7 +365,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const appStateSub = AppState.addEventListener('change', (nextState) => {
         if (nextState === 'active') {
           void client.auth.startAutoRefresh();
+          if (sessionRef.current?.user?.id) {
+            scheduler.notifyReconnect();
+          }
         } else {
+          if (sessionRef.current?.user?.id) {
+            scheduler.flushPending();
+          }
           void client.auth.stopAutoRefresh();
         }
       });
@@ -344,7 +382,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } else if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const handleWebResume = () => {
         if (!mounted) return;
-        if (document.visibilityState === 'hidden') return;
+        if (document.visibilityState === 'hidden') {
+          if (sessionRef.current?.user?.id) {
+            scheduler.flushPending();
+          }
+          return;
+        }
         if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
         void client.auth.startAutoRefresh();
         const now = Date.now();
@@ -356,19 +399,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       };
 
+      const handleWebOnline = () => {
+        handleWebResume();
+        if (mounted && sessionRef.current?.user?.id) {
+          scheduler.notifyReconnect();
+        }
+      };
+
       void client.auth.startAutoRefresh();
       document.addEventListener('visibilitychange', handleWebResume);
       window.addEventListener('focus', handleWebResume);
-      window.addEventListener('online', handleWebResume);
+      window.addEventListener('online', handleWebOnline);
       cleanupResume = () => {
         document.removeEventListener('visibilitychange', handleWebResume);
         window.removeEventListener('focus', handleWebResume);
-        window.removeEventListener('online', handleWebResume);
+        window.removeEventListener('online', handleWebOnline);
       };
     }
 
     return () => {
       mounted = false;
+      dbSub.unsubscribe();
+      scheduler.dispose();
+      if (autoSyncSchedulerRef.current === scheduler) {
+        autoSyncSchedulerRef.current = null;
+      }
       listener.subscription.unsubscribe();
       urlSubscription?.remove();
       cleanupResume();

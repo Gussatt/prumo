@@ -1,3 +1,11 @@
+import {
+  LOCAL_ONLY_CONFIG_KEYS,
+  MERGEABLE_CONFIG_KEYS,
+  mergeConfigBlobValue,
+} from '../utils/syncConfigMerge';
+
+export { LOCAL_ONLY_CONFIG_KEYS };
+
 export type SyncValue = string | number | boolean | null | undefined;
 
 export interface SyncableRecord {
@@ -41,16 +49,6 @@ export const LOCAL_TABLE_MAP: Record<SyncTableName, string> = {
   daily_status: 'daily_status',
   user_config: 'config',
 };
-
-// Keys that are device-local and should never be uploaded to cloud user_config
-export const LOCAL_ONLY_CONFIG_KEYS = new Set([
-  'cloud_migrated_user_id',
-  'last_signed_in_user_id',
-  'last_synced_at',
-  'onboarding_seen',
-  'onboarding_nudge_dismissed',
-  'imported_statement_refs',
-]);
 
 /**
  * Deterministic Last-Write-Wins conflict resolver with tombstone safety:
@@ -169,6 +167,7 @@ export async function syncWithCloud(
   let pulledCount = 0;
   let maxPulledSyncedAt: string | null = null;
   const pulledWinnerKeys = new Map<SyncTableName, Set<string>>();
+  const mergedConfigPushRows = new Map<string, SyncableRecord>();
 
   // 1. Pull remote changes and merge BEFORE pushing so newer remote edits/tombstones
   //    win locally and are not overwritten or redundantly re-pushed.
@@ -185,9 +184,49 @@ export async function syncWithCloud(
         continue;
       }
       const localRow = await local.getRowByKey(table, remoteRow);
+      const rowKey = getSyncRowKey(table, remoteRow);
+
+      if (
+        table === 'user_config' &&
+        MERGEABLE_CONFIG_KEYS.has(rowKey) &&
+        localRow &&
+        !localRow.deleted_at &&
+        !remoteRow.deleted_at
+      ) {
+        const preferRemote = resolveSyncConflict(localRow, remoteRow) === 'remote';
+        const localVal = String(localRow.value ?? '');
+        const remoteVal = String(remoteRow.value ?? '');
+        const mergedValue = mergeConfigBlobValue(rowKey, localVal, remoteVal, preferRemote);
+
+        if (mergedValue !== null) {
+          if (mergedValue !== remoteVal) {
+            const mergedUpdatedAt =
+              maxIsoTimestamp(
+                syncStartedAt,
+                maxIsoTimestamp(localRow.updated_at, remoteRow.updated_at)
+              ) ?? syncStartedAt;
+            const mergedRow: SyncableRecord = {
+              key: rowKey,
+              user_id: userId,
+              value: mergedValue,
+              updated_at: mergedUpdatedAt,
+              deleted_at: null,
+            };
+            winners.push(mergedRow);
+            mergedConfigPushRows.set(rowKey, mergedRow);
+          } else if (mergedValue !== localVal) {
+            winners.push(remoteRow);
+            winnerKeys.add(rowKey);
+          } else {
+            winnerKeys.add(rowKey);
+          }
+          continue;
+        }
+      }
+
       if (resolveSyncConflict(localRow, remoteRow) === 'remote') {
         winners.push(remoteRow);
-        winnerKeys.add(getSyncRowKey(table, remoteRow));
+        winnerKeys.add(rowKey);
       }
     }
     pulledWinnerKeys.set(table, winnerKeys);
@@ -201,8 +240,17 @@ export async function syncWithCloud(
   const pushSince = migratedUserId !== userId ? null : lastSyncedAt;
   for (const table of SYNC_TABLES_ORDER) {
     const localRows = await local.getRowsModifiedAfter(table, pushSince);
+    const mergedExtras: SyncableRecord[] = [];
+    if (table === 'user_config' && mergedConfigPushRows.size > 0) {
+      const seenKeys = new Set(localRows.map((r) => getSyncRowKey(table, r)));
+      for (const [key, mergedRow] of mergedConfigPushRows.entries()) {
+        if (!seenKeys.has(key)) {
+          mergedExtras.push(mergedRow);
+        }
+      }
+    }
     const winnerKeys = pulledWinnerKeys.get(table);
-    const sanitized = localRows
+    const sanitized = [...localRows, ...mergedExtras]
       .filter((r) => !(table === 'user_config' && LOCAL_ONLY_CONFIG_KEYS.has(String(r.key))))
       .filter((r) => !winnerKeys?.has(getSyncRowKey(table, r)))
       .map((r) => ({ ...r, user_id: userId }));

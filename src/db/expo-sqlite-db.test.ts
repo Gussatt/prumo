@@ -25,7 +25,7 @@ vi.mock('expo-sqlite', () => ({
   openDatabaseAsync: vi.fn().mockRejectedValue(new Error('force WebStorageSQLFallback in test')),
 }));
 
-import { db, dbEvents } from './expo-sqlite-db';
+import { db, dbEvents, setConfigValue } from './expo-sqlite-db';
 
 describe('SheetingSQLiteDB withTransactionAsync event emission', () => {
   beforeEach(async () => {
@@ -420,5 +420,62 @@ describe('SheetingSQLiteDB withTransactionAsync event emission', () => {
       subTx.unsubscribe();
       subTags.unsubscribe();
     }
+  });
+});
+
+describe('setConfigValue user_id stamping', () => {
+  beforeEach(async () => {
+    await db.clearAllLocalData();
+  });
+
+  it('stamps last_signed_in_user_id on syncable config keys when userId is omitted', async () => {
+    await setConfigValue('last_signed_in_user_id', 'user-signed-in');
+    await setConfigValue('tag_budgets_v1', JSON.stringify({ food: 500 }));
+
+    const rows = await db.query<{ key: string; userId: string | null; value: string }>(
+      'SELECT key, user_id, value FROM config WHERE key IN (?, ?)',
+      ['last_signed_in_user_id', 'tag_budgets_v1']
+    );
+    const byKey = new Map(rows.map((r) => [r.key, r]));
+    expect(byKey.get('last_signed_in_user_id')?.userId).toBeNull();
+    expect(byKey.get('tag_budgets_v1')?.userId).toBe('user-signed-in');
+  });
+
+  it('does not stamp user_id on local-only keys or when userId is explicitly null', async () => {
+    await setConfigValue('last_signed_in_user_id', 'user-signed-in');
+    await setConfigValue('last_synced_at', '2026-09-01T10:00:00.000Z');
+    await setConfigValue('tag_budgets_v1', JSON.stringify({ food: 300 }), null);
+
+    const rows = await db.query<{ key: string; userId: string | null }>(
+      'SELECT key, user_id FROM config WHERE key IN (?, ?)',
+      ['last_synced_at', 'tag_budgets_v1']
+    );
+    const byKey = new Map(rows.map((r) => [r.key, r]));
+    expect(byKey.get('last_synced_at')?.userId).toBeNull();
+    expect(byKey.get('tag_budgets_v1')?.userId).toBeNull();
+  });
+
+  it('preserves existing user_id via COALESCE when explicitly updated with null', async () => {
+    await setConfigValue('tag_budgets_v1', JSON.stringify({ food: 300 }), 'user-owner');
+    await setConfigValue('tag_budgets_v1', JSON.stringify({ food: 450 }), null);
+
+    const rows = await db.query<{ userId: string | null; value: string }>(
+      'SELECT user_id, value FROM config WHERE key = ?',
+      ['tag_budgets_v1']
+    );
+    expect(rows[0]?.userId).toBe('user-owner');
+    expect(rows[0]?.value).toBe(JSON.stringify({ food: 450 }));
+  });
+
+  it('keeps user_id null when updating last_signed_in_user_id repeatedly without recursion', async () => {
+    await setConfigValue('last_signed_in_user_id', 'user-1');
+    await setConfigValue('last_signed_in_user_id', 'user-2');
+
+    const rows = await db.query<{ userId: string | null; value: string }>(
+      'SELECT user_id, value FROM config WHERE key = ?',
+      ['last_signed_in_user_id']
+    );
+    expect(rows[0]?.userId).toBeNull();
+    expect(rows[0]?.value).toBe('user-2');
   });
 });

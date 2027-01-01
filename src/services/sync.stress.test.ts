@@ -423,4 +423,234 @@ describe('Cloud Sync & Migration Stress Tests', () => {
     await syncWithCloud('user-A', local, cloud, () => '2026-08-01T12:10:00.000Z');
     expect(await local.getConfig('last_synced_at')).toBe('2026-08-01T09:00:10.000Z');
   });
+
+  it('merges concurrent multi-device edits to mergeable user_config JSON blobs instead of clobbering', async () => {
+    const mobile = new InMemoryLocalStore();
+    const desktop = new InMemoryLocalStore();
+    const cloud = new InMemoryCloudStore();
+
+    // Seed initial config blobs on mobile and sync to desktop
+    await mobile.upsertRows('user_config', [
+      {
+        key: 'tag_budgets_v1',
+        user_id: 'user-A',
+        value: JSON.stringify({ food: 400 }),
+        updated_at: '2026-09-01T10:00:00.000Z',
+        deleted_at: null,
+      },
+      {
+        key: 'savings_goals_v1',
+        user_id: 'user-A',
+        value: JSON.stringify([
+          { id: 'goal-1', name: 'Reserve', target: 5000, updatedAt: '2026-09-01T10:00:00.000Z' },
+        ]),
+        updated_at: '2026-09-01T10:00:00.000Z',
+        deleted_at: null,
+      },
+      {
+        key: 'ignored_duplicates_v1',
+        user_id: 'user-A',
+        value: JSON.stringify(['dup-1']),
+        updated_at: '2026-09-01T10:00:00.000Z',
+        deleted_at: null,
+      },
+    ]);
+    await syncWithCloud('user-A', mobile, cloud, () => '2026-09-01T10:01:00.000Z');
+    await syncWithCloud('user-A', desktop, cloud, () => '2026-09-01T10:02:00.000Z');
+
+    // Concurrent offline edits on mobile and desktop:
+    // - Mobile adds transport budget, adds goal-2, adds dup-mobile
+    // - Desktop updates food budget to 600 + adds health budget, updates goal-1 + adds goal-3, adds dup-desktop
+    await mobile.upsertRows('user_config', [
+      {
+        key: 'tag_budgets_v1',
+        user_id: 'user-A',
+        value: JSON.stringify({ food: 450, transport: 250 }),
+        updated_at: '2026-09-01T10:05:00.000Z',
+        deleted_at: null,
+      },
+      {
+        key: 'savings_goals_v1',
+        user_id: 'user-A',
+        value: JSON.stringify([
+          { id: 'goal-1', name: 'Reserve', target: 5000, updatedAt: '2026-09-01T10:00:00.000Z' },
+          { id: 'goal-2', name: 'Trip', target: 3000, updatedAt: '2026-09-01T10:05:00.000Z' },
+        ]),
+        updated_at: '2026-09-01T10:05:00.000Z',
+        deleted_at: null,
+      },
+      {
+        key: 'ignored_duplicates_v1',
+        user_id: 'user-A',
+        value: JSON.stringify(['dup-1', 'dup-mobile']),
+        updated_at: '2026-09-01T10:05:00.000Z',
+        deleted_at: null,
+      },
+    ]);
+
+    await desktop.upsertRows('user_config', [
+      {
+        key: 'tag_budgets_v1',
+        user_id: 'user-A',
+        value: JSON.stringify({ food: 600, health: 300 }),
+        updated_at: '2026-09-01T10:06:00.000Z',
+        deleted_at: null,
+      },
+      {
+        key: 'savings_goals_v1',
+        user_id: 'user-A',
+        value: JSON.stringify([
+          { id: 'goal-1', name: 'Reserve Updated', target: 7000, updatedAt: '2026-09-01T10:06:00.000Z' },
+          { id: 'goal-3', name: 'Laptop', target: 8000, updatedAt: '2026-09-01T10:06:00.000Z' },
+        ]),
+        updated_at: '2026-09-01T10:06:00.000Z',
+        deleted_at: null,
+      },
+      {
+        key: 'ignored_duplicates_v1',
+        user_id: 'user-A',
+        value: JSON.stringify(['dup-1', 'dup-desktop']),
+        updated_at: '2026-09-01T10:06:00.000Z',
+        deleted_at: null,
+      },
+    ]);
+
+    // Desktop pushes first, then Mobile syncs (merges & pushes union back), then Desktop pulls union
+    await syncWithCloud('user-A', desktop, cloud, () => '2026-09-01T10:07:00.000Z');
+    const mobileMergeRes = await syncWithCloud('user-A', mobile, cloud, () => '2026-09-01T10:08:00.000Z');
+    expect(mobileMergeRes.pushedCount).toBe(3);
+
+    await syncWithCloud('user-A', desktop, cloud, () => '2026-09-01T10:09:00.000Z');
+
+    // Both devices must have the exact merged union with zero clobbered items
+    const mobileBudgets = JSON.parse((await mobile.getConfig('tag_budgets_v1'))!);
+    const desktopBudgets = JSON.parse((await desktop.getConfig('tag_budgets_v1'))!);
+    expect(mobileBudgets).toEqual({ food: 600, health: 300, transport: 250 });
+    expect(desktopBudgets).toEqual(mobileBudgets);
+
+    const mobileGoals = JSON.parse((await mobile.getConfig('savings_goals_v1'))!) as Array<{
+      id: string;
+      name: string;
+      target: number;
+    }>;
+    const desktopGoals = JSON.parse((await desktop.getConfig('savings_goals_v1'))!) as Array<{
+      id: string;
+      name: string;
+      target: number;
+    }>;
+    expect(mobileGoals.map((g) => g.id).sort()).toEqual(['goal-1', 'goal-2', 'goal-3']);
+    expect(mobileGoals.find((g) => g.id === 'goal-1')?.target).toBe(7000);
+    expect(desktopGoals).toEqual(mobileGoals);
+
+    const mobileDupes = JSON.parse((await mobile.getConfig('ignored_duplicates_v1'))!) as string[];
+    const desktopDupes = JSON.parse((await desktop.getConfig('ignored_duplicates_v1'))!) as string[];
+    expect(mobileDupes.slice().sort()).toEqual(['dup-1', 'dup-desktop', 'dup-mobile']);
+    expect(desktopDupes).toEqual(mobileDupes);
+  });
+
+  it('falls back safely to LWW when a mergeable config blob contains malformed JSON', async () => {
+    const local = new InMemoryLocalStore();
+    const cloud = new InMemoryCloudStore();
+
+    await local.upsertRows('user_config', [
+      {
+        key: 'tag_budgets_v1',
+        user_id: 'user-A',
+        value: '{corrupted-local-json',
+        updated_at: '2026-09-01T10:00:00.000Z',
+        deleted_at: null,
+      },
+    ]);
+    await cloud.upsertBatch(
+      'user_config',
+      [
+        {
+          key: 'tag_budgets_v1',
+          user_id: 'user-A',
+          value: JSON.stringify({ food: 500 }),
+          updated_at: '2026-09-01T10:05:00.000Z',
+          deleted_at: null,
+        },
+      ],
+      '2026-09-01T10:05:05.000Z'
+    );
+
+    const res = await syncWithCloud('user-A', local, cloud, () => '2026-09-01T10:06:00.000Z');
+    expect(res.pulledCount).toBe(1);
+    expect(res.pushedCount).toBe(0);
+    expect(await local.getConfig('tag_budgets_v1')).toBe(JSON.stringify({ food: 500 }));
+  });
+
+  it('preserves LWW tombstone semantics for deleted mergeable config blobs instead of resurrecting via merge', async () => {
+    const local = new InMemoryLocalStore();
+    const cloud = new InMemoryCloudStore();
+
+    // Local has an active blob; remote has a newer soft-deleted tombstone
+    await local.upsertRows('user_config', [
+      {
+        key: 'tag_budgets_v1',
+        user_id: 'user-A',
+        value: JSON.stringify({ food: 500 }),
+        updated_at: '2026-09-01T10:00:00.000Z',
+        deleted_at: null,
+      },
+    ]);
+    await cloud.upsertBatch(
+      'user_config',
+      [
+        {
+          key: 'tag_budgets_v1',
+          user_id: 'user-A',
+          value: JSON.stringify({ food: 500 }),
+          updated_at: '2026-09-01T10:05:00.000Z',
+          deleted_at: '2026-09-01T10:05:00.000Z',
+        },
+      ],
+      '2026-09-01T10:05:05.000Z'
+    );
+
+    await syncWithCloud('user-A', local, cloud, () => '2026-09-01T10:06:00.000Z');
+    const localRow = await local.getRowByKey('user_config', { key: 'tag_budgets_v1', updated_at: '' });
+    expect(localRow?.deleted_at).toBe('2026-09-01T10:05:00.000Z');
+  });
+
+  it('pushes merged config blob in Step 2 even when local updated_at was older than last_synced_at', async () => {
+    const local = new InMemoryLocalStore();
+    const cloud = new InMemoryCloudStore();
+
+    // Simulate an already-migrated device whose local edit has an older updated_at (e.g. clock skew)
+    await local.setConfig('last_signed_in_user_id', 'user-A');
+    await local.setConfig('cloud_migrated_user_id', 'user-A');
+    await local.setConfig('last_synced_at', '2026-09-01T10:05:00.000Z');
+
+    await local.upsertRows('user_config', [
+      {
+        key: 'tag_budgets_v1',
+        user_id: 'user-A',
+        value: JSON.stringify({ transport: 250 }),
+        updated_at: '2026-09-01T10:01:00.000Z', // older than last_synced_at
+        deleted_at: null,
+      },
+    ]);
+    await cloud.upsertBatch(
+      'user_config',
+      [
+        {
+          key: 'tag_budgets_v1',
+          user_id: 'user-A',
+          value: JSON.stringify({ food: 600 }),
+          updated_at: '2026-09-01T10:04:00.000Z',
+          deleted_at: null,
+        },
+      ],
+      '2026-09-01T10:06:00.000Z' // synced_at > last_synced_at so Step 1 pulls it
+    );
+
+    // Even with a slow client clock (10:03 < last_synced_at 10:05), mergedExtras must still push!
+    const res = await syncWithCloud('user-A', local, cloud, () => '2026-09-01T10:03:00.000Z');
+    expect(res.pushedCount).toBe(1);
+
+    const cloudRow = cloud.tables.get('user_config')!.get('user-A::tag_budgets_v1');
+    expect(JSON.parse(String(cloudRow?.value))).toEqual({ food: 600, transport: 250 });
+  });
 });

@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import * as SQLite from 'expo-sqlite';
 import { WebStorageSQLFallback, type SqlValue } from './webStorageFallback';
 import { sqlQueryCache, makeQueryCacheKey } from './queryCache';
+import { LOCAL_ONLY_CONFIG_KEYS } from '../utils/syncConfigMerge';
 
 export type SqlParam = SqlValue;
 
@@ -502,6 +503,18 @@ export async function setConfigValue(
   value: string,
   userId?: string | null
 ): Promise<void> {
+  let effectiveUserId: string | null;
+  if (userId !== undefined) {
+    effectiveUserId = userId;
+  } else if (key !== 'last_signed_in_user_id' && !LOCAL_ONLY_CONFIG_KEYS.has(key)) {
+    const rows = await db.query<{ value: string }>(
+      'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
+      ['last_signed_in_user_id']
+    );
+    effectiveUserId = rows[0]?.value || null;
+  } else {
+    effectiveUserId = null;
+  }
   const now = nowIso();
   await db.exec(
     `INSERT INTO config (key, user_id, value, updated_at, deleted_at)
@@ -511,6 +524,6 @@ export async function setConfigValue(
        user_id = COALESCE(excluded.user_id, config.user_id),
        updated_at = excluded.updated_at,
        deleted_at = NULL`,
-    [key, userId ?? null, value, now]
+    [key, effectiveUserId, value, now]
   );
 }
