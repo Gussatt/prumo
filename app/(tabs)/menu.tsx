@@ -690,12 +690,20 @@ export default function MenuScreen() {
               onClick={() => router.push('/mcp')}
             />
             {isPluggyPassportOwner(user) ? (
-              <SettingItem
-                vividIcon="pluggy"
-                label={t('pluggy.menu_label')}
-                value={t('pluggy.menu_sub')}
-                onClick={() => router.push('/pluggy')}
-              />
+              <>
+                <SettingItem
+                  vividIcon="pluggy"
+                  label={t('pluggy.menu_label')}
+                  value={t('pluggy.menu_sub')}
+                  onClick={() => router.push('/pluggy')}
+                />
+                <SettingItem
+                  vividIcon="safe_spend"
+                  label={t('pluggy_port.menu_label')}
+                  value={t('pluggy_port.menu_sub')}
+                  onClick={() => router.push('/pluggy-portfolio')}
+                />
+              </>
             ) : null}
             <SettingItem
               vividIcon="annual_report"

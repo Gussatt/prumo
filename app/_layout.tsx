@@ -152,6 +152,7 @@ function WebDocumentTitle() {
     else if (pathname === '/telegram') section = t('telegram.title');
     else if (pathname === '/mcp') section = t('mcp.title');
     else if (pathname === '/pluggy') section = t('pluggy.title');
+    else if (pathname === '/pluggy-portfolio') section = t('pluggy_port.title');
     else if (pathname === '/ai-chat') section = t('aiChat.title');
     else if (pathname === '/annual-report') section = t('annual.title');
     else if (pathname === '/recurring') section = t('bills_cal.title');
@@ -197,6 +198,7 @@ function RootNavigator() {
         <Stack.Screen name="telegram" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="mcp" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="pluggy" options={{ animation: 'slide_from_right' }} />
+        <Stack.Screen name="pluggy-portfolio" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="ai-chat" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="annual-report" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="recurring" options={{ animation: 'slide_from_right' }} />

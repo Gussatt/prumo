@@ -401,6 +401,146 @@ function extractAccountSummaries(raw: unknown, fallbackItemId: string): Record<s
     .filter((acc) => acc.id.length > 0);
 }
 
+const FORBIDDEN_PORTFOLIO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isSafePortfolioId(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 && !FORBIDDEN_PORTFOLIO_KEYS.has(trimmed.toLowerCase());
+}
+
+function toFiniteNumberOrNull(raw: unknown): number | null {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
+  return raw === 0 ? 0 : raw;
+}
+
+function extractInvestmentSummaries(raw: unknown, fallbackItemId: string): Record<string, unknown>[] {
+  const obj = raw && typeof raw === 'object' ? (raw as { results?: unknown }) : {};
+  const list = Array.isArray(obj.results) ? obj.results : Array.isArray(raw) ? raw : [];
+  return list
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry))
+    .map((inv) => {
+      const instRaw =
+        inv.institution && typeof inv.institution === 'object'
+          ? (inv.institution as Record<string, unknown>)
+          : null;
+      const safeId = isSafePortfolioId(inv.id) ? inv.id.trim() : '';
+      const safeItemId = isSafePortfolioId(inv.itemId) ? inv.itemId.trim().toLowerCase() : fallbackItemId;
+      return {
+        id: safeId,
+        itemId: safeItemId,
+        institutionName:
+          typeof instRaw?.name === 'string' && instRaw.name.trim()
+            ? instRaw.name.trim()
+            : typeof inv.institutionName === 'string' && inv.institutionName.trim()
+              ? inv.institutionName.trim()
+              : null,
+        name: typeof inv.name === 'string' && inv.name.trim() ? inv.name.trim() : 'Investment',
+        type: typeof inv.type === 'string' && inv.type.trim() ? inv.type.trim() : 'OTHER',
+        subtype: typeof inv.subtype === 'string' ? inv.subtype : null,
+        issuer: typeof inv.issuer === 'string' ? inv.issuer : null,
+        code: typeof inv.code === 'string' ? inv.code : null,
+        isin: typeof inv.isin === 'string' ? inv.isin : null,
+        balance: toFiniteNumberOrNull(inv.balance) ?? toFiniteNumberOrNull(inv.amount) ?? 0,
+        amountOriginal: toFiniteNumberOrNull(inv.amountOriginal),
+        amountWithdrawal: toFiniteNumberOrNull(inv.amountWithdrawal),
+        annualRate: toFiniteNumberOrNull(inv.annualRate),
+        rate: toFiniteNumberOrNull(inv.rate),
+        rateType: typeof inv.rateType === 'string' ? inv.rateType : null,
+        fixedAnnualRate: toFiniteNumberOrNull(inv.fixedAnnualRate),
+        dueDate: typeof inv.dueDate === 'string' ? inv.dueDate : null,
+        issueDate: typeof inv.issueDate === 'string' ? inv.issueDate : null,
+        status: typeof inv.status === 'string' ? inv.status : null,
+        currencyCode: typeof inv.currencyCode === 'string' && inv.currencyCode.trim() ? inv.currencyCode.trim() : 'BRL',
+      };
+    })
+    .filter((inv) => inv.id.length > 0);
+}
+
+function extractLoanSummaries(raw: unknown, fallbackItemId: string): Record<string, unknown>[] {
+  const obj = raw && typeof raw === 'object' ? (raw as { results?: unknown }) : {};
+  const list = Array.isArray(obj.results) ? obj.results : Array.isArray(raw) ? raw : [];
+  return list
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry))
+    .map((loan) => {
+      const instRaw =
+        loan.institution && typeof loan.institution === 'object'
+          ? (loan.institution as Record<string, unknown>)
+          : null;
+      const paymentsRaw =
+        loan.payments && typeof loan.payments === 'object'
+          ? (loan.payments as Record<string, unknown>)
+          : null;
+      const installmentsRaw =
+        loan.installments && typeof loan.installments === 'object'
+          ? (loan.installments as Record<string, unknown>)
+          : null;
+      const interestRates = Array.isArray(loan.interestRates) ? loan.interestRates : [];
+      const firstRate =
+        interestRates[0] && typeof interestRates[0] === 'object'
+          ? (interestRates[0] as Record<string, unknown>)
+          : null;
+
+      const outstandingBalance =
+        toFiniteNumberOrNull(loan.outstandingBalance) ??
+        toFiniteNumberOrNull(paymentsRaw?.contractOutstandingBalance) ??
+        toFiniteNumberOrNull(loan.settlementAmount) ??
+        0;
+
+      const paidInstallments =
+        toFiniteNumberOrNull(loan.paidInstallments) ??
+        toFiniteNumberOrNull(installmentsRaw?.paidInstallments);
+      const totalInstallments =
+        toFiniteNumberOrNull(loan.totalInstallments) ??
+        toFiniteNumberOrNull(installmentsRaw?.totalNumberOfInstallments);
+      const nextInstallmentAmount =
+        toFiniteNumberOrNull(loan.nextInstallmentAmount) ??
+        toFiniteNumberOrNull(loan.installmentAmount);
+      const interestRatePercent =
+        toFiniteNumberOrNull(loan.interestRatePercent) ??
+        toFiniteNumberOrNull(firstRate?.preFixedRate) ??
+        toFiniteNumberOrNull(firstRate?.postFixedRate);
+
+      const safeId = isSafePortfolioId(loan.id) ? loan.id.trim() : '';
+      const safeItemId = isSafePortfolioId(loan.itemId) ? loan.itemId.trim().toLowerCase() : fallbackItemId;
+
+      return {
+        id: safeId,
+        itemId: safeItemId,
+        institutionName:
+          typeof instRaw?.name === 'string' && instRaw.name.trim()
+            ? instRaw.name.trim()
+            : typeof loan.institutionName === 'string' && loan.institutionName.trim()
+              ? loan.institutionName.trim()
+              : null,
+        contractName:
+          typeof loan.contractName === 'string' && loan.contractName.trim()
+            ? loan.contractName.trim()
+            : typeof loan.productName === 'string' && loan.productName.trim()
+              ? loan.productName.trim()
+              : typeof loan.contractNumber === 'string' && loan.contractNumber.trim()
+                ? loan.contractNumber.trim()
+                : 'Loan',
+        type: typeof loan.type === 'string' ? loan.type : null,
+        contractAmount: toFiniteNumberOrNull(loan.contractAmount),
+        outstandingBalance,
+        paidInstallments,
+        totalInstallments,
+        dueDate: typeof loan.dueDate === 'string' ? loan.dueDate : null,
+        nextDueDate:
+          typeof loan.nextDueDate === 'string'
+            ? loan.nextDueDate
+            : typeof loan.firstPaymentDate === 'string'
+              ? loan.firstPaymentDate
+              : null,
+        nextInstallmentAmount,
+        interestRatePercent,
+        currencyCode: typeof loan.currencyCode === 'string' && loan.currencyCode.trim() ? loan.currencyCode.trim() : 'BRL',
+      };
+    })
+    .filter((loan) => loan.id.length > 0);
+}
+
 export function createPluggyPassportHandler(deps: PluggyProxyRuntimeDeps = {}) {
   const getEnv = deps.getEnv ?? getEnvDefault;
   const fetchImpl = deps.fetchImpl ?? fetch;
@@ -631,6 +771,90 @@ export function createPluggyPassportHandler(deps: PluggyProxyRuntimeDeps = {}) {
           transactions,
           pagesFetched,
           truncated,
+        });
+      }
+
+      if (action === 'sync_portfolio') {
+        const itemIds = validateItemIds(body.itemIds);
+        if (!itemIds) {
+          return jsonResponse({ error: 'Invalid itemIds (1-5 valid UUIDs required)' }, 400);
+        }
+
+        const investments: Record<string, unknown>[] = [];
+        const loans: Record<string, unknown>[] = [];
+        const failedSet = new Set<string>();
+
+        for (const itemId of itemIds) {
+          let itemFailed = false;
+          try {
+            const invRes = await callPluggyGet({
+              url: `${PLUGGY_API_BASE}/investments?itemId=${encodeURIComponent(itemId)}`,
+              clientId,
+              clientSecret,
+              fetchImpl,
+              nowMs,
+            });
+            if (invRes.ok) {
+              investments.push(...extractInvestmentSummaries(invRes.data, itemId));
+            } else {
+              itemFailed = true;
+              console.error(
+                '[prumo-pluggy-passport] investments fetch failed:',
+                itemId,
+                invRes.status,
+                redactSecrets(invRes.text, secretsToRedact),
+              );
+            }
+          } catch (err) {
+            itemFailed = true;
+            const rawMsg = err instanceof Error ? err.message : String(err);
+            console.error(
+              '[prumo-pluggy-passport] investments fetch threw:',
+              itemId,
+              redactSecrets(rawMsg, secretsToRedact),
+            );
+          }
+
+          try {
+            const loanRes = await callPluggyGet({
+              url: `${PLUGGY_API_BASE}/loans?itemId=${encodeURIComponent(itemId)}`,
+              clientId,
+              clientSecret,
+              fetchImpl,
+              nowMs,
+            });
+            if (loanRes.ok) {
+              loans.push(...extractLoanSummaries(loanRes.data, itemId));
+            } else {
+              itemFailed = true;
+              console.error(
+                '[prumo-pluggy-passport] loans fetch failed:',
+                itemId,
+                loanRes.status,
+                redactSecrets(loanRes.text, secretsToRedact),
+              );
+            }
+          } catch (err) {
+            itemFailed = true;
+            const rawMsg = err instanceof Error ? err.message : String(err);
+            console.error(
+              '[prumo-pluggy-passport] loans fetch threw:',
+              itemId,
+              redactSecrets(rawMsg, secretsToRedact),
+            );
+          }
+
+          if (itemFailed) {
+            failedSet.add(itemId);
+          }
+        }
+
+        return jsonResponse({
+          ok: true,
+          investments,
+          loans,
+          failedItemIds: Array.from(failedSet),
+          syncedAt: new Date(nowMs()).toISOString(),
         });
       }
 
