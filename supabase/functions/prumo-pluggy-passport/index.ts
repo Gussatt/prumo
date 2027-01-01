@@ -33,7 +33,7 @@ export const DEFAULT_OWNER_EMAILS = ['gustavoasaturnino@gmail.com'] as const;
 export const MAX_BODY_BYTES = 32 * 1024;
 export const FETCH_TIMEOUT_MS = 25_000;
 export const MAX_ITEM_IDS = 5;
-export const MAX_TX_PAGES = 5;
+export const MAX_TX_PAGES = 15;
 export const MAX_TX_ROWS = 2500;
 export const API_KEY_TTL_MS = 100 * 60 * 1000; // 100 minutes (Pluggy keys expire at 120 min)
 

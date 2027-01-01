@@ -29,7 +29,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react-native';
-import { db, setConfigValue, type Transaction } from '../src/db/db';
+import { db, setConfigValue } from '../src/db/db';
 import { useAppTheme } from '../src/styles/theme';
 import { useAuth } from '../src/context/AuthContext';
 import { useFinanceData } from '../src/context/FinanceDataContext';
@@ -47,63 +47,39 @@ import {
 } from '../src/services/pluggyPassport';
 import { showToast } from '../src/components/ui/ToastHost';
 import { compositeHex, ensureBadgeTextTone, hexToRgba } from '../src/utils/color';
-import {
-  buildBankImportPreview,
-  summarizeBankImportPreview,
-  type BankImportPreviewItem,
-} from '../src/utils/bankImport';
+import { summarizeBankImportPreview } from '../src/utils/bankImport';
 import { interpolate } from '../src/utils/interpolate';
 import { isPluggyPassportOwner } from '../src/utils/pluggyAccess';
 import {
-  buildRemainingInstallmentProjections,
-  stripPluggyInstallmentCues,
-} from '../src/utils/pluggyInstallments';
+  buildPluggyBatchPreview,
+  buildPluggyCommitPayload,
+  type PluggyFetchedAccountBundle as FetchedAccountBundle,
+  type PluggySmartPreviewItem as SmartPreviewItem,
+} from '../src/utils/pluggyAutoImport';
 import {
   MAX_PLUGGY_ITEMS,
   PLUGGY_SYNC_RANGE_OPTIONS,
   computePluggyDateRange,
   getConsentDaysRemaining,
   isValidPluggyUuid,
-  mapPluggyTransactionsToStatementResult,
   suggestCreditCardForPluggyAccount,
   type PluggyAccountSummary,
   type PluggyItemSummary,
-  type PluggyRawTransaction,
   type PluggySyncRangeDays,
   type StoredPluggyItem,
 } from '../src/utils/pluggyPassport';
 import {
   PLUGGY_ACCOUNTS_SNAPSHOT_CONFIG_KEY,
   buildPluggyAccountsSnapshot,
-  classifyPluggyTransaction,
-  detectCrossAccountMirrorPairs,
   detectDuplicatePluggyItems,
   inferPluggyBankName,
   parsePluggyAccountsSnapshot,
-  resolvePluggyCategoryHintToTagName,
   runWithConcurrency,
   type PluggyAccountsSnapshotV1,
-  type PluggyTxClassification,
 } from '../src/utils/pluggySmart';
 
 type PreviewFilter = 'all' | 'new' | 'duplicates';
 type PreviewMode = 'none' | 'single' | 'batch';
-
-interface FetchedAccountBundle {
-  account: PluggyAccountSummary;
-  bankName: string;
-  cardId: string | null;
-  transactions: PluggyRawTransaction[];
-  truncated: boolean;
-}
-
-interface SmartPreviewItem extends BankImportPreviewItem {
-  accountId: string;
-  inferredBankName: string;
-  classification: PluggyTxClassification;
-  isMirrorPair: boolean;
-  isShielded: boolean;
-}
 
 const OUTFLOW_OPTIONS: ('daily' | 'expense')[] = ['daily', 'expense'];
 const BATCH_FETCH_CONCURRENCY = 2;
@@ -186,8 +162,8 @@ export default function PluggyPassportScreen() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
 
-  const [rangeDays, setRangeDays] = useState<PluggySyncRangeDays>(30);
-  const [includePending, setIncludePending] = useState(false);
+  const [rangeDays, setRangeDays] = useState<PluggySyncRangeDays>(90);
+  const [includePending, setIncludePending] = useState(true);
   const [defaultOutflowType, setDefaultOutflowType] = useState<'daily' | 'expense'>('daily');
   const [previewMode, setPreviewMode] = useState<PreviewMode>('none');
   const [selectedAccount, setSelectedAccount] = useState<PluggyAccountSummary | null>(null);
@@ -382,8 +358,245 @@ export default function PluggyPassportScreen() {
     );
   }, [accounts, lastSyncedAt, snapshot, storedItems, syncedItems]);
 
+  const handleUndoImport = useCallback(
+    async (ids: string[]) => {
+      try {
+        await softDeleteTransactions(ids);
+        if (user) void syncNow();
+        showToast({ message: t('pluggy.toast_undone') });
+      } catch {
+        showToast({ message: t('common.error') });
+      }
+    },
+    [syncNow, t, user],
+  );
+
+  const commitSelectedPreviewRows = useCallback(
+    async (selectedRows: readonly SmartPreviewItem[], notifyWhenEmpty = false) => {
+      if (importingRef.current) return;
+      if (selectedRows.length === 0) {
+        if (notifyWhenEmpty) {
+          showToast({ message: t('pluggy_inst.toast_nothing_new') });
+        }
+        return;
+      }
+
+      importingRef.current = true;
+      setIsImporting(true);
+      setStatusError(null);
+      try {
+        const payload = buildPluggyCommitPayload(selectedRows, existingTransactions);
+        const result = await commitBankImport(payload, { userId: user?.id ?? null });
+
+        const updatedRefs = await loadImportedStatementRefs();
+        setKnownRefs(updatedRefs);
+        setSelectionOverrides({});
+        setRowTypeOverrides({});
+        setExpandFutureOverrides({});
+        if (user) void syncNow();
+
+        let msg: string;
+        if (result.insertedCount > 0 && result.updatedCount > 0) {
+          msg = interpolate(t('pluggy_inst.toast_imported_and_updated'), {
+            inserted: result.insertedCount,
+            updated: result.updatedCount,
+          });
+        } else if (result.updatedCount > 0) {
+          msg =
+            result.updatedCount === 1
+              ? t('pluggy_inst.toast_updated_one')
+              : interpolate(t('pluggy_inst.toast_updated'), { count: result.updatedCount });
+        } else {
+          msg =
+            result.insertedCount === 1
+              ? t('pluggy.toast_imported_one')
+              : interpolate(t('pluggy.toast_imported'), { count: result.insertedCount });
+        }
+
+        if (result.insertedIds.length > 0) {
+          showToast({
+            message: msg,
+            actionLabel: t('toast.undo'),
+            durationMs: 7000,
+            onAction: () => {
+              void handleUndoImport(result.insertedIds);
+            },
+          });
+        } else if (result.updatedCount > 0) {
+          showToast({
+            message: msg,
+            durationMs: 5000,
+          });
+        } else if (notifyWhenEmpty) {
+          showToast({ message: t('pluggy_inst.toast_nothing_new') });
+        }
+      } catch {
+        setStatusError(t('pluggy.err_generic'));
+      } finally {
+        importingRef.current = false;
+        if (mountedRef.current) {
+          setIsImporting(false);
+        }
+      }
+    },
+    [existingTransactions, handleUndoImport, syncNow, t, user],
+  );
+
+  const handleBatchSyncAll = useCallback(
+    async (
+      overrideDays?: PluggySyncRangeDays,
+      options?: {
+        accountsOverride?: PluggyAccountSummary[];
+        itemsOverride?: PluggyItemSummary[];
+        storedItemsOverride?: StoredPluggyItem[];
+        autoCommit?: boolean;
+      },
+    ) => {
+      const targetAllAccounts = options?.accountsOverride ?? accounts;
+      const targetItems = options?.itemsOverride ?? syncedItems;
+      const targetStoredItems = options?.storedItemsOverride ?? storedItems;
+      const dupInfo = options?.accountsOverride
+        ? detectDuplicatePluggyItems(targetItems, targetAllAccounts)
+        : duplicateInfo;
+      const dupSet = new Set(dupInfo.duplicateItemIds.map((id) => id.toLowerCase()));
+      const targetAccounts = targetAllAccounts.filter(
+        (acc) => !dupSet.has(acc.itemId.toLowerCase()),
+      );
+
+      if (!isOwner || fetchingRef.current || targetAccounts.length === 0) return;
+      const days = overrideDays ?? rangeDays;
+      const { dateFrom, dateTo } = computePluggyDateRange(days);
+
+      const bankNameMap = new Map<string, string>();
+      for (const entry of targetStoredItems) {
+        const idLower = entry.itemId.toLowerCase();
+        const synced = targetItems.find((it) => it.id.toLowerCase() === idLower);
+        const itemAccounts = targetAllAccounts.filter(
+          (acc) => acc.itemId.toLowerCase() === idLower,
+        );
+        bankNameMap.set(idLower, inferPluggyBankName(synced, itemAccounts, entry.nickname));
+      }
+
+      fetchingRef.current = true;
+      setPreviewMode('batch');
+      setSelectedAccount(null);
+      setSelectedCardId(null);
+      setSelectionOverrides({});
+      setRowTypeOverrides({});
+      setExpandFutureOverrides({});
+      setPreviewFilter('all');
+      setBatchFailedCount(0);
+      setBatchSkippedDupesCount(dupInfo.duplicateItemIds.length);
+      setBatchProgress({ done: 0, total: targetAccounts.length });
+      setIsBatchFetching(true);
+      setIsFetchingTx(true);
+      setStatusError(null);
+
+      try {
+        const refs = await loadImportedStatementRefs();
+        if (!mountedRef.current || !isOwnerRef.current) return;
+        setKnownRefs(refs);
+
+        let doneCount = 0;
+        let failCount = 0;
+
+        const results = await runWithConcurrency(
+          targetAccounts,
+          BATCH_FETCH_CONCURRENCY,
+          async (account): Promise<FetchedAccountBundle | null> => {
+            if (!mountedRef.current || !isOwnerRef.current) return null;
+            try {
+              const txRes = await fetchPluggyAccountTransactions({
+                accountId: account.id,
+                dateFrom,
+                dateTo,
+              });
+              const bankName =
+                bankNameMap.get(account.itemId.toLowerCase()) ??
+                inferPluggyBankName(null, [account]);
+              return {
+                account,
+                bankName,
+                cardId: suggestCreditCardForPluggyAccount(account, creditCards),
+                transactions: txRes.transactions,
+                truncated: txRes.truncated,
+              };
+            } catch {
+              failCount += 1;
+              return null;
+            } finally {
+              doneCount += 1;
+              if (mountedRef.current && isOwnerRef.current) {
+                setBatchProgress({ done: doneCount, total: targetAccounts.length });
+              }
+            }
+          },
+        );
+
+        if (!mountedRef.current || !isOwnerRef.current) return;
+        const validBundles = results.filter(
+          (entry): entry is FetchedAccountBundle => entry !== null,
+        );
+        setFetchedBundles(validBundles);
+        setBatchFailedCount(failCount);
+        if (validBundles.length === 0 && failCount > 0) {
+          setStatusError(t('pluggy.err_generic'));
+          return;
+        }
+
+        if (options?.autoCommit && validBundles.length > 0) {
+          const autoPreview = buildPluggyBatchPreview({
+            bundles: validBundles,
+            existingTransactions,
+            tags,
+            tagKeywords,
+            creditCards,
+            knownRefs: refs,
+            includePending,
+            defaultOutflowType,
+            previewMode: 'batch',
+          });
+          const selectedToImport = autoPreview.items.filter((row) => row.selected);
+          await commitSelectedPreviewRows(selectedToImport, true);
+        }
+      } catch (err) {
+        if (mountedRef.current && isOwnerRef.current) {
+          setFetchedBundles([]);
+          setStatusError(formatError(err));
+        }
+      } finally {
+        fetchingRef.current = false;
+        if (mountedRef.current) {
+          setBatchProgress(null);
+          setIsBatchFetching(false);
+          setIsFetchingTx(false);
+        }
+      }
+    },
+    [
+      accounts,
+      commitSelectedPreviewRows,
+      creditCards,
+      defaultOutflowType,
+      duplicateInfo,
+      existingTransactions,
+      formatError,
+      includePending,
+      isOwner,
+      rangeDays,
+      storedItems,
+      syncedItems,
+      t,
+      tagKeywords,
+      tags,
+    ],
+  );
+
   const handleSyncAll = useCallback(
-    async (itemsOverride?: StoredPluggyItem[]) => {
+    async (
+      itemsOverride?: StoredPluggyItem[],
+      options?: { autoImportTransactions?: boolean },
+    ) => {
       if (!isOwner || syncingRef.current) return;
       const targetItems = itemsOverride ?? storedItems;
       const ids = targetItems.map((entry) => entry.itemId);
@@ -392,6 +605,8 @@ export default function PluggyPassportScreen() {
       syncingRef.current = true;
       setIsSyncing(true);
       setStatusError(null);
+      let syncedResult: { items: PluggyItemSummary[]; accounts: PluggyAccountSummary[] } | null =
+        null;
       try {
         const res = await syncPluggyItems(ids);
         if (!mountedRef.current || !isOwnerRef.current) return;
@@ -401,6 +616,7 @@ export default function PluggyPassportScreen() {
         setIsShowingCachedSnapshot(false);
         setServerConfigured(true);
         await persistSnapshot(res.items, res.accounts, targetItems, res.syncedAt);
+        syncedResult = { items: res.items, accounts: res.accounts };
       } catch (err) {
         if (mountedRef.current && isOwnerRef.current) {
           setStatusError(formatError(err));
@@ -411,8 +627,23 @@ export default function PluggyPassportScreen() {
           setIsSyncing(false);
         }
       }
+
+      if (
+        options?.autoImportTransactions &&
+        syncedResult &&
+        syncedResult.accounts.length > 0 &&
+        mountedRef.current &&
+        isOwnerRef.current
+      ) {
+        await handleBatchSyncAll(undefined, {
+          accountsOverride: syncedResult.accounts,
+          itemsOverride: syncedResult.items,
+          storedItemsOverride: targetItems,
+          autoCommit: true,
+        });
+      }
     },
-    [formatError, isOwner, persistSnapshot, storedItems],
+    [formatError, handleBatchSyncAll, isOwner, persistSnapshot, storedItems],
   );
 
   const handleAddItem = useCallback(async () => {
@@ -442,7 +673,7 @@ export default function PluggyPassportScreen() {
     setNicknameInput('');
     await saveStoredPluggyItems(nextItems);
     if (serverConfigured) {
-      void handleSyncAll(nextItems);
+      void handleSyncAll(nextItems, { autoImportTransactions: true });
     }
   }, [handleSyncAll, itemIdInput, nicknameInput, serverConfigured, storedItems, t]);
 
@@ -489,7 +720,7 @@ export default function PluggyPassportScreen() {
     setStoredItems(merged);
     await saveStoredPluggyItems(merged);
     if (merged.length > 0 && serverConfigured) {
-      void handleSyncAll(merged);
+      void handleSyncAll(merged, { autoImportTransactions: true });
     }
   }, [handleSyncAll, serverConfigured, serverDefaultItemIds, storedItems]);
 
@@ -567,285 +798,39 @@ export default function PluggyPassportScreen() {
     return () => clearTimeout(timer);
   }, [accounts, authLoading, handlePullTransactions, isOwner, requestedAccountId]);
 
-  const handleBatchSyncAll = useCallback(
-    async (overrideDays?: PluggySyncRangeDays) => {
-      if (!isOwner || fetchingRef.current || nonDuplicateAccounts.length === 0) return;
-      const days = overrideDays ?? rangeDays;
-      const { dateFrom, dateTo } = computePluggyDateRange(days);
-
-      fetchingRef.current = true;
-      setPreviewMode('batch');
-      setSelectedAccount(null);
-      setSelectedCardId(null);
-      setSelectionOverrides({});
-      setRowTypeOverrides({});
-      setExpandFutureOverrides({});
-      setPreviewFilter('all');
-      setBatchFailedCount(0);
-      setBatchSkippedDupesCount(duplicateInfo.duplicateItemIds.length);
-      setBatchProgress({ done: 0, total: nonDuplicateAccounts.length });
-      setIsBatchFetching(true);
-      setIsFetchingTx(true);
-      setStatusError(null);
-
-      try {
-        const refs = await loadImportedStatementRefs();
-        if (!mountedRef.current || !isOwnerRef.current) return;
-        setKnownRefs(refs);
-
-        let doneCount = 0;
-        let failCount = 0;
-
-        const results = await runWithConcurrency(
-          nonDuplicateAccounts,
-          BATCH_FETCH_CONCURRENCY,
-          async (account): Promise<FetchedAccountBundle | null> => {
-            if (!mountedRef.current || !isOwnerRef.current) return null;
-            try {
-              const txRes = await fetchPluggyAccountTransactions({
-                accountId: account.id,
-                dateFrom,
-                dateTo,
-              });
-              const bankName =
-                inferredBankByItemId.get(account.itemId.toLowerCase()) ??
-                inferPluggyBankName(null, [account]);
-              return {
-                account,
-                bankName,
-                cardId: suggestCreditCardForPluggyAccount(account, creditCards),
-                transactions: txRes.transactions,
-                truncated: txRes.truncated,
-              };
-            } catch {
-              failCount += 1;
-              return null;
-            } finally {
-              doneCount += 1;
-              if (mountedRef.current && isOwnerRef.current) {
-                setBatchProgress({ done: doneCount, total: nonDuplicateAccounts.length });
-              }
-            }
-          },
-        );
-
-        if (!mountedRef.current || !isOwnerRef.current) return;
-        const validBundles = results.filter(
-          (entry): entry is FetchedAccountBundle => entry !== null,
-        );
-        setFetchedBundles(validBundles);
-        setBatchFailedCount(failCount);
-        if (validBundles.length === 0 && failCount > 0) {
-          setStatusError(t('pluggy.err_generic'));
-        }
-      } catch (err) {
-        if (mountedRef.current && isOwnerRef.current) {
-          setFetchedBundles([]);
-          setStatusError(formatError(err));
-        }
-      } finally {
-        fetchingRef.current = false;
-        if (mountedRef.current) {
-          setBatchProgress(null);
-          setIsBatchFetching(false);
-          setIsFetchingTx(false);
-        }
-      }
-    },
+  const previewData = useMemo(
+    () =>
+      buildPluggyBatchPreview({
+        bundles: fetchedBundles,
+        existingTransactions,
+        tags,
+        tagKeywords,
+        creditCards,
+        knownRefs,
+        includePending,
+        defaultOutflowType,
+        previewMode,
+        selectedCardId,
+        selectionOverrides,
+        rowTypeOverrides,
+        expandFutureOverrides,
+      }),
     [
       creditCards,
-      duplicateInfo.duplicateItemIds.length,
-      formatError,
-      inferredBankByItemId,
-      isOwner,
-      nonDuplicateAccounts,
-      rangeDays,
-      t,
+      defaultOutflowType,
+      existingTransactions,
+      expandFutureOverrides,
+      fetchedBundles,
+      includePending,
+      knownRefs,
+      previewMode,
+      rowTypeOverrides,
+      selectedCardId,
+      selectionOverrides,
+      tagKeywords,
+      tags,
     ],
   );
-
-  const previewData = useMemo(() => {
-    if (fetchedBundles.length === 0) {
-      return {
-        items: [] as SmartPreviewItem[],
-        skippedCount: 0,
-        pendingSkippedCount: 0,
-        truncated: false,
-        shieldedCount: 0,
-        feeAlertCount: 0,
-      };
-    }
-
-    let skippedCount = 0;
-    let pendingSkippedCount = 0;
-    let truncated = false;
-
-    const draftItems: Omit<SmartPreviewItem, 'isMirrorPair' | 'isShielded'>[] = [];
-    const seenExternalIdsAcrossBundles = new Set<string>();
-
-    for (const bundle of fetchedBundles) {
-      if (bundle.truncated) truncated = true;
-      const effectiveCardId =
-        previewMode === 'single' && bundle.account.type === 'CREDIT'
-          ? selectedCardId
-          : bundle.cardId;
-
-      const mapped = mapPluggyTransactionsToStatementResult(
-        bundle.account,
-        bundle.transactions,
-        {
-          includePending,
-          defaultOutflowType,
-          creditCardId: effectiveCardId,
-        },
-      );
-
-      skippedCount += mapped.result.skipped.length;
-      pendingSkippedCount += mapped.pendingSkippedCount;
-
-      const expandedRefs: Record<string, string> = { ...knownRefs };
-      for (const [primary, fallback] of Object.entries(mapped.fallbackExternalIds)) {
-        if (!expandedRefs[primary] && knownRefs[fallback]) {
-          expandedRefs[primary] = knownRefs[fallback];
-        }
-      }
-
-      const enrichedRows = mapped.result.rows.map((row) => {
-        const mappedTagName = resolvePluggyCategoryHintToTagName(row.categoryHint, tags);
-        return mappedTagName ? { ...row, categoryHint: mappedTagName } : row;
-      });
-
-      const { items } = buildBankImportPreview(
-        { ...mapped.result, rows: enrichedRows },
-        {
-          existingTransactions,
-          tags,
-          tagKeywords,
-          creditCards,
-          defaultOutflowType,
-          knownExternalIdToTxId: expandedRefs,
-        },
-      );
-
-      items.forEach((item, idx) => {
-        const sourceRow = enrichedRows[idx];
-        const rawTx = sourceRow ? bundle.transactions[sourceRow.rowIndex] : undefined;
-        const classification: PluggyTxClassification = rawTx
-          ? classifyPluggyTransaction(rawTx)
-          : {
-              isSamePersonTransfer: false,
-              isBankFeeAlert: false,
-              feeKind: null,
-              isYieldOrRedemption: false,
-            };
-
-        const uniqueKey = `${bundle.account.id}:${item.key}`;
-        let isDuplicate = item.isDuplicate;
-        let duplicateReason = item.duplicateReason;
-
-        if (!isDuplicate && item.externalId) {
-          if (seenExternalIdsAcrossBundles.has(item.externalId)) {
-            isDuplicate = true;
-            duplicateReason = 'intra_file';
-          } else {
-            seenExternalIdsAcrossBundles.add(item.externalId);
-          }
-        }
-
-        const overriddenType =
-          item.direction === 'outflow' ? (rowTypeOverrides[uniqueKey] ?? item.type) : item.type;
-
-        const cardId =
-          overriddenType === 'credit'
-            ? bundle.account.type === 'CREDIT'
-              ? effectiveCardId
-              : (item.cardId ??
-                selectedCardId ??
-                (creditCards.length === 1 ? creditCards[0].id : null))
-            : null;
-
-        const defaultExpandFuture = Boolean(
-          item.expandFutureInstallments ??
-            (typeof item.installmentNumber === 'number' &&
-              typeof item.totalInstallments === 'number' &&
-              item.installmentNumber < item.totalInstallments),
-        );
-        const expandFutureInstallments =
-          expandFutureOverrides[uniqueKey] !== undefined
-            ? expandFutureOverrides[uniqueKey]
-            : defaultExpandFuture;
-
-        draftItems.push({
-          ...item,
-          key: uniqueKey,
-          type: overriddenType,
-          isDuplicate,
-          duplicateReason,
-          cardId,
-          expandFutureInstallments,
-          accountId: bundle.account.id,
-          inferredBankName: bundle.bankName,
-          classification,
-        });
-      });
-    }
-
-    const mirrorKeySet = detectCrossAccountMirrorPairs(
-      draftItems.map((row) => ({
-        key: row.key,
-        accountId: row.accountId,
-        dateYmd: row.dateYmd,
-        amount: row.amount,
-        direction: row.direction,
-        externalId: row.externalId,
-      })),
-    );
-
-    let shieldedCount = 0;
-    let feeAlertCount = 0;
-
-    const finalItems: SmartPreviewItem[] = draftItems.map((row) => {
-      const isMirrorPair = mirrorKeySet.has(row.key);
-      const isShielded = row.classification.isSamePersonTransfer || isMirrorPair;
-      if (isShielded) shieldedCount += 1;
-      if (row.classification.isBankFeeAlert) feeAlertCount += 1;
-
-      const defaultSelected = !row.isDuplicate && !row.isBillPayment && !isShielded;
-      const override = selectionOverrides[row.key];
-
-      return {
-        ...row,
-        isMirrorPair,
-        isShielded,
-        selected: override !== undefined ? override : defaultSelected,
-      };
-    });
-
-    finalItems.sort((a, b) => b.dateYmd.localeCompare(a.dateYmd));
-
-    return {
-      items: finalItems,
-      skippedCount,
-      pendingSkippedCount,
-      truncated,
-      shieldedCount,
-      feeAlertCount,
-    };
-  }, [
-    creditCards,
-    defaultOutflowType,
-    existingTransactions,
-    expandFutureOverrides,
-    fetchedBundles,
-    includePending,
-    knownRefs,
-    previewMode,
-    rowTypeOverrides,
-    selectedCardId,
-    selectionOverrides,
-    tagKeywords,
-    tags,
-  ]);
 
   const previewItems = previewData.items;
 
@@ -887,127 +872,10 @@ export default function PluggyPassportScreen() {
     setSelectionOverrides(next);
   }, [previewItems, summary.selectedCount]);
 
-  const handleUndoImport = useCallback(
-    async (ids: string[]) => {
-      try {
-        await softDeleteTransactions(ids);
-        if (user) void syncNow();
-        showToast({ message: t('pluggy.toast_undone') });
-      } catch {
-        showToast({ message: t('common.error') });
-      }
-    },
-    [syncNow, t, user],
-  );
-
   const handleCommit = useCallback(async () => {
-    if (importingRef.current) return;
     const selectedRows = previewItems.filter((item) => item.selected);
-    if (selectedRows.length === 0) return;
-
-    importingRef.current = true;
-    setIsImporting(true);
-    setStatusError(null);
-    try {
-      const result = await commitBankImport(
-        selectedRows.map((item) => {
-          const hasInstallment =
-            typeof item.installmentNumber === 'number' &&
-            typeof item.totalInstallments === 'number' &&
-            item.totalInstallments >= 2;
-
-          const shouldProjectFuture =
-            hasInstallment &&
-            Boolean(item.expandFutureInstallments) &&
-            (item.installmentNumber as number) < (item.totalInstallments as number);
-
-          const projectedFutureRows = shouldProjectFuture
-            ? buildRemainingInstallmentProjections({
-                info: {
-                  installmentNumber: item.installmentNumber as number,
-                  totalInstallments: item.totalInstallments as number,
-                  baseDescription:
-                    stripPluggyInstallmentCues(item.description) || item.description,
-                },
-                currentDateYmd: item.dateYmd,
-                perInstallmentAmount: item.amount,
-                groupId: item.reconcileGroupId ?? '',
-                existingTransactions,
-              }).map((proj) => ({
-                dateYmd: proj.dateYmd,
-                amount: proj.amount,
-                description: proj.description,
-                installmentIndex: proj.installmentIndex,
-                installmentTotal: proj.installmentTotal,
-              }))
-            : undefined;
-
-          return {
-            dateYmd: item.dateYmd,
-            amount: item.amount,
-            type: item.type as Transaction['type'],
-            description: item.description,
-            tagId: item.tagId,
-            cardId: item.type === 'credit' ? item.cardId : null,
-            externalId: item.externalId,
-            installmentGroupId: item.reconcileGroupId ?? null,
-            installmentGroupKey: hasInstallment ? (item.installmentGroupKey ?? null) : null,
-            installmentIndex: hasInstallment ? item.installmentNumber : null,
-            installmentTotal: hasInstallment ? item.totalInstallments : null,
-            reconcileTargetId: item.reconcileTargetId ?? null,
-            projectedFutureRows,
-          };
-        }),
-        { userId: user?.id ?? null },
-      );
-
-      const updatedRefs = await loadImportedStatementRefs();
-      setKnownRefs(updatedRefs);
-      setSelectionOverrides({});
-      setRowTypeOverrides({});
-      setExpandFutureOverrides({});
-      if (user) void syncNow();
-
-      let msg: string;
-      if (result.insertedCount > 0 && result.updatedCount > 0) {
-        msg = interpolate(t('pluggy_inst.toast_imported_and_updated'), {
-          inserted: result.insertedCount,
-          updated: result.updatedCount,
-        });
-      } else if (result.updatedCount > 0) {
-        msg =
-          result.updatedCount === 1
-            ? t('pluggy_inst.toast_updated_one')
-            : interpolate(t('pluggy_inst.toast_updated'), { count: result.updatedCount });
-      } else {
-        msg =
-          result.insertedCount === 1
-            ? t('pluggy.toast_imported_one')
-            : interpolate(t('pluggy.toast_imported'), { count: result.insertedCount });
-      }
-
-      if (result.insertedIds.length > 0) {
-        showToast({
-          message: msg,
-          actionLabel: t('toast.undo'),
-          durationMs: 7000,
-          onAction: () => {
-            void handleUndoImport(result.insertedIds);
-          },
-        });
-      } else if (result.updatedCount > 0) {
-        showToast({
-          message: msg,
-          durationMs: 5000,
-        });
-      }
-    } catch {
-      setStatusError(t('pluggy.err_generic'));
-    } finally {
-      importingRef.current = false;
-      setIsImporting(false);
-    }
-  }, [existingTransactions, handleUndoImport, previewItems, syncNow, t, user]);
+    await commitSelectedPreviewRows(selectedRows, false);
+  }, [commitSelectedPreviewRows, previewItems]);
 
   // Strict owner gate before rendering any private UI.
   if (authLoading) {
@@ -1081,7 +949,7 @@ export default function PluggyPassportScreen() {
           accessibilityRole="button"
           accessibilityLabel={t('pluggy.sync_all')}
           disabled={isSyncing || storedItems.length === 0 || serverConfigured === false}
-          onPress={() => void handleSyncAll()}
+          onPress={() => void handleSyncAll(undefined, { autoImportTransactions: true })}
           style={[styles.iconBtn, { opacity: storedItems.length === 0 ? 0.4 : 1 }]}
         >
           {isSyncing ? (
@@ -1241,7 +1109,7 @@ export default function PluggyPassportScreen() {
             <Pressable
               accessibilityRole="button"
               disabled={isBatchFetching || isFetchingTx || nonDuplicateAccounts.length === 0 || serverConfigured === false}
-              onPress={() => void handleBatchSyncAll()}
+              onPress={() => void handleBatchSyncAll(undefined, { autoCommit: true })}
               style={[
                 styles.primaryBtn,
                 {

@@ -1751,6 +1751,7 @@ export const translations = {
     'pluggy_inst.type_credit': 'Crédito',
     'pluggy_inst.type_switch_a11y': 'Alterar tipo de saída para {type}',
     'pluggy_inst.toast_imported_and_updated': '{inserted} importado(s) · {updated} atualizado(s)',
+    'pluggy_inst.toast_nothing_new': 'Tudo sincronizado — nenhum lançamento novo no período.',
     'pluggy_inst.toast_updated_one': '1 parcela projetada atualizada',
     'pluggy_inst.toast_updated': '{count} parcelas projetadas atualizadas',
     // Pluggy Drift Strip & Card Pull CTA
@@ -3529,6 +3530,7 @@ export const translations = {
     'pluggy_inst.type_credit': 'Credit',
     'pluggy_inst.type_switch_a11y': 'Switch outflow type to {type}',
     'pluggy_inst.toast_imported_and_updated': '{inserted} imported · {updated} updated',
+    'pluggy_inst.toast_nothing_new': 'All synced — no new transactions in this range.',
     'pluggy_inst.toast_updated_one': '1 projected installment updated',
     'pluggy_inst.toast_updated': '{count} projected installments updated',
     // Pluggy Drift Strip & Card Pull CTA

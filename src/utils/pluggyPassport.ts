@@ -10,7 +10,7 @@ import { extractPluggyInstallmentInfo } from './pluggyInstallments';
 
 export const PLUGGY_ITEMS_CONFIG_KEY = 'pluggy_passport_items_v1';
 export const MAX_PLUGGY_ITEMS = 5;
-export const PLUGGY_SYNC_RANGE_OPTIONS = [7, 30, 60, 90] as const;
+export const PLUGGY_SYNC_RANGE_OPTIONS = [7, 30, 60, 90, 365] as const;
 export type PluggySyncRangeDays = (typeof PLUGGY_SYNC_RANGE_OPTIONS)[number];
 
 export interface StoredPluggyItem {
