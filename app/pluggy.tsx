@@ -154,7 +154,7 @@ export default function PluggyPassportScreen() {
   const { colors, isDark } = useAppTheme();
   const { user, loading: authLoading, syncNow } = useAuth();
   const { language, t } = useLanguage();
-  const { formatMoney } = usePrivacy();
+  const { hideBalances, formatMoney } = usePrivacy();
   const { transactions: existingTransactions, tags, tagKeywords, creditCards } = useFinanceData();
 
   const isOwner = useMemo(() => isPluggyPassportOwner(user), [user]);
@@ -1105,7 +1105,7 @@ export default function PluggyPassportScreen() {
                   {t('pluggy_smart.totals_credit_limit')}
                 </Text>
                 <Text
-                  style={[styles.totalValue, { color: okColor }]}
+                  style={[styles.totalValue, { color: hideBalances ? colors.textPrimary : okColor }]}
                   accessibilityLabel={`${t('pluggy_smart.totals_credit_limit')}, ${formatMoney(activeTotals.totalAvailableCreditLimit, language)}`}
                 >
                   {formatMoney(activeTotals.totalAvailableCreditLimit, language)}
@@ -1481,8 +1481,8 @@ export default function PluggyPassportScreen() {
 
             {previewData.feeAlertCount > 0 ? (
               <View style={[styles.noticeRow, { marginTop: 4 }]}>
-                <AlertTriangle size={14} color={warnColor} />
-                <Text style={[styles.metaText, { color: warnColor }]}>
+                <AlertTriangle size={14} color={hideBalances ? colors.textSecondary : warnColor} />
+                <Text style={[styles.metaText, { color: hideBalances ? colors.textSecondary : warnColor }]}>
                   {interpolate(t('pluggy_smart.fee_summary'), {
                     count: previewData.feeAlertCount,
                   })}
@@ -1714,7 +1714,14 @@ export default function PluggyPassportScreen() {
               <View style={styles.previewList}>
                 {filteredPreview.map((item) => {
                   const amountText = formatMoney(item.amount, language);
-                  const amountColor = item.direction === 'inflow' ? okColor : colors.textPrimary;
+                  const signedAmountText = hideBalances
+                    ? amountText
+                    : `${item.direction === 'inflow' ? '+' : '-'}${amountText}`;
+                  const amountColor = hideBalances
+                    ? colors.textPrimary
+                    : item.direction === 'inflow'
+                      ? okColor
+                      : colors.textPrimary;
                   const tagTone = item.tagColor
                     ? ensureBadgeTextTone(item.tagColor, colors.cardBg, isDark)
                     : colors.textSecondary;
@@ -1732,13 +1739,13 @@ export default function PluggyPassportScreen() {
                       key={item.key}
                       accessibilityRole="checkbox"
                       accessibilityState={{ checked: item.selected }}
-                      accessibilityLabel={`${item.description}, ${item.direction === 'inflow' ? '+' : '-'}${amountText}`}
+                      accessibilityLabel={`${item.description}, ${signedAmountText}`}
                       onPress={() => handleToggleRow(item.key, item.selected)}
                       style={[
                         styles.previewRow,
                         {
                           borderBottomColor: colors.border,
-                          opacity: item.isDuplicate || item.isShielded ? 0.66 : 1,
+                          opacity: item.isDuplicate || item.isShielded ? 0.84 : 1,
                         },
                       ]}
                     >
@@ -1814,13 +1821,25 @@ export default function PluggyPassportScreen() {
                                 style={[
                                   styles.pill,
                                   {
-                                    backgroundColor: hexToRgba(warnBase, 0.14),
-                                    borderColor: hexToRgba(warnBase, 0.35),
+                                    backgroundColor: hideBalances
+                                      ? colors.surface
+                                      : hexToRgba(warnBase, 0.14),
+                                    borderColor: hideBalances
+                                      ? colors.border
+                                      : hexToRgba(warnBase, 0.35),
                                   },
                                 ]}
                               >
-                                <AlertTriangle size={11} color={warnPillColor} />
-                                <Text style={[styles.pillText, { color: warnPillColor }]}>
+                                <AlertTriangle
+                                  size={11}
+                                  color={hideBalances ? colors.textSecondary : warnPillColor}
+                                />
+                                <Text
+                                  style={[
+                                    styles.pillText,
+                                    { color: hideBalances ? colors.textSecondary : warnPillColor },
+                                  ]}
+                                >
                                   {feeLabel}
                                 </Text>
                               </View>
@@ -1830,12 +1849,21 @@ export default function PluggyPassportScreen() {
                                 style={[
                                   styles.pill,
                                   {
-                                    backgroundColor: hexToRgba(okBase, 0.12),
-                                    borderColor: hexToRgba(okBase, 0.3),
+                                    backgroundColor: hideBalances
+                                      ? colors.surface
+                                      : hexToRgba(okBase, 0.12),
+                                    borderColor: hideBalances
+                                      ? colors.border
+                                      : hexToRgba(okBase, 0.3),
                                   },
                                 ]}
                               >
-                                <Text style={[styles.pillText, { color: okPillColor }]}>
+                                <Text
+                                  style={[
+                                    styles.pillText,
+                                    { color: hideBalances ? colors.textSecondary : okPillColor },
+                                  ]}
+                                >
                                   {t('pluggy_smart.badge_yield')}
                                 </Text>
                               </View>
@@ -1845,9 +1873,9 @@ export default function PluggyPassportScreen() {
                       </View>
                       <Text
                         style={[styles.previewAmount, { color: amountColor }]}
-                        accessibilityLabel={`${item.description}, ${item.direction === 'inflow' ? '+' : '-'}${amountText}`}
+                        accessibilityLabel={`${item.description}, ${signedAmountText}`}
                       >
-                        {item.direction === 'inflow' ? `+${amountText}` : `-${amountText}`}
+                        {signedAmountText}
                       </Text>
                     </Pressable>
                   );
