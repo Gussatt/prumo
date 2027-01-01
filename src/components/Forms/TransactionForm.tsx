@@ -39,12 +39,18 @@ import { ResponsiveModal } from '../ui/ResponsiveModal';
 import { showToast } from '../ui/ToastHost';
 import { CalendarPicker } from './CalendarPicker';
 import { QuickTemplatesStrip } from './QuickTemplatesStrip';
+import { ReceiptImageUploadButton } from './ReceiptImageUploadButton';
 import { BillSplitSection, getSplitErrorMessage, useBillSplit } from './BillSplitSection';
 import { getContrastOnHex } from '../../utils/color';
 import { formatAmountDigits } from '../../utils/format';
 import { toDateKey, toLocalNoonDate } from '../../utils/dateKey';
 import { interpolate } from '../../utils/interpolate';
 import { computeRecentPresets } from '../../utils/recentPresets';
+import {
+  resolveTagAndCard,
+  type ExtractedPurchaseItem,
+} from '../../utils/telegramReceipt';
+import type { ReceiptVisionSuccess } from '../../services/receiptVision';
 import {
   MAX_QUICK_TEMPLATES,
   QUICK_TEMPLATES_CONFIG_KEY,
@@ -193,6 +199,74 @@ export const TransactionForm: React.FC<Props> = ({
     cards,
     t,
   });
+
+  const [visionItems, setVisionItems] = useState<ExtractedPurchaseItem[]>([]);
+  const [selectedVisionIdx, setSelectedVisionIdx] = useState<number>(0);
+  const [prevInitialData, setPrevInitialData] = useState(initialData);
+
+  if (initialData !== prevInitialData) {
+    setPrevInitialData(initialData);
+    if (visionItems.length > 0) setVisionItems([]);
+    if (selectedVisionIdx !== 0) setSelectedVisionIdx(0);
+  }
+
+  const applyVisionItem = useCallback(
+    (item: ExtractedPurchaseItem, index: number) => {
+      const resolved = resolveTagAndCard(item, {
+        tags,
+        tagKeywords,
+        creditCards: cards,
+      });
+      const hasInstallments = Boolean(item.installments && item.installments >= 2);
+      const effectiveType: TransactionType =
+        hasInstallments && resolved.resolvedType !== 'expense' && resolved.resolvedType !== 'credit'
+          ? 'credit'
+          : resolved.resolvedType;
+      applyPreset({
+        key: `vision-receipt-${index}`,
+        description: item.description,
+        amount: item.amount,
+        type: effectiveType,
+        tagId: resolved.tagId ?? '',
+        cardId: resolved.cardId ?? null,
+        count: 1,
+        lastDate: item.date,
+      });
+      setPickerDate(toLocalNoonDate(item.date));
+      if (hasInstallments && item.installments) {
+        setIsInstallment(true);
+        setIsRecurring(false);
+        setInstallmentCount(item.installments);
+      } else {
+        setIsInstallment(false);
+        setInstallmentCount(2);
+      }
+      setSelectedVisionIdx(index);
+    },
+    [
+      applyPreset,
+      cards,
+      setInstallmentCount,
+      setIsInstallment,
+      setIsRecurring,
+      setPickerDate,
+      tagKeywords,
+      tags,
+    ],
+  );
+
+  const handleApplyVisionReceipt = useCallback(
+    (result: ReceiptVisionSuccess) => {
+      if (!result.items.length) return;
+      applyVisionItem(result.items[0], 0);
+      if (result.items.length >= 2) {
+        setVisionItems(result.items);
+      } else {
+        setVisionItems([]);
+      }
+    },
+    [applyVisionItem],
+  );
 
   const [activeModal, setActiveModal] = useState<
     'card' | 'date' | 'repeat' | 'tags' | 'until' | null
@@ -465,6 +539,98 @@ export const TransactionForm: React.FC<Props> = ({
             );
           })}
         </ScrollView>
+
+        {/* AI Vision Receipt Capture + Multi-Item Picker (Add mode) */}
+        {!initialData?.id && (
+          <View style={styles.visionSection}>
+            <ReceiptImageUploadButton
+              compact
+              defaultType={type}
+              tags={tags}
+              creditCards={cards}
+              onExtracted={handleApplyVisionReceipt}
+            />
+            {visionItems.length >= 2 && (
+              <View
+                style={[
+                  styles.visionPickerCard,
+                  {
+                    backgroundColor: colors.surface,
+                    borderColor: colors.border,
+                  },
+                ]}
+              >
+                <View style={styles.visionPickerHeader}>
+                  <Text style={[styles.visionPickerTitle, { color: colors.textPrimary }]}>
+                    {interpolate(t('menu_ia.receipt_items_title'), { count: visionItems.length })}
+                  </Text>
+                  <Pressable
+                    onPress={() => {
+                      setVisionItems([]);
+                      setSelectedVisionIdx(0);
+                    }}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('common.close')}
+                    style={styles.visionPickerDismissBtn}
+                  >
+                    <X size={18} color={colors.textSecondary} />
+                  </Pressable>
+                </View>
+                <View style={styles.visionPickerList}>
+                  {visionItems.map((item, idx) => {
+                    const isSelected = idx === selectedVisionIdx;
+                    const formattedAmount = formatMoney(item.amount, language);
+                    return (
+                      <Pressable
+                        key={`${item.description}-${item.amount}-${idx}`}
+                        onPress={() => applyVisionItem(item, idx)}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: isSelected }}
+                        accessibilityLabel={`${item.description}, ${formattedAmount}`}
+                        style={({ pressed }) => [
+                          styles.visionPickerRow,
+                          {
+                            backgroundColor: isSelected ? colors.cardBg : 'transparent',
+                            borderColor: isSelected ? colors.brand : colors.border,
+                            opacity: pressed ? 0.78 : 1,
+                          },
+                        ]}
+                      >
+                        <View style={styles.visionPickerRowLeft}>
+                          <Text
+                            numberOfLines={1}
+                            style={[styles.visionPickerRowDesc, { color: colors.textPrimary }]}
+                          >
+                            {item.description}
+                          </Text>
+                          {item.installments && item.installments >= 2 ? (
+                            <Text
+                              style={[styles.visionPickerRowMeta, { color: colors.textSecondary }]}
+                            >
+                              {item.installments}x
+                            </Text>
+                          ) : null}
+                        </View>
+                        <View style={styles.visionPickerRowRight}>
+                          <Text
+                            style={[
+                              styles.visionPickerRowAmount,
+                              { color: isSelected ? colors.brandText : colors.textPrimary },
+                            ]}
+                          >
+                            {formattedAmount}
+                          </Text>
+                          {isSelected && <Check size={16} color={colors.brandText} />}
+                        </View>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
+          </View>
+        )}
 
         {/* Pinned Quick Templates (Add mode) */}
         {!initialData?.id && (
@@ -1284,4 +1450,75 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   installmentPreview: { fontSize: 13, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  visionSection: {
+    marginBottom: 14,
+    gap: 10,
+  },
+  visionPickerCard: {
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 12,
+    gap: 8,
+  },
+  visionPickerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  visionPickerTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    flex: 1,
+  },
+  visionPickerDismissBtn: {
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: -8,
+    marginVertical: -10,
+  },
+  visionPickerList: {
+    gap: 6,
+  },
+  visionPickerRow: {
+    minHeight: 44,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  visionPickerRowLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minWidth: 0,
+  },
+  visionPickerRowDesc: {
+    fontSize: 14,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  visionPickerRowMeta: {
+    fontSize: 12,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  visionPickerRowRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  visionPickerRowAmount: {
+    fontSize: 14,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
 });

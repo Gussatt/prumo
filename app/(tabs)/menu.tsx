@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -19,9 +19,12 @@ import {
   User,
   Upload,
   Check,
+  ChevronDown,
   ChevronRight,
   AlertTriangle,
   ShieldCheck,
+  Eye,
+  EyeOff,
   X,
 } from 'lucide-react-native';
 import { ThemeSchemePicker } from '../../src/components/ui/ThemeSchemePicker';
@@ -40,6 +43,7 @@ import {
 import { useAppTheme } from '../../src/styles/theme';
 import { useTheme } from '../../src/context/ThemeContext';
 import { useLanguage } from '../../src/context/LanguageContext';
+import { usePrivacy } from '../../src/context/PrivacyContext';
 import { useAuth } from '../../src/context/AuthContext';
 import { useFinanceData } from '../../src/context/FinanceDataContext';
 import {
@@ -165,6 +169,7 @@ export default function MenuScreen() {
   const successColor = isDark ? colors.greenDark : colors.green;
   const { toggleTheme } = useTheme();
   const { language, setLanguage, t } = useLanguage();
+  const { hideBalances, setHideBalances } = usePrivacy();
   const {
     user,
     rememberMe,
@@ -196,6 +201,14 @@ export default function MenuScreen() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const isDesktop = width >= 900;
+  const [isAdvancedExpanded, setIsAdvancedExpanded] = useState<boolean>(isDesktop);
+  const prevIsDesktopRef = useRef<boolean>(isDesktop);
+  useEffect(() => {
+    if (prevIsDesktopRef.current !== isDesktop) {
+      prevIsDesktopRef.current = isDesktop;
+      setIsAdvancedExpanded(isDesktop);
+    }
+  }, [isDesktop]);
 
   const config = useSQL<{ key: string; value: string }>(
     'SELECT * FROM config WHERE deleted_at IS NULL'
@@ -697,8 +710,9 @@ export default function MenuScreen() {
             )}
           </View>
 
+          {/* Tier 1: Dia a dia (Daily Finance) */}
           <Text style={[styles.sectionTitle, { color: colors.textSecondary, marginTop: 24 }]}>
-            {t('menu.settings_section')}
+            {t('menu_ia.tier_daily')}
           </Text>
           <View
             style={[
@@ -706,65 +720,19 @@ export default function MenuScreen() {
               { backgroundColor: colors.cardBg },
             ]}
           >
-            <SettingItem
-              vividIcon="onboarding"
-              label={t('menu.onboarding')}
-              value={t('menu.onboarding_sub')}
-              onClick={() => {
-                emitOpenOnboarding(1);
-                router.navigate('/');
-              }}
-            />
-            <SettingItem
-              vividIcon="daily_prediction"
-              label={t('menu.daily_prediction')}
-              onClick={() => router.push('/daily-calculation')}
-            />
+            {isPluggyPassportOwner(user) ? (
+              <SettingItem
+                vividIcon="pluggy"
+                label={t('pluggy.menu_label')}
+                value={t('pluggy.menu_sub')}
+                onClick={() => router.push('/pluggy')}
+              />
+            ) : null}
             <SettingItem
               vividIcon="credit_cards"
               label={t('menu.credit_cards')}
               value={t('menu.credit_cards_sub')}
               onClick={() => router.push('/credit-cards')}
-            />
-            <SettingItem
-              vividIcon="ai_chat"
-              label={t('aiChat.menu_label')}
-              value={t('aiChat.menu_sub')}
-              onClick={() => router.push('/ai-chat')}
-            />
-            <SettingItem
-              vividIcon="telegram"
-              label={t('menu.telegram')}
-              value={t('menu.telegram_sub')}
-              onClick={() => router.push('/telegram')}
-            />
-            <SettingItem
-              vividIcon="mcp"
-              label={t('mcp.menu_label')}
-              value={t('mcp.menu_sub')}
-              onClick={() => router.push('/mcp')}
-            />
-            {isPluggyPassportOwner(user) ? (
-              <>
-                <SettingItem
-                  vividIcon="pluggy"
-                  label={t('pluggy.menu_label')}
-                  value={t('pluggy.menu_sub')}
-                  onClick={() => router.push('/pluggy')}
-                />
-                <SettingItem
-                  vividIcon="safe_spend"
-                  label={t('pluggy_port.menu_label')}
-                  value={t('pluggy_port.menu_sub')}
-                  onClick={() => router.push('/pluggy-portfolio')}
-                />
-              </>
-            ) : null}
-            <SettingItem
-              vividIcon="annual_report"
-              label={t('menu.annual_report')}
-              value={t('menu.annual_report_sub')}
-              onClick={() => router.push('/annual-report')}
             />
             <SettingItem
               vividIcon="recurring"
@@ -773,6 +741,74 @@ export default function MenuScreen() {
               color={colors.brandText}
               onClick={() => router.push('/recurring')}
             />
+            <SettingItem
+              vividIcon="bill_check"
+              label={t('menu_ia.transactions_label')}
+              value={t('menu_ia.transactions_sub')}
+              onClick={() => router.push('/transactions')}
+            />
+            <SettingItem
+              vividIcon="ai_chat"
+              label={t('aiChat.menu_label')}
+              value={t('aiChat.menu_sub')}
+              onClick={() => router.push('/ai-chat')}
+              isLast
+            />
+          </View>
+
+          {/* Tier 2: Planejamento & Relatórios (Insights & Planning) */}
+          <Text style={[styles.sectionTitle, { color: colors.textSecondary, marginTop: 24 }]}>
+            {t('menu_ia.tier_insights')}
+          </Text>
+          <View
+            style={[
+              styles.sectionCard,
+              { backgroundColor: colors.cardBg },
+            ]}
+          >
+            <SettingItem
+              vividIcon="safe_spend"
+              label={t('horizonte.title')}
+              value={t('menu_ia.horizonte_sub')}
+              onClick={() => router.push('/horizonte')}
+            />
+            <SettingItem
+              vividIcon="annual_report"
+              label={t('menu.annual_report')}
+              value={t('menu.annual_report_sub')}
+              onClick={() => router.push('/annual-report')}
+            />
+            <SettingItem
+              vividIcon="breakdown"
+              label={t('diario_medio.title')}
+              value={t('menu_ia.daily_avg_sub')}
+              onClick={() => router.push('/diario-medio')}
+            />
+            <SettingItem
+              vividIcon="monthly_digest"
+              label={t('digest.menu_label')}
+              value={t('digest.menu_sub')}
+              onClick={() => setIsMonthlyDigestOpen(true)}
+              accessibilityLabel={`${t('digest.menu_label')}. ${t('digest.menu_sub')}`}
+            />
+            <SettingItem
+              vividIcon="daily_prediction"
+              label={t('menu.daily_prediction')}
+              onClick={() => router.push('/daily-calculation')}
+              isLast
+            />
+          </View>
+
+          {/* Appearance & Preferences */}
+          <Text style={[styles.sectionTitle, { color: colors.textSecondary, marginTop: 24 }]}>
+            {t('menu_ia.section_preferences')}
+          </Text>
+          <View
+            style={[
+              styles.sectionCard,
+              { backgroundColor: colors.cardBg },
+            ]}
+          >
             <SettingItem
               vividIcon={isDark ? 'theme_dark' : 'theme_light'}
               label={t('menu.theme')}
@@ -794,73 +830,195 @@ export default function MenuScreen() {
               value={language === 'pt' ? t('menu.language.pt') : t('menu.language.en')}
               onClick={() => setLanguage(language === 'pt' ? 'en' : 'pt')}
             />
-            <SettingItem
-              vividIcon="whats_new"
-              label={t('menu.whats_new')}
-              onClick={() => appAlert(t('menu.whats_new'), t('menu.whats_new_body'))}
-              isLast
-            />
+            <Pressable
+              onPress={() => setHideBalances(!hideBalances)}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: hideBalances }}
+              aria-checked={hideBalances}
+              accessibilityLabel={`${t('menu_ia.privacy_label')}. ${
+                hideBalances
+                  ? t('menu_ia.privacy_on_sub')
+                  : t('menu_ia.privacy_off_sub')
+              }`}
+              style={({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
+                styles.settingRow,
+                {
+                  borderBottomWidth: 0,
+                  opacity: pressed ? 0.78 : 1,
+                  backgroundColor: hovered ? colors.surface : 'transparent',
+                },
+              ]}
+            >
+              <View style={styles.settingLeft}>
+                <View
+                  style={[
+                    styles.privacyIconBox,
+                    { backgroundColor: colors.surface },
+                  ]}
+                >
+                  {hideBalances ? (
+                    <EyeOff size={20} color={colors.brandText} />
+                  ) : (
+                    <Eye size={20} color={colors.textSecondary} />
+                  )}
+                </View>
+                <View style={{ flexDirection: 'column', flex: 1 }}>
+                  <Text style={{ fontWeight: '600', fontSize: 15, color: colors.textPrimary }}>
+                    {t('menu_ia.privacy_label')}
+                  </Text>
+                  <Text style={{ fontSize: 13, color: colors.textSecondary, marginTop: 2 }}>
+                    {hideBalances
+                      ? t('menu_ia.privacy_on_sub')
+                      : t('menu_ia.privacy_off_sub')}
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.settingRight}>
+                <Switch
+                  value={hideBalances}
+                  onValueChange={setHideBalances}
+                  trackColor={{ false: colors.border, true: colors.brand }}
+                  thumbColor={colors.cardBg}
+                  accessibilityElementsHidden
+                  importantForAccessibility="no-hide-descendants"
+                />
+              </View>
+            </Pressable>
           </View>
 
-          <Text style={[styles.sectionTitle, { color: colors.textSecondary, marginTop: 24 }]}>
-            {t('menu.data_section')}
-          </Text>
+          {/* Tier 3: Integrações & Avançado (Power Tools & Integrations — collapsible accordion) */}
           <View
             style={[
               styles.sectionCard,
-              { backgroundColor: colors.cardBg },
+              { backgroundColor: colors.cardBg, marginTop: 24 },
             ]}
           >
-            <SettingItem
-              vividIcon="export_json"
-              label={t('menu.export_json')}
-              value={t('menu.export_json_sub')}
-              onClick={handleExportJson}
-            />
-            <SettingItem
-              vividIcon="import_json"
-              label={t('menu.import_json')}
-              value={t('menu.import_json_sub')}
-              onClick={openImportModal}
-            />
-            <SettingItem
-              vividIcon="import_statement"
-              label={t('menu.import_statement')}
-              value={t('menu.import_statement_sub')}
-              onClick={() => setIsStatementImportOpen(true)}
-            />
-            <SettingItem
-              vividIcon="export_csv"
-              label={t('menu.export_csv')}
-              value={t('menu.export_csv_sub')}
-              onClick={handleExportCsv}
-            />
-            <SettingItem
-              vividIcon="monthly_digest"
-              label={t('digest.menu_label')}
-              value={t('digest.menu_sub')}
-              onClick={() => setIsMonthlyDigestOpen(true)}
-              accessibilityLabel={`${t('digest.menu_label')}. ${t('digest.menu_sub')}`}
-            />
-            <SettingItem
-              vividIcon="duplicates"
-              label={t('dupes.menu_title')}
-              value={
-                duplicateCount > 0
-                  ? t('dupes.menu_sub_found').replace('{count}', String(duplicateCount))
-                  : t('dupes.menu_sub_clean')
+            <Pressable
+              onPress={() => setIsAdvancedExpanded((prev) => !prev)}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: isAdvancedExpanded }}
+              accessibilityLabel={
+                !isAdvancedExpanded && duplicateCount > 0
+                  ? `${t('menu_ia.tier_advanced')}. ${t('menu_ia.tier_advanced_sub')}. ${duplicateCount}`
+                  : `${t('menu_ia.tier_advanced')}. ${t('menu_ia.tier_advanced_sub')}`
               }
-              badgeCount={duplicateCount}
-              onClick={() => setIsDuplicateCleanupOpen(true)}
-            />
-            <SettingItem
-              vividIcon="trash"
-              label={t('menu.reset_account')}
-              value={t('menu.reset_account_sub')}
-              color={dangerColor}
-              onClick={handleReset}
-              isLast
-            />
+              style={({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
+                styles.accordionHeader,
+                {
+                  borderBottomColor: colors.border,
+                  borderBottomWidth: isAdvancedExpanded ? StyleSheet.hairlineWidth : 0,
+                  opacity: pressed ? 0.78 : 1,
+                  backgroundColor: hovered ? colors.surface : 'transparent',
+                },
+              ]}
+            >
+              <View style={{ flex: 1, marginRight: 12 }}>
+                <Text style={{ fontWeight: '700', fontSize: 15, color: colors.textPrimary }}>
+                  {t('menu_ia.tier_advanced')}
+                </Text>
+                <Text style={{ fontSize: 13, color: colors.textSecondary, marginTop: 2 }}>
+                  {t('menu_ia.tier_advanced_sub')}
+                </Text>
+              </View>
+              <View style={styles.settingRight}>
+                {!isAdvancedExpanded && duplicateCount > 0 ? (
+                  <View style={[styles.badgePill, { backgroundColor: colors.brand }]}>
+                    <Text style={[styles.badgeText, { color: colors.brandOn }]}>
+                      {duplicateCount}
+                    </Text>
+                  </View>
+                ) : null}
+                <View
+                  style={{
+                    transform: [{ rotate: isAdvancedExpanded ? '180deg' : '0deg' }],
+                  }}
+                >
+                  <ChevronDown size={20} color={colors.textSecondary} />
+                </View>
+              </View>
+            </Pressable>
+
+            {isAdvancedExpanded ? (
+              <>
+                <SettingItem
+                  vividIcon="mcp"
+                  label={t('mcp.menu_label')}
+                  value={t('mcp.menu_sub')}
+                  onClick={() => router.push('/mcp')}
+                />
+                <SettingItem
+                  vividIcon="telegram"
+                  label={t('menu.telegram')}
+                  value={t('menu.telegram_sub')}
+                  onClick={() => router.push('/telegram')}
+                />
+                <SettingItem
+                  vividIcon="import_statement"
+                  label={t('menu.import_statement')}
+                  value={t('menu.import_statement_sub')}
+                  onClick={() => setIsStatementImportOpen(true)}
+                />
+                <SettingItem
+                  vividIcon="duplicates"
+                  label={t('dupes.menu_title')}
+                  value={
+                    duplicateCount > 0
+                      ? t('dupes.menu_sub_found').replace('{count}', String(duplicateCount))
+                      : t('dupes.menu_sub_clean')
+                  }
+                  badgeCount={duplicateCount}
+                  onClick={() => setIsDuplicateCleanupOpen(true)}
+                />
+                <SettingItem
+                  vividIcon="export_json"
+                  label={t('menu.export_json')}
+                  value={t('menu.export_json_sub')}
+                  onClick={handleExportJson}
+                />
+                <SettingItem
+                  vividIcon="import_json"
+                  label={t('menu.import_json')}
+                  value={t('menu.import_json_sub')}
+                  onClick={openImportModal}
+                />
+                <SettingItem
+                  vividIcon="export_csv"
+                  label={t('menu.export_csv')}
+                  value={t('menu.export_csv_sub')}
+                  onClick={handleExportCsv}
+                />
+                {isPluggyPassportOwner(user) ? (
+                  <SettingItem
+                    vividIcon="safe_spend"
+                    label={t('pluggy_port.menu_label')}
+                    value={t('pluggy_port.menu_sub')}
+                    onClick={() => router.push('/pluggy-portfolio')}
+                  />
+                ) : null}
+                <SettingItem
+                  vividIcon="onboarding"
+                  label={t('menu.onboarding')}
+                  value={t('menu.onboarding_sub')}
+                  onClick={() => {
+                    emitOpenOnboarding(1);
+                    router.navigate('/');
+                  }}
+                />
+                <SettingItem
+                  vividIcon="whats_new"
+                  label={t('menu.whats_new')}
+                  onClick={() => appAlert(t('menu.whats_new'), t('menu.whats_new_body'))}
+                />
+                <SettingItem
+                  vividIcon="trash"
+                  label={t('menu.reset_account')}
+                  value={t('menu.reset_account_sub')}
+                  color={dangerColor}
+                  onClick={handleReset}
+                  isLast
+                />
+              </>
+            ) : null}
           </View>
         </View>
         </FadeSlideIn>
@@ -1302,6 +1460,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 15,
     paddingHorizontal: 16,
+  },
+  accordionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    minHeight: 56,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+  },
+  privacyIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   settingLeft: {
     flexDirection: 'row',
