@@ -44,6 +44,7 @@ import { MovementModal } from '../src/components/Forms/MovementModal';
 import { StatementTransactionsDrawer } from '../src/components/CreditCards/StatementTransactionsDrawer';
 import { InstallmentPayoffSection } from '../src/components/CreditCards/InstallmentPayoffSection';
 import { BestCardAdvisorCard } from '../src/components/CreditCards/BestCardAdvisorCard';
+import { PluggyCardReconcilePanel } from '../src/components/CreditCards/PluggyCardReconcilePanel';
 import {
   compositeHex,
   ensureBadgeTextTone,
@@ -1110,6 +1111,11 @@ export default function CreditCardsScreen() {
             })}
           </View>
         )}
+
+        <PluggyCardReconcilePanel
+          cardBreakdowns={overview.cards}
+          limitsByCardId={limitsByCardId}
+        />
 
         <InstallmentPayoffSection
           transactions={saldosTransactions}
