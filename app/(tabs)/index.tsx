@@ -20,6 +20,7 @@ import {
 import { LedgerRow, type TransactionType } from '../../src/components/Ledger/LedgerRow';
 import { DesktopLedgerGrid } from '../../src/components/Ledger/DesktopLedgerGrid';
 import { SafeToSpendBar } from '../../src/components/Ledger/SafeToSpendBar';
+import { PluggyDriftStrip } from '../../src/components/Ledger/PluggyDriftStrip';
 import { UpcomingBillsStrip } from '../../src/components/Ledger/UpcomingBillsStrip';
 import { FilterSheet, type FilterType } from '../../src/components/Ledger/FilterSheet';
 import { AppIcon } from '../../src/components/AppIcon';
@@ -55,7 +56,7 @@ import { useLanguage } from '../../src/context/LanguageContext';
 import { usePrivacy } from '../../src/context/PrivacyContext';
 import { TypeIcon } from '../../src/components/Ledger/TypeIcon';
 import { useAppTheme } from '../../src/styles/theme';
-import { toDateKey } from '../../src/utils/dateKey';
+import { parseDateKey, toDateKey } from '../../src/utils/dateKey';
 import { formatMonthShort } from '../../src/utils/format';
 import { interpolate } from '../../src/utils/interpolate';
 import { computeDailyLedger } from '../../src/utils/ledgerEngine';
@@ -344,6 +345,17 @@ export default function LedgerScreen() {
     [filteredAllTransactions, creditCards, todayKey],
   );
 
+  const todayLedgerBalance = useMemo(() => {
+    const todayDate = parseDateKey(todayKey);
+    return computeDailyLedger({
+      transactions: filteredAllTransactions,
+      creditCards,
+      startDate: todayDate,
+      endDate: todayDate,
+      today: todayDate,
+    }).closingBalance;
+  }, [filteredAllTransactions, creditCards, todayKey]);
+
   const handlePressUpcomingTransaction = useCallback(
     (sourceId: string) => {
       router.push(`/add?id=${encodeURIComponent(sourceId)}`);
@@ -568,6 +580,7 @@ export default function LedgerScreen() {
           onPressCard={handlePressUpcomingCard}
           isDesktop
         />
+        <PluggyDriftStrip ledgerTodayBalance={todayLedgerBalance} isDesktop />
         <DesktopLedgerGrid
           startMonth={currentDate}
           monthsCount={12}
@@ -712,6 +725,8 @@ export default function LedgerScreen() {
         onPressTransaction={handlePressUpcomingTransaction}
         onPressCard={handlePressUpcomingCard}
       />
+
+      <PluggyDriftStrip ledgerTodayBalance={todayLedgerBalance} />
 
       <View
         style={[

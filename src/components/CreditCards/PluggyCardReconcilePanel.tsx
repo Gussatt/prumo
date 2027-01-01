@@ -13,6 +13,7 @@ import { useRouter } from 'expo-router';
 import {
   Check,
   CreditCard as CardIcon,
+  Download,
   ExternalLink,
   RefreshCw,
 } from 'lucide-react-native';
@@ -166,6 +167,13 @@ const PluggyCardReconcilePanelInner: React.FC<PluggyCardReconcilePanelInnerProps
   const handleOpenPluggy = useCallback(() => {
     router.push('/pluggy');
   }, [router]);
+
+  const handlePullTransactions = useCallback(
+    (accountId: string) => {
+      router.push(`/pluggy?accountId=${encodeURIComponent(accountId)}`);
+    },
+    [router],
+  );
 
   const handleRefresh = useCallback(async () => {
     if (refreshInFlightRef.current) return;
@@ -471,41 +479,97 @@ const PluggyCardReconcilePanelInner: React.FC<PluggyCardReconcilePanelInnerProps
 
         {row.matchedCard ? (
           row.canSyncConfig ? (
-            <Pressable
-              onPress={() => handleSyncCard(row)}
-              disabled={isSyncingThis}
-              accessibilityRole="button"
-              accessibilityLabel={interpolate(t('pluggy_card.a11y_sync_card'), {
-                card: row.matchedCard.name,
-              })}
-              style={({ pressed, hovered }: WebPressableState) => [
-                styles.syncBtn,
-                {
-                  backgroundColor: colors.brandSoft,
-                  opacity: isSyncingThis ? 0.65 : pressed ? 0.78 : hovered ? 0.92 : 1,
-                },
+            <View
+              style={[
+                styles.rowActions,
+                isUltraNarrow && styles.rowActionsStacked,
               ]}
             >
-              {isSyncingThis ? (
-                <ActivityIndicator size="small" color={colors.brandText} />
-              ) : (
-                <RefreshCw size={14} color={colors.brandText} />
-              )}
-              <Text
-                style={[styles.syncBtnText, { color: colors.brandText }]}
-                numberOfLines={2}
+              <Pressable
+                onPress={() => handleSyncCard(row)}
+                disabled={isSyncingThis}
+                accessibilityRole="button"
+                accessibilityLabel={interpolate(t('pluggy_card.a11y_sync_card'), {
+                  card: row.matchedCard.name,
+                })}
+                style={({ pressed, hovered }: WebPressableState) => [
+                  styles.syncBtn,
+                  !isUltraNarrow && styles.rowActionFlex,
+                  {
+                    backgroundColor: colors.brandSoft,
+                    opacity: isSyncingThis ? 0.65 : pressed ? 0.78 : hovered ? 0.92 : 1,
+                  },
+                ]}
               >
-                {isSyncingThis
-                  ? t('pluggy_card.syncing_cta')
-                  : t('pluggy_card.sync_cta')}
-              </Text>
-            </Pressable>
+                {isSyncingThis ? (
+                  <ActivityIndicator size="small" color={colors.brandText} />
+                ) : (
+                  <RefreshCw size={14} color={colors.brandText} />
+                )}
+                <Text
+                  style={[styles.syncBtnText, { color: colors.brandText }]}
+                  numberOfLines={2}
+                >
+                  {isSyncingThis
+                    ? t('pluggy_card.syncing_cta')
+                    : t('pluggy_card.sync_cta')}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => handlePullTransactions(row.account.id)}
+                accessibilityRole="button"
+                accessibilityLabel={interpolate(t('pluggy_drift.a11y_pull_transactions'), {
+                  card: displayName,
+                })}
+                style={({ pressed, hovered }: WebPressableState) => [
+                  styles.pullBtn,
+                  !isUltraNarrow && styles.rowActionFlex,
+                  {
+                    backgroundColor: colors.surface,
+                    opacity: pressed ? 0.76 : hovered ? 0.92 : 1,
+                  },
+                ]}
+              >
+                <Download size={14} color={colors.textSecondary} />
+                <Text
+                  style={[styles.pullBtnText, { color: colors.textPrimary }]}
+                  numberOfLines={2}
+                >
+                  {t('pluggy_drift.pull_transactions')}
+                </Text>
+              </Pressable>
+            </View>
           ) : (
-            <View style={styles.alignedRow}>
-              <Check size={14} color={healthyColor} />
-              <Text style={[styles.alignedText, { color: colors.textMuted }]}>
-                {t('pluggy_card.config_synced')}
-              </Text>
+            <View style={styles.alignedFooter}>
+              <View style={styles.alignedRow}>
+                <Check size={14} color={healthyColor} />
+                <Text style={[styles.alignedText, { color: colors.textMuted }]}>
+                  {t('pluggy_card.config_synced')}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => handlePullTransactions(row.account.id)}
+                accessibilityRole="button"
+                accessibilityLabel={interpolate(t('pluggy_drift.a11y_pull_transactions'), {
+                  card: displayName,
+                })}
+                style={({ pressed, hovered }: WebPressableState) => [
+                  styles.pullBtn,
+                  {
+                    backgroundColor: colors.surface,
+                    opacity: pressed ? 0.76 : hovered ? 0.92 : 1,
+                  },
+                ]}
+              >
+                <Download size={14} color={colors.textSecondary} />
+                <Text
+                  style={[styles.pullBtnText, { color: colors.textPrimary }]}
+                  numberOfLines={2}
+                >
+                  {t('pluggy_drift.pull_transactions')}
+                </Text>
+              </Pressable>
             </View>
           )
         ) : (
@@ -513,20 +577,49 @@ const PluggyCardReconcilePanelInner: React.FC<PluggyCardReconcilePanelInnerProps
             <Text style={[styles.unmatchedHint, { color: colors.textMuted }]}>
               {t('pluggy_card.unmatched_hint')}
             </Text>
-            <Pressable
-              onPress={handleOpenPluggy}
-              accessibilityRole="link"
-              accessibilityLabel={t('pluggy_card.a11y_open_pluggy')}
-              style={({ pressed }: WebPressableState) => [
-                styles.inlineLinkBtn,
-                { opacity: pressed ? 0.7 : 1 },
+            <View
+              style={[
+                styles.rowActions,
+                isUltraNarrow && styles.rowActionsStacked,
               ]}
             >
-              <Text style={[styles.inlineLinkText, { color: colors.brandText }]}>
-                {t('pluggy_card.open_pluggy')}
-              </Text>
-              <ExternalLink size={13} color={colors.brandText} />
-            </Pressable>
+              <Pressable
+                onPress={() => handlePullTransactions(row.account.id)}
+                accessibilityRole="button"
+                accessibilityLabel={interpolate(t('pluggy_drift.a11y_pull_transactions'), {
+                  card: displayName,
+                })}
+                style={({ pressed, hovered }: WebPressableState) => [
+                  styles.pullBtn,
+                  {
+                    backgroundColor: colors.surface,
+                    opacity: pressed ? 0.76 : hovered ? 0.92 : 1,
+                  },
+                ]}
+              >
+                <Download size={14} color={colors.textSecondary} />
+                <Text
+                  style={[styles.pullBtnText, { color: colors.textPrimary }]}
+                  numberOfLines={2}
+                >
+                  {t('pluggy_drift.pull_transactions')}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={handleOpenPluggy}
+                accessibilityRole="link"
+                accessibilityLabel={t('pluggy_card.a11y_open_pluggy')}
+                style={({ pressed }: WebPressableState) => [
+                  styles.inlineLinkBtn,
+                  { opacity: pressed ? 0.7 : 1 },
+                ]}
+              >
+                <Text style={[styles.inlineLinkText, { color: colors.brandText }]}>
+                  {t('pluggy_card.open_pluggy')}
+                </Text>
+                <ExternalLink size={13} color={colors.brandText} />
+              </Pressable>
+            </View>
           </View>
         )}
       </View>
@@ -833,6 +926,20 @@ const styles = StyleSheet.create({
     fontWeight: '500',
     fontVariant: ['tabular-nums'],
   },
+  rowActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+  },
+  rowActionsStacked: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+  },
+  rowActionFlex: {
+    flexGrow: 1,
+    flexBasis: 140,
+  },
   syncBtn: {
     minHeight: 44,
     paddingHorizontal: 14,
@@ -849,6 +956,25 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     textAlign: 'center',
   },
+  pullBtn: {
+    minHeight: 44,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+  },
+  pullBtnText: {
+    fontSize: 13,
+    fontWeight: '600',
+    flexShrink: 1,
+    textAlign: 'center',
+  },
+  alignedFooter: {
+    gap: 8,
+  },
   alignedRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -860,7 +986,7 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   unmatchedFooter: {
-    gap: 2,
+    gap: 6,
   },
   unmatchedHint: {
     fontSize: 11.5,

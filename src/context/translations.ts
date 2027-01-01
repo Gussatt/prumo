@@ -1753,6 +1753,19 @@ export const translations = {
     'pluggy_inst.toast_imported_and_updated': '{inserted} importado(s) · {updated} atualizado(s)',
     'pluggy_inst.toast_updated_one': '1 parcela projetada atualizada',
     'pluggy_inst.toast_updated': '{count} parcelas projetadas atualizadas',
+    // Pluggy Drift Strip & Card Pull CTA
+    'pluggy_drift.label': 'Bancos vs Prumo',
+    'pluggy_drift.banks_one': '1 banco',
+    'pluggy_drift.banks_many': '{count} bancos',
+    'pluggy_drift.aligned': 'Alinhado',
+    'pluggy_drift.a11y_aligned':
+      'Bancos vs Prumo: {banks}, saldo alinhado. Toque para abrir Open Finance.',
+    'pluggy_drift.a11y_drifted':
+      'Bancos vs Prumo: {banks}, diferença de {amount} (bancos {bankTotal}). Toque para abrir Open Finance.',
+    'pluggy_drift.a11y_hidden':
+      'Bancos vs Prumo: {banks}, valores ocultos. Toque para abrir Open Finance.',
+    'pluggy_drift.pull_transactions': 'Puxar lançamentos',
+    'pluggy_drift.a11y_pull_transactions': 'Puxar lançamentos de {card} no Open Finance',
   },
   en: {
     // Tabs
@@ -3504,6 +3517,19 @@ export const translations = {
     'pluggy_inst.toast_imported_and_updated': '{inserted} imported · {updated} updated',
     'pluggy_inst.toast_updated_one': '1 projected installment updated',
     'pluggy_inst.toast_updated': '{count} projected installments updated',
+    // Pluggy Drift Strip & Card Pull CTA
+    'pluggy_drift.label': 'Banks vs Prumo',
+    'pluggy_drift.banks_one': '1 bank',
+    'pluggy_drift.banks_many': '{count} banks',
+    'pluggy_drift.aligned': 'Aligned',
+    'pluggy_drift.a11y_aligned':
+      'Banks vs Prumo: {banks}, balance aligned. Tap to open Open Finance.',
+    'pluggy_drift.a11y_drifted':
+      'Banks vs Prumo: {banks}, difference of {amount} (banks {bankTotal}). Tap to open Open Finance.',
+    'pluggy_drift.a11y_hidden':
+      'Banks vs Prumo: {banks}, balances hidden. Tap to open Open Finance.',
+    'pluggy_drift.pull_transactions': 'Pull transactions',
+    'pluggy_drift.a11y_pull_transactions': 'Pull transactions for {card} in Open Finance',
   },
 } as const;
 
