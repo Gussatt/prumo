@@ -45,7 +45,7 @@ import {
   syncPluggyItems,
 } from '../src/services/pluggyPassport';
 import { showToast } from '../src/components/ui/ToastHost';
-import { ensureBadgeTextTone, hexToRgba } from '../src/utils/color';
+import { compositeHex, ensureBadgeTextTone, hexToRgba } from '../src/utils/color';
 import {
   buildBankImportPreview,
   summarizeBankImportPreview,
@@ -193,6 +193,18 @@ export default function PluggyPassportScreen() {
   const [selectionOverrides, setSelectionOverrides] = useState<Record<string, boolean>>({});
   const [isImporting, setIsImporting] = useState(false);
   const importingRef = useRef(false);
+  const syncingRef = useRef(false);
+  const fetchingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const isOwnerRef = useRef(isOwner);
+  isOwnerRef.current = isOwner;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const dangerBase = isDark ? '#FB7185' : '#BE123C';
   const okBase = isDark ? '#34D399' : '#047857';
@@ -202,13 +214,30 @@ export default function PluggyPassportScreen() {
     () => ensureBadgeTextTone(dangerBase, colors.cardBg, isDark),
     [colors.cardBg, dangerBase, isDark],
   );
+  const dangerBannerColor = useMemo(
+    () => ensureBadgeTextTone(dangerBase, compositeHex(dangerBase, colors.cardBg, 0.1), isDark),
+    [colors.cardBg, dangerBase, isDark],
+  );
   const okColor = useMemo(
     () => ensureBadgeTextTone(okBase, colors.cardBg, isDark),
+    [colors.cardBg, isDark, okBase],
+  );
+  const okPillColor = useMemo(
+    () => ensureBadgeTextTone(okBase, compositeHex(okBase, colors.cardBg, 0.12), isDark),
     [colors.cardBg, isDark, okBase],
   );
   const warnColor = useMemo(
     () => ensureBadgeTextTone(warnBase, colors.cardBg, isDark),
     [colors.cardBg, isDark, warnBase],
+  );
+  const warnPillColor = useMemo(
+    () =>
+      ensureBadgeTextTone(
+        warnBase,
+        compositeHex(warnBase, isDark ? colors.cardBg : colors.surface, 0.14),
+        isDark,
+      ),
+    [colors.cardBg, colors.surface, isDark, warnBase],
   );
 
   const formatError = useCallback(
@@ -231,13 +260,16 @@ export default function PluggyPassportScreen() {
       nextStoredItems: readonly StoredPluggyItem[],
       nextSyncedAt: string,
     ) => {
+      if (!isOwnerRef.current) return;
       const nextSnap = buildPluggyAccountsSnapshot(
         nextItems,
         nextAccounts,
         nextStoredItems,
         nextSyncedAt,
       );
-      setSnapshot(nextSnap);
+      if (mountedRef.current) {
+        setSnapshot(nextSnap);
+      }
       try {
         await setConfigValue(PLUGGY_ACCOUNTS_SNAPSHOT_CONFIG_KEY, JSON.stringify(nextSnap));
       } catch {
@@ -337,15 +369,17 @@ export default function PluggyPassportScreen() {
 
   const handleSyncAll = useCallback(
     async (itemsOverride?: StoredPluggyItem[]) => {
-      if (!isOwner) return;
+      if (!isOwner || syncingRef.current) return;
       const targetItems = itemsOverride ?? storedItems;
       const ids = targetItems.map((entry) => entry.itemId);
       if (ids.length === 0) return;
 
+      syncingRef.current = true;
       setIsSyncing(true);
       setStatusError(null);
       try {
         const res = await syncPluggyItems(ids);
+        if (!mountedRef.current || !isOwnerRef.current) return;
         setSyncedItems(res.items);
         setAccounts(res.accounts);
         setLastSyncedAt(res.syncedAt);
@@ -353,9 +387,14 @@ export default function PluggyPassportScreen() {
         setServerConfigured(true);
         await persistSnapshot(res.items, res.accounts, targetItems, res.syncedAt);
       } catch (err) {
-        setStatusError(formatError(err));
+        if (mountedRef.current && isOwnerRef.current) {
+          setStatusError(formatError(err));
+        }
       } finally {
-        setIsSyncing(false);
+        syncingRef.current = false;
+        if (mountedRef.current) {
+          setIsSyncing(false);
+        }
       }
     },
     [formatError, isOwner, persistSnapshot, storedItems],
@@ -441,7 +480,7 @@ export default function PluggyPassportScreen() {
 
   const handlePullTransactions = useCallback(
     async (account: PluggyAccountSummary, overrideDays?: PluggySyncRangeDays) => {
-      if (!isOwner) return;
+      if (!isOwner || fetchingRef.current) return;
       const days = overrideDays ?? rangeDays;
       const { dateFrom, dateTo } = computePluggyDateRange(days);
       const suggestedCard = suggestCreditCardForPluggyAccount(account, creditCards);
@@ -449,6 +488,7 @@ export default function PluggyPassportScreen() {
         inferredBankByItemId.get(account.itemId.toLowerCase()) ??
         inferPluggyBankName(null, [account]);
 
+      fetchingRef.current = true;
       setPreviewMode('single');
       setSelectedAccount(account);
       setSelectedCardId(suggestedCard);
@@ -468,6 +508,7 @@ export default function PluggyPassportScreen() {
           }),
           loadImportedStatementRefs(),
         ]);
+        if (!mountedRef.current || !isOwnerRef.current) return;
         setKnownRefs(refs);
         setFetchedBundles([
           {
@@ -479,10 +520,15 @@ export default function PluggyPassportScreen() {
           },
         ]);
       } catch (err) {
-        setFetchedBundles([]);
-        setStatusError(formatError(err));
+        if (mountedRef.current && isOwnerRef.current) {
+          setFetchedBundles([]);
+          setStatusError(formatError(err));
+        }
       } finally {
-        setIsFetchingTx(false);
+        fetchingRef.current = false;
+        if (mountedRef.current) {
+          setIsFetchingTx(false);
+        }
       }
     },
     [creditCards, formatError, inferredBankByItemId, isOwner, rangeDays],
@@ -490,10 +536,11 @@ export default function PluggyPassportScreen() {
 
   const handleBatchSyncAll = useCallback(
     async (overrideDays?: PluggySyncRangeDays) => {
-      if (!isOwner || nonDuplicateAccounts.length === 0) return;
+      if (!isOwner || fetchingRef.current || nonDuplicateAccounts.length === 0) return;
       const days = overrideDays ?? rangeDays;
       const { dateFrom, dateTo } = computePluggyDateRange(days);
 
+      fetchingRef.current = true;
       setPreviewMode('batch');
       setSelectedAccount(null);
       setSelectedCardId(null);
@@ -508,6 +555,7 @@ export default function PluggyPassportScreen() {
 
       try {
         const refs = await loadImportedStatementRefs();
+        if (!mountedRef.current || !isOwnerRef.current) return;
         setKnownRefs(refs);
 
         let doneCount = 0;
@@ -517,6 +565,7 @@ export default function PluggyPassportScreen() {
           nonDuplicateAccounts,
           BATCH_FETCH_CONCURRENCY,
           async (account): Promise<FetchedAccountBundle | null> => {
+            if (!mountedRef.current || !isOwnerRef.current) return null;
             try {
               const txRes = await fetchPluggyAccountTransactions({
                 accountId: account.id,
@@ -538,11 +587,14 @@ export default function PluggyPassportScreen() {
               return null;
             } finally {
               doneCount += 1;
-              setBatchProgress({ done: doneCount, total: nonDuplicateAccounts.length });
+              if (mountedRef.current && isOwnerRef.current) {
+                setBatchProgress({ done: doneCount, total: nonDuplicateAccounts.length });
+              }
             }
           },
         );
 
+        if (!mountedRef.current || !isOwnerRef.current) return;
         const validBundles = results.filter(
           (entry): entry is FetchedAccountBundle => entry !== null,
         );
@@ -552,12 +604,17 @@ export default function PluggyPassportScreen() {
           setStatusError(t('pluggy.err_generic'));
         }
       } catch (err) {
-        setFetchedBundles([]);
-        setStatusError(formatError(err));
+        if (mountedRef.current && isOwnerRef.current) {
+          setFetchedBundles([]);
+          setStatusError(formatError(err));
+        }
       } finally {
-        setBatchProgress(null);
-        setIsBatchFetching(false);
-        setIsFetchingTx(false);
+        fetchingRef.current = false;
+        if (mountedRef.current) {
+          setBatchProgress(null);
+          setIsBatchFetching(false);
+          setIsFetchingTx(false);
+        }
       }
     },
     [
@@ -957,7 +1014,7 @@ export default function PluggyPassportScreen() {
                 { backgroundColor: hexToRgba(dangerBase, 0.1), borderColor: hexToRgba(dangerBase, 0.28) },
               ]}
             >
-              <Text style={[styles.errorText, { color: dangerColor }]}>{statusError}</Text>
+              <Text style={[styles.errorText, { color: dangerBannerColor }]}>{statusError}</Text>
             </View>
           ) : null}
 
@@ -1013,7 +1070,7 @@ export default function PluggyPassportScreen() {
                     },
                   ]}
                 >
-                  <Text style={[styles.pillText, { color: warnColor }]}>
+                  <Text style={[styles.pillText, { color: warnPillColor }]}>
                     {t('pluggy_smart.cached_snapshot_badge')}
                   </Text>
                 </View>
@@ -1027,9 +1084,9 @@ export default function PluggyPassportScreen() {
                 </Text>
                 <Text
                   style={[styles.totalValue, { color: colors.textPrimary }]}
-                  accessibilityLabel={`${t('pluggy_smart.totals_bank')}, ${formatMoney(activeTotals.totalBankBalance)}`}
+                  accessibilityLabel={`${t('pluggy_smart.totals_bank')}, ${formatMoney(activeTotals.totalBankBalance, language)}`}
                 >
-                  {formatMoney(activeTotals.totalBankBalance)}
+                  {formatMoney(activeTotals.totalBankBalance, language)}
                 </Text>
               </View>
               <View style={[styles.totalBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
@@ -1038,9 +1095,9 @@ export default function PluggyPassportScreen() {
                 </Text>
                 <Text
                   style={[styles.totalValue, { color: colors.textPrimary }]}
-                  accessibilityLabel={`${t('pluggy_smart.totals_credit_owed')}, ${formatMoney(activeTotals.totalCreditBalance)}`}
+                  accessibilityLabel={`${t('pluggy_smart.totals_credit_owed')}, ${formatMoney(activeTotals.totalCreditBalance, language)}`}
                 >
-                  {formatMoney(activeTotals.totalCreditBalance)}
+                  {formatMoney(activeTotals.totalCreditBalance, language)}
                 </Text>
               </View>
               <View style={[styles.totalBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
@@ -1049,9 +1106,9 @@ export default function PluggyPassportScreen() {
                 </Text>
                 <Text
                   style={[styles.totalValue, { color: okColor }]}
-                  accessibilityLabel={`${t('pluggy_smart.totals_credit_limit')}, ${formatMoney(activeTotals.totalAvailableCreditLimit)}`}
+                  accessibilityLabel={`${t('pluggy_smart.totals_credit_limit')}, ${formatMoney(activeTotals.totalAvailableCreditLimit, language)}`}
                 >
-                  {formatMoney(activeTotals.totalAvailableCreditLimit)}
+                  {formatMoney(activeTotals.totalAvailableCreditLimit, language)}
                 </Text>
               </View>
             </View>
@@ -1214,7 +1271,10 @@ export default function PluggyPassportScreen() {
                 const showRawConnector =
                   rawConnectorName !== null &&
                   rawConnectorName.toLowerCase() !== displayBankName.toLowerCase();
-                const isDuplicateItem = Boolean(duplicateInfo.duplicateOfMap[entryIdLower]);
+                const isDuplicateItem = Object.prototype.hasOwnProperty.call(
+                  duplicateInfo.duplicateOfMap,
+                  entryIdLower,
+                );
 
                 const consentDays = getConsentDaysRemaining(synced?.consentExpiresAt);
                 const isExpired =
@@ -1263,8 +1323,8 @@ export default function PluggyPassportScreen() {
                                 },
                               ]}
                             >
-                              <AlertTriangle size={11} color={warnColor} />
-                              <Text style={[styles.pillText, { color: warnColor }]}>
+                              <AlertTriangle size={11} color={warnPillColor} />
+                              <Text style={[styles.pillText, { color: warnPillColor }]}>
                                 {t('pluggy_smart.duplicate_badge')}
                               </Text>
                             </View>
@@ -1306,7 +1366,7 @@ export default function PluggyPassportScreen() {
                             : acc.subtype === 'SAVINGS_ACCOUNT'
                               ? t('pluggy.account_savings')
                               : t('pluggy.account_checking');
-                          const maskedBalance = formatMoney(acc.balance);
+                          const maskedBalance = formatMoney(acc.balance, language);
                           const isSelected =
                             previewMode === 'single' && selectedAccount?.id === acc.id;
 
@@ -1349,7 +1409,7 @@ export default function PluggyPassportScreen() {
                               {isCredit && typeof acc.creditData?.availableCreditLimit === 'number' ? (
                                 <Text style={[styles.metaText, { color: colors.textMuted }]}>
                                   {interpolate(t('pluggy.credit_limit'), {
-                                    value: formatMoney(acc.creditData.availableCreditLimit),
+                                    value: formatMoney(acc.creditData.availableCreditLimit, language),
                                   })}
                                 </Text>
                               ) : null}
@@ -1441,7 +1501,9 @@ export default function PluggyPassportScreen() {
                     <Pressable
                       key={days}
                       accessibilityRole="button"
+                      disabled={isBatchFetching || isFetchingTx}
                       onPress={() => {
+                        if (fetchingRef.current) return;
                         setRangeDays(days);
                         if (previewMode === 'batch') {
                           void handleBatchSyncAll(days);
@@ -1454,6 +1516,7 @@ export default function PluggyPassportScreen() {
                         {
                           backgroundColor: active ? colors.brand : colors.surface,
                           borderColor: active ? colors.brand : colors.border,
+                          opacity: isBatchFetching || isFetchingTx ? 0.6 : 1,
                         },
                       ]}
                     >
@@ -1650,7 +1713,7 @@ export default function PluggyPassportScreen() {
             ) : (
               <View style={styles.previewList}>
                 {filteredPreview.map((item) => {
-                  const amountText = formatMoney(item.amount);
+                  const amountText = formatMoney(item.amount, language);
                   const amountColor = item.direction === 'inflow' ? okColor : colors.textPrimary;
                   const tagTone = item.tagColor
                     ? ensureBadgeTextTone(item.tagColor, colors.cardBg, isDark)
@@ -1756,8 +1819,8 @@ export default function PluggyPassportScreen() {
                                   },
                                 ]}
                               >
-                                <AlertTriangle size={11} color={warnColor} />
-                                <Text style={[styles.pillText, { color: warnColor }]}>
+                                <AlertTriangle size={11} color={warnPillColor} />
+                                <Text style={[styles.pillText, { color: warnPillColor }]}>
                                   {feeLabel}
                                 </Text>
                               </View>
@@ -1772,7 +1835,7 @@ export default function PluggyPassportScreen() {
                                   },
                                 ]}
                               >
-                                <Text style={[styles.pillText, { color: okColor }]}>
+                                <Text style={[styles.pillText, { color: okPillColor }]}>
                                   {t('pluggy_smart.badge_yield')}
                                 </Text>
                               </View>
@@ -1978,7 +2041,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   accountName: { fontSize: 14, fontWeight: '600' },
-  accountBalance: { fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  accountBalance: { fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'], flexShrink: 0 },
   chipSection: { marginTop: 12, gap: 6 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: {
@@ -2028,5 +2091,5 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   previewDesc: { fontSize: 14, fontWeight: '600', lineHeight: 19 },
-  previewAmount: { fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  previewAmount: { fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'], flexShrink: 0 },
 });

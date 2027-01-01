@@ -91,16 +91,43 @@ function normalizeText(raw: string | null | undefined): string {
     .trim();
 }
 
+const MAX_SAFE_AMOUNT = Math.floor(Number.MAX_SAFE_INTEGER / 100);
+
+function isSafeAmount(val: unknown): val is number {
+  return typeof val === 'number' && Number.isFinite(val) && Math.abs(val) <= MAX_SAFE_AMOUNT;
+}
+
 function toCents(amount: number): number {
-  return Math.round(amount * 100);
+  const cents = Math.round(amount * 100);
+  return cents === 0 ? 0 : cents;
 }
 
 function roundToCents(amount: number): number {
-  return Math.round(amount * 100) / 100;
+  const rounded = Math.round(amount * 100) / 100;
+  return rounded === 0 ? 0 : rounded;
+}
+
+function addSafeCents(total: number, delta: number): number {
+  const next = total + delta;
+  if (Number.isSafeInteger(next)) return next;
+  return next > 0 ? Number.MAX_SAFE_INTEGER : -Number.MAX_SAFE_INTEGER;
 }
 
 function safeFiniteOrNull(val: unknown): number | null {
-  return typeof val === 'number' && Number.isFinite(val) ? roundToCents(val) : null;
+  return isSafeAmount(val) ? roundToCents(val) : null;
+}
+
+function setOwnRecordValue(record: Record<string, string>, key: string, value: string): void {
+  Object.defineProperty(record, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
+function getOwnRecordValue(record: Record<string, string>, key: string): string | null {
+  return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : null;
 }
 
 function safeStringOrNull(val: unknown): string | null {
@@ -188,13 +215,37 @@ export function inferPluggyBankName(
   return 'Pluggy';
 }
 
+const GENERIC_ACCOUNT_LABELS = new Set([
+  'conta',
+  'conta corrente',
+  'conta digital',
+  'conta poupanca',
+  'conta salario',
+  'conta pagamento',
+  'conta de pagamento',
+  'poupanca',
+  'cartao',
+  'cartao de credito',
+  'cartao pre pago',
+  'checking',
+  'checking account',
+  'savings',
+  'savings account',
+  'credit card',
+  'prepaid card',
+  'wallet',
+  'carteira',
+  'investimentos',
+  'investments',
+]);
+
 interface AccountFingerprint {
   type: 'BANK' | 'CREDIT';
   subtype: string;
   number: string;
   label: string;
   rawMarketing: string;
-  balanceCents: number;
+  balanceCents: number | null;
 }
 
 function toAccountFingerprint(
@@ -203,24 +254,27 @@ function toAccountFingerprint(
     'type' | 'subtype' | 'number' | 'name' | 'marketingName' | 'balance'
   >,
 ): AccountFingerprint {
-  const balance = typeof acc.balance === 'number' && Number.isFinite(acc.balance) ? acc.balance : 0;
   return {
     type: acc.type,
     subtype: normalizeText(acc.subtype),
     number: normalizeAccountNumber(acc.number),
     label: normalizeText(acc.marketingName || acc.name),
     rawMarketing: normalizeText(acc.marketingName),
-    balanceCents: toCents(balance),
+    balanceCents: isSafeAmount(acc.balance) ? toCents(acc.balance) : null,
   };
 }
 
 function fingerprintsMatchStrongly(a: AccountFingerprint, b: AccountFingerprint): boolean {
-  if (a.type !== b.type || a.balanceCents !== b.balanceCents) {
+  if (a.type !== b.type || a.balanceCents === null || b.balanceCents === null) {
     return false;
   }
-  // Strong match 1: both have identical non-empty normalized account/card number (last 4 digits)
-  if (a.number.length > 0 && b.number.length > 0 && a.number === b.number) {
-    return true;
+  if (a.balanceCents !== b.balanceCents) {
+    return false;
+  }
+  // If both have normalized account/card numbers, they must match.
+  // Distinct explicit numbers (e.g. '1111' vs '2222') must never match by name.
+  if (a.number.length > 0 && b.number.length > 0) {
+    return a.number === b.number;
   }
   // Strong match 2: both have identical non-empty marketingName/name AND matching non-empty subtype
   const labelA = a.rawMarketing || a.label;
@@ -233,11 +287,8 @@ function fingerprintsMatchStrongly(a: AccountFingerprint, b: AccountFingerprint)
     b.subtype.length > 0 &&
     a.subtype === b.subtype
   ) {
-    // Guard against generic placeholder names at zero balance with no account number
-    if (
-      a.balanceCents === 0 &&
-      (labelA === 'conta' || labelA === 'conta corrente' || labelA === 'cartao' || labelA === 'checking')
-    ) {
+    // Guard against generic placeholder names at zero balance with no matching account number
+    if (a.balanceCents === 0 && GENERIC_ACCOUNT_LABELS.has(labelA)) {
       return false;
     }
     return true;
@@ -283,7 +334,9 @@ export function detectDuplicatePluggyItems(
 ): DuplicatePluggyItemsResult {
   const accountsByItem = new Map<string, AccountFingerprint[]>();
   for (const acc of accounts) {
+    if (typeof acc.itemId !== 'string') continue;
     const key = acc.itemId.trim().toLowerCase();
+    if (!key) continue;
     const list = accountsByItem.get(key) ?? [];
     list.push(toAccountFingerprint(acc));
     accountsByItem.set(key, list);
@@ -291,18 +344,20 @@ export function detectDuplicatePluggyItems(
 
   // Sort candidates so the canonical item is preferred:
   // 1) UPDATED status, 2) newer lastUpdatedAt, 3) original input order.
-  const ranked = items.map((item, index) => {
-    const id = item.id.trim().toLowerCase();
-    const isUpdated = String(item.status || '').toUpperCase() === 'UPDATED' ? 1 : 0;
-    const updatedMs = item.lastUpdatedAt ? new Date(item.lastUpdatedAt).getTime() : NaN;
-    return {
-      id,
-      index,
-      isUpdated,
-      updatedMs: Number.isFinite(updatedMs) ? updatedMs : -1,
-      fingerprints: accountsByItem.get(id) ?? [],
-    };
-  });
+  const ranked = items
+    .map((item, index) => {
+      const id = typeof item.id === 'string' ? item.id.trim().toLowerCase() : '';
+      const isUpdated = String(item.status || '').toUpperCase() === 'UPDATED' ? 1 : 0;
+      const updatedMs = item.lastUpdatedAt ? new Date(item.lastUpdatedAt).getTime() : NaN;
+      return {
+        id,
+        index,
+        isUpdated,
+        updatedMs: Number.isFinite(updatedMs) ? updatedMs : -1,
+        fingerprints: accountsByItem.get(id) ?? [],
+      };
+    })
+    .filter((entry) => entry.id.length > 0);
 
   ranked.sort((a, b) => {
     if (b.isUpdated !== a.isUpdated) return b.isUpdated - a.isUpdated;
@@ -327,7 +382,7 @@ export function detectDuplicatePluggyItems(
 
     if (match) {
       duplicateItemIds.push(candidate.id);
-      duplicateOfMap[candidate.id] = match.id;
+      setOwnRecordValue(duplicateOfMap, candidate.id, match.id);
     } else {
       canonicals.push(candidate);
     }
@@ -353,27 +408,31 @@ function computeSnapshotTotals(
 
   for (const acc of accounts) {
     if (dupSet.has(acc.itemId.trim().toLowerCase())) continue;
+    if (!isSafeAmount(acc.balance)) continue;
     if (acc.type === 'BANK') {
-      bankCents += toCents(acc.balance);
+      bankCents = addSafeCents(bankCents, toCents(acc.balance));
     } else {
-      creditBalanceCents += toCents(Math.abs(acc.balance));
-      if (typeof acc.creditData?.creditLimit === 'number' && acc.creditData.creditLimit > 0) {
-        creditLimitCents += toCents(acc.creditData.creditLimit);
+      creditBalanceCents = addSafeCents(creditBalanceCents, toCents(Math.abs(acc.balance)));
+      if (isSafeAmount(acc.creditData?.creditLimit) && acc.creditData.creditLimit > 0) {
+        creditLimitCents = addSafeCents(creditLimitCents, toCents(acc.creditData.creditLimit));
       }
       if (
-        typeof acc.creditData?.availableCreditLimit === 'number' &&
+        isSafeAmount(acc.creditData?.availableCreditLimit) &&
         acc.creditData.availableCreditLimit >= 0
       ) {
-        creditAvailableCents += toCents(acc.creditData.availableCreditLimit);
+        creditAvailableCents = addSafeCents(
+          creditAvailableCents,
+          toCents(acc.creditData.availableCreditLimit),
+        );
       }
     }
   }
 
   return {
-    totalBankBalance: bankCents / 100,
-    totalCreditBalance: creditBalanceCents / 100,
-    totalCreditLimit: creditLimitCents / 100,
-    totalAvailableCreditLimit: creditAvailableCents / 100,
+    totalBankBalance: bankCents === 0 ? 0 : bankCents / 100,
+    totalCreditBalance: creditBalanceCents === 0 ? 0 : creditBalanceCents / 100,
+    totalCreditLimit: creditLimitCents === 0 ? 0 : creditLimitCents / 100,
+    totalAvailableCreditLimit: creditAvailableCents === 0 ? 0 : creditAvailableCents / 100,
   };
 }
 
@@ -387,8 +446,10 @@ export function buildPluggyAccountsSnapshot(
   storedItems: readonly StoredPluggyItem[],
   syncedAt: string = new Date().toISOString(),
 ): PluggyAccountsSnapshotV1 {
+  const safeSyncedAt = safeStringOrNull(syncedAt) ?? new Date().toISOString();
   const nicknameById = new Map<string, string>();
   for (const entry of storedItems) {
+    if (typeof entry.itemId !== 'string') continue;
     const id = entry.itemId.trim().toLowerCase();
     const nick = safeStringOrNull(entry.nickname);
     if (id && nick) nicknameById.set(id, nick);
@@ -398,6 +459,7 @@ export function buildPluggyAccountsSnapshot(
 
   const accountsByItem = new Map<string, PluggyAccountSummary[]>();
   for (const acc of accounts) {
+    if (typeof acc.itemId !== 'string') continue;
     const id = acc.itemId.trim().toLowerCase();
     const list = accountsByItem.get(id) ?? [];
     list.push(acc);
@@ -421,7 +483,7 @@ export function buildPluggyAccountsSnapshot(
       executionStatus: safeStringOrNull(item.executionStatus),
       lastUpdatedAt: safeStringOrNull(item.lastUpdatedAt),
       consentExpiresAt: safeStringOrNull(item.consentExpiresAt),
-      isDuplicateOfItemId: duplicateOfMap[itemIdLower] ?? null,
+      isDuplicateOfItemId: getOwnRecordValue(duplicateOfMap, itemIdLower),
     };
   });
 
@@ -429,7 +491,7 @@ export function buildPluggyAccountsSnapshot(
   for (const acc of accounts) {
     if (snapshotAccounts.length >= MAX_SNAPSHOT_ACCOUNTS) break;
     if (acc.type !== 'BANK' && acc.type !== 'CREDIT') continue;
-    const rawBalance = typeof acc.balance === 'number' && Number.isFinite(acc.balance) ? acc.balance : 0;
+    const rawBalance = isSafeAmount(acc.balance) ? acc.balance : 0;
     const itemIdLower = acc.itemId.trim().toLowerCase();
     const inferredBankName =
       inferredBankByItem.get(itemIdLower) ?? inferPluggyBankName(null, [acc], nicknameById.get(itemIdLower));
@@ -453,7 +515,7 @@ export function buildPluggyAccountsSnapshot(
       type: acc.type,
       subtype: safeStringOrNull(acc.subtype),
       number: safeStringOrNull(acc.number),
-      name: String(acc.name || acc.marketingName || inferredBankName).trim(),
+      name: safeStringOrNull(acc.name) ?? safeStringOrNull(acc.marketingName) ?? inferredBankName,
       marketingName: safeStringOrNull(acc.marketingName),
       balance: roundToCents(rawBalance),
       currencyCode: safeStringOrNull(acc.currencyCode)?.toUpperCase() || 'BRL',
@@ -466,7 +528,7 @@ export function buildPluggyAccountsSnapshot(
 
   return {
     version: 1,
-    syncedAt,
+    syncedAt: safeSyncedAt,
     items: snapshotItems,
     accounts: snapshotAccounts,
     duplicateItemIds,
@@ -526,7 +588,7 @@ export function parsePluggyAccountsSnapshot(
     if (typeof acc.id !== 'string' || !acc.id.trim()) continue;
     if (typeof acc.itemId !== 'string' || !acc.itemId.trim()) continue;
     if (acc.type !== 'BANK' && acc.type !== 'CREDIT') continue;
-    if (typeof acc.balance !== 'number' || !Number.isFinite(acc.balance)) continue;
+    if (!isSafeAmount(acc.balance)) continue;
     if (typeof acc.name !== 'string' || !acc.name.trim()) continue;
 
     const rawCd =
@@ -562,9 +624,13 @@ export function parsePluggyAccountsSnapshot(
   }
 
   const duplicateItemIds = Array.isArray(obj.duplicateItemIds)
-    ? obj.duplicateItemIds
-        .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
-        .map((id) => id.trim().toLowerCase())
+    ? Array.from(
+        new Set(
+          obj.duplicateItemIds
+            .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+            .map((id) => id.trim().toLowerCase()),
+        ),
+      )
     : [];
 
   const totals = computeSnapshotTotals(accounts, duplicateItemIds);
@@ -617,7 +683,12 @@ export function classifyPluggyTransaction(
     date: '',
     operationType: tx.operationType,
   });
-  const isRefund = op === 'ESTORNO' || REFUND_REGEX.test(normText);
+  const isRefund =
+    op === 'ESTORNO' ||
+    op.startsWith('ESTORNO_') ||
+    op === 'DEVOLUCAO' ||
+    op === 'REFUND' ||
+    REFUND_REGEX.test(normText);
 
   const isSamePersonTransfer =
     !isBillPayment &&
@@ -691,7 +762,7 @@ export function detectCrossAccountMirrorPairs(
     const accountId = safeStringOrNull(row.accountId);
     const day = dateKeyToEpochDay(row.dateYmd);
     if (!id || !accountId || day === null) return;
-    if (typeof row.amount !== 'number' || !Number.isFinite(row.amount)) return;
+    if (!isSafeAmount(row.amount)) return;
     const amountCents = toCents(Math.abs(row.amount));
     if (amountCents <= 0) return;
 
