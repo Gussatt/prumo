@@ -1,0 +1,119 @@
+import { describe, expect, it } from 'vitest';
+import { MERGEABLE_CONFIG_KEYS, mergeConfigBlobValue } from './syncConfigMerge';
+
+describe('mergeConfigBlobValue', () => {
+  it('exposes the 7 mergeable config keys', () => {
+    expect(Array.from(MERGEABLE_CONFIG_KEYS).sort()).toEqual([
+      'confirmed_bills_v1',
+      'credit_card_limits_v1',
+      'dismissed_subscriptions_v1',
+      'ignored_duplicates_v1',
+      'quick_templates_v1',
+      'savings_goals_v1',
+      'tag_budgets_v1',
+    ]);
+  });
+
+  it('returns null for non-mergeable keys, empty strings, null/undefined, or malformed JSON', () => {
+    expect(mergeConfigBlobValue('unknown_key', '{"a":1}', '{"b":2}', true)).toBeNull();
+    expect(mergeConfigBlobValue('tag_budgets_v1', null, '{"a":1}', true)).toBeNull();
+    expect(mergeConfigBlobValue('tag_budgets_v1', undefined, '{"a":1}', true)).toBeNull();
+    expect(mergeConfigBlobValue('tag_budgets_v1', '', '{"a":1}', true)).toBeNull();
+    expect(mergeConfigBlobValue('tag_budgets_v1', '{"a":1}', '   ', true)).toBeNull();
+    expect(mergeConfigBlobValue('tag_budgets_v1', '{bad json', '{"a":1}', true)).toBeNull();
+    expect(mergeConfigBlobValue('tag_budgets_v1', '{"a":1}', '{bad json', true)).toBeNull();
+    expect(mergeConfigBlobValue('tag_budgets_v1', '[]', '{"a":1}', true)).toBeNull();
+    expect(mergeConfigBlobValue('savings_goals_v1', '{}', '[]', true)).toBeNull();
+    expect(mergeConfigBlobValue('ignored_duplicates_v1', '[1,2]', '["a"]', true)).toBeNull();
+  });
+
+  it('unions object map blobs (tag_budgets_v1, confirmed_bills_v1, credit_card_limits_v1) and respects preferRemoteOnConflict', () => {
+    const localRaw = JSON.stringify({ food: 500, transport: 200 });
+    const remoteRaw = JSON.stringify({ food: 650, health: 300 });
+
+    const preferRemote = mergeConfigBlobValue('tag_budgets_v1', localRaw, remoteRaw, true);
+    expect(JSON.parse(preferRemote!)).toEqual({ food: 650, health: 300, transport: 200 });
+
+    const preferLocal = mergeConfigBlobValue('tag_budgets_v1', localRaw, remoteRaw, false);
+    expect(JSON.parse(preferLocal!)).toEqual({ food: 500, health: 300, transport: 200 });
+
+    const billsMerged = mergeConfigBlobValue(
+      'confirmed_bills_v1',
+      JSON.stringify({ 'bill-1': '2026-06-01' }),
+      JSON.stringify({ 'bill-2': '2026-06-02' }),
+      true
+    );
+    expect(JSON.parse(billsMerged!)).toEqual({
+      'bill-1': '2026-06-01',
+      'bill-2': '2026-06-02',
+    });
+
+    const limitsMerged = mergeConfigBlobValue(
+      'credit_card_limits_v1',
+      JSON.stringify({ 'card-a': 3000 }),
+      JSON.stringify({ 'card-b': 5000 }),
+      true
+    );
+    expect(JSON.parse(limitsMerged!)).toEqual({ 'card-a': 3000, 'card-b': 5000 });
+  });
+
+  it('strips prototype-polluting keys from object maps safely', () => {
+    const localRaw = '{"__proto__":{"polluted":true},"constructor":"bad","prototype":"bad","safeLocal":10}';
+    const remoteRaw = '{"__proto__":{"evil":true},"safeRemote":20}';
+
+    const merged = mergeConfigBlobValue('tag_budgets_v1', localRaw, remoteRaw, true);
+    expect(merged).not.toBeNull();
+    const parsed = JSON.parse(merged!) as Record<string, unknown>;
+    expect(parsed).toEqual({ safeRemote: 20, safeLocal: 10 });
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(({} as Record<string, unknown>).evil).toBeUndefined();
+  });
+
+  it('unions arrays of objects by id (savings_goals_v1, quick_templates_v1) using updatedAt or preferRemoteOnConflict', () => {
+    const localGoals = JSON.stringify([
+      { id: 'g1', name: 'Emergency Local Newer', target: 10000, updatedAt: '2026-06-02T12:00:00.000Z' },
+      { id: 'g2', name: 'Local Only', target: 2000, updatedAt: '2026-06-01T10:00:00.000Z' },
+      { id: 'g3', name: 'No Timestamp Local', target: 500 },
+    ]);
+    const remoteGoals = JSON.stringify([
+      { id: 'g1', name: 'Emergency Remote Older', target: 8000, updatedAt: '2026-06-01T12:00:00.000Z' },
+      { id: 'g3', name: 'No Timestamp Remote', target: 600 },
+      { id: 'g4', name: 'Remote Only', target: 4000, updatedAt: '2026-06-01T11:00:00.000Z' },
+    ]);
+
+    const mergedPreferRemote = mergeConfigBlobValue('savings_goals_v1', localGoals, remoteGoals, true);
+    expect(JSON.parse(mergedPreferRemote!)).toEqual([
+      { id: 'g1', name: 'Emergency Local Newer', target: 10000, updatedAt: '2026-06-02T12:00:00.000Z' },
+      { id: 'g3', name: 'No Timestamp Remote', target: 600 },
+      { id: 'g4', name: 'Remote Only', target: 4000, updatedAt: '2026-06-01T11:00:00.000Z' },
+      { id: 'g2', name: 'Local Only', target: 2000, updatedAt: '2026-06-01T10:00:00.000Z' },
+    ]);
+
+    const mergedPreferLocal = mergeConfigBlobValue('quick_templates_v1', localGoals, remoteGoals, false);
+    const parsedLocalPref = JSON.parse(mergedPreferLocal!) as Array<{ id: string; name: string }>;
+    expect(parsedLocalPref.find((x) => x.id === 'g1')?.name).toBe('Emergency Local Newer');
+    expect(parsedLocalPref.find((x) => x.id === 'g3')?.name).toBe('No Timestamp Local');
+  });
+
+  it('returns null for id-object arrays containing malformed items without string id', () => {
+    expect(
+      mergeConfigBlobValue(
+        'savings_goals_v1',
+        JSON.stringify([{ name: 'missing-id' }]),
+        JSON.stringify([{ id: 'g1', name: 'valid' }]),
+        true
+      )
+    ).toBeNull();
+  });
+
+  it('unions string arrays (ignored_duplicates_v1, dismissed_subscriptions_v1) deterministically without duplicates', () => {
+    const localRaw = JSON.stringify(['sub-b', 'sub-c', 'sub-b']);
+    const remoteRaw = JSON.stringify(['sub-a', 'sub-b']);
+
+    const mergedDupes = mergeConfigBlobValue('ignored_duplicates_v1', localRaw, remoteRaw, true);
+    expect(JSON.parse(mergedDupes!)).toEqual(['sub-a', 'sub-b', 'sub-c']);
+
+    const mergedSubs = mergeConfigBlobValue('dismissed_subscriptions_v1', localRaw, remoteRaw, false);
+    expect(JSON.parse(mergedSubs!)).toEqual(['sub-a', 'sub-b', 'sub-c']);
+  });
+});
