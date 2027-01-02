@@ -3,6 +3,7 @@ import {
   pruneChatHistory,
   type StoredChatConversation,
 } from './aiChatHistory';
+import { TAG_ICONS_CONFIG_KEY } from './tagIcons';
 
 // Keys that are device-local and should never be uploaded to cloud user_config
 export const LOCAL_ONLY_CONFIG_KEYS: ReadonlySet<string> = new Set([
@@ -20,6 +21,7 @@ export const LOCAL_ONLY_CONFIG_KEYS: ReadonlySet<string> = new Set([
 export const MERGEABLE_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'confirmed_bills_v1',
   'tag_budgets_v1',
+  TAG_ICONS_CONFIG_KEY,
   'credit_card_limits_v1',
   'savings_goals_v1',
   'quick_templates_v1',
@@ -28,9 +30,11 @@ export const MERGEABLE_CONFIG_KEYS: ReadonlySet<string> = new Set([
   AI_CHAT_HISTORY_CONFIG_KEY,
 ]);
 
+// Pure key-union object maps (tag_icons_v1 matches tag_budgets_v1 conflict resolution)
 const OBJECT_MAP_KEYS: ReadonlySet<string> = new Set([
   'confirmed_bills_v1',
   'tag_budgets_v1',
+  TAG_ICONS_CONFIG_KEY,
   'credit_card_limits_v1',
 ]);
 

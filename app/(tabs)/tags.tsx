@@ -33,6 +33,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAppTheme } from '../../src/styles/theme';
 import { useLanguage } from '../../src/context/LanguageContext';
 import { TagTrapezoid } from '../../src/components/Ledger/TagTrapezoid';
+import { TagIconBadge } from '../../src/components/Ledger/TagIconBadge';
 import { TodayCalendarIcon } from '../../src/components/Ledger/TodayCalendarIcon';
 import { HorizonteGridButton } from '../../src/components/Ledger/HorizonteGridButton';
 import { TagEditorModal } from '../../src/components/Forms/TagEditorModal';
@@ -56,6 +57,12 @@ import {
   parseTagBudgetsConfig,
   serializeTagBudgetsConfig,
 } from '../../src/utils/tagBudgets';
+import {
+  TAG_ICONS_CONFIG_KEY,
+  parseTagIconsConfig,
+  resolveTagIconId,
+  serializeTagIconsConfig,
+} from '../../src/utils/tagIcons';
 import { TagSparkline } from '../../src/components/Charts/TagSparkline';
 import { findMatchingTagId } from '../../src/utils/autoTag';
 import {
@@ -102,6 +109,11 @@ export default function TagsScreen() {
   const budgetsByTagId = useMemo(
     () => parseTagBudgetsConfig(rawBudgetsConfig),
     [rawBudgetsConfig],
+  );
+  const rawIconsConfig = useConfigValue(TAG_ICONS_CONFIG_KEY, '{}');
+  const iconsByTagId = useMemo(
+    () => parseTagIconsConfig(rawIconsConfig),
+    [rawIconsConfig],
   );
 
   const start = useMemo(() => startOfMonth(currentDate), [currentDate]);
@@ -346,6 +358,19 @@ export default function TagsScreen() {
               await setConfigValue(
                 TAG_BUDGETS_CONFIG_KEY,
                 serializeTagBudgetsConfig(currentBudgets),
+                user?.id ?? null,
+              );
+            }
+            const iconRows = await db.query<{ value: string }>(
+              'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
+              [TAG_ICONS_CONFIG_KEY],
+            );
+            const currentIcons = parseTagIconsConfig(iconRows[0]?.value);
+            if (Object.prototype.hasOwnProperty.call(currentIcons, tagId)) {
+              delete currentIcons[tagId];
+              await setConfigValue(
+                TAG_ICONS_CONFIG_KEY,
+                serializeTagIconsConfig(currentIcons),
                 user?.id ?? null,
               );
             }
@@ -646,7 +671,12 @@ export default function TagsScreen() {
                 const rowMainContent = (
                   <>
                     <View style={[styles.tagInfo, isNarrow && styles.tagInfoNarrow]}>
-                      <TagTrapezoid color={tag.color || '#ADE695'} size={18} />
+                      <TagIconBadge
+                        color={tag.color || '#ADE695'}
+                        iconId={resolveTagIconId(iconsByTagId, tag.id)}
+                        size={26}
+                        fallbackSize={18}
+                      />
                       <View style={styles.tagNameCol}>
                         <Text
                           style={[styles.tagName, { color: colors.textPrimary }]}
@@ -1096,7 +1126,12 @@ export default function TagsScreen() {
                     ]}
                   >
                     <View style={styles.pickerOptionLeft}>
-                      <TagTrapezoid color={tg.color || '#ADE695'} size={16} />
+                      <TagIconBadge
+                        color={tg.color || '#ADE695'}
+                        iconId={resolveTagIconId(iconsByTagId, tg.id)}
+                        size={26}
+                        fallbackSize={16}
+                      />
                       <Text
                         style={[styles.pickerOptionName, { color: colors.textPrimary }]}
                         numberOfLines={1}

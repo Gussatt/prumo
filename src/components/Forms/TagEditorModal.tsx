@@ -28,6 +28,15 @@ import {
   parseTagBudgetsConfig,
   serializeTagBudgetsConfig,
 } from '../../utils/tagBudgets';
+import {
+  TAG_ICONS_CONFIG_KEY,
+  TAG_ICON_IDS,
+  parseTagIconsConfig,
+  resolveTagIconId,
+  serializeTagIconsConfig,
+  type TagIconId,
+} from '../../utils/tagIcons';
+import { TAG_ICON_COMPONENTS, TagIconBadge } from '../Ledger/TagIconBadge';
 import * as Crypto from 'expo-crypto';
 
 interface Props {
@@ -114,6 +123,11 @@ export const TagEditorModal: React.FC<Props> = ({
     () => parseTagBudgetsConfig(rawBudgetsConfig),
     [rawBudgetsConfig]
   );
+  const rawIconsConfig = useConfigValue(TAG_ICONS_CONFIG_KEY, '{}');
+  const iconsByTagId = useMemo(
+    () => parseTagIconsConfig(rawIconsConfig),
+    [rawIconsConfig]
+  );
 
   const [name, setName] = useState(() => tag?.name || '');
   const [selectedColor, setSelectedColor] = useState(
@@ -147,6 +161,11 @@ export const TagEditorModal: React.FC<Props> = ({
   const [monthlyCapDraft, setMonthlyCapDraft] = useState<string | null>(null);
   const monthlyCapInput =
     monthlyCapDraft !== null ? monthlyCapDraft : formatBudgetCapForInput(savedCap, language);
+  const savedIconId = tagId ? resolveTagIconId(iconsByTagId, tagId) : null;
+  const [selectedIconDraft, setSelectedIconDraft] = useState<TagIconId | null | undefined>(
+    undefined
+  );
+  const selectedIconId = selectedIconDraft !== undefined ? selectedIconDraft : savedIconId;
   const [prevSession, setPrevSession] = useState<{
     isOpen: boolean;
     tagId: string | undefined;
@@ -169,6 +188,7 @@ export const TagEditorModal: React.FC<Props> = ({
       setKeywords([]);
       setKeywordInput('');
       setMonthlyCapDraft(null);
+      setSelectedIconDraft(undefined);
     }
   }
 
@@ -301,6 +321,30 @@ export const TagEditorModal: React.FC<Props> = ({
             );
           }
         }
+
+        if (selectedIconDraft !== undefined) {
+          const iconRows = await db.query<{ value: string }>(
+            'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
+            [TAG_ICONS_CONFIG_KEY]
+          );
+          const currentIcons = parseTagIconsConfig(iconRows[0]?.value);
+          const hadIcon = Object.prototype.hasOwnProperty.call(currentIcons, targetTagId);
+          if (selectedIconDraft !== null) {
+            currentIcons[targetTagId] = selectedIconDraft;
+            await setConfigValue(
+              TAG_ICONS_CONFIG_KEY,
+              serializeTagIconsConfig(currentIcons),
+              user?.id ?? null
+            );
+          } else if (hadIcon) {
+            delete currentIcons[targetTagId];
+            await setConfigValue(
+              TAG_ICONS_CONFIG_KEY,
+              serializeTagIconsConfig(currentIcons),
+              user?.id ?? null
+            );
+          }
+        }
       });
 
       onSave();
@@ -344,6 +388,19 @@ export const TagEditorModal: React.FC<Props> = ({
                 await setConfigValue(
                   TAG_BUDGETS_CONFIG_KEY,
                   serializeTagBudgetsConfig(currentBudgets),
+                  user?.id ?? null
+                );
+              }
+              const iconRows = await db.query<{ value: string }>(
+                'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
+                [TAG_ICONS_CONFIG_KEY]
+              );
+              const currentIcons = parseTagIconsConfig(iconRows[0]?.value);
+              if (Object.prototype.hasOwnProperty.call(currentIcons, tag.id)) {
+                delete currentIcons[tag.id];
+                await setConfigValue(
+                  TAG_ICONS_CONFIG_KEY,
+                  serializeTagIconsConfig(currentIcons),
                   user?.id ?? null
                 );
               }
@@ -500,6 +557,73 @@ export const TagEditorModal: React.FC<Props> = ({
                       )}
                     </Pressable>
                   ))}
+                </View>
+              </View>
+
+              <View style={styles.section}>
+                <View style={styles.iconHeaderRow}>
+                  <View style={styles.iconHeaderLeft}>
+                    <TagIconBadge color={selectedColor} iconId={selectedIconId} size={26} />
+                    <Text style={[styles.iconSectionLabel, { color: colors.textPrimary }]}>
+                      {t('tagIcon.section_label')}
+                    </Text>
+                  </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('tagIcon.none')}
+                    accessibilityState={{ selected: selectedIconId === null }}
+                    onPress={() => setSelectedIconDraft(null)}
+                    hitSlop={4}
+                    style={({ pressed }) => [
+                      styles.iconClearBtn,
+                      {
+                        backgroundColor:
+                          selectedIconId === null ? colors.brandSoft : colors.surface,
+                        opacity: pressed ? 0.72 : 1,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.iconClearText,
+                        {
+                          color:
+                            selectedIconId === null ? colors.brandText : colors.textSecondary,
+                        },
+                      ]}
+                    >
+                      {t('tagIcon.none')}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                <View style={styles.iconGrid}>
+                  {TAG_ICON_IDS.map((iconId) => {
+                    const IconComponent = TAG_ICON_COMPONENTS[iconId];
+                    const isSelected = selectedIconId === iconId;
+                    return (
+                      <Pressable
+                        key={iconId}
+                        accessibilityRole="button"
+                        accessibilityLabel={t(`tagIcon.${iconId}`)}
+                        accessibilityState={{ selected: isSelected }}
+                        onPress={() => setSelectedIconDraft(isSelected ? null : iconId)}
+                        style={({ pressed }) => [
+                          styles.iconCell,
+                          {
+                            backgroundColor: isSelected ? colors.brandSoft : colors.surface,
+                            opacity: pressed ? 0.72 : 1,
+                          },
+                        ]}
+                      >
+                        <IconComponent
+                          size={20}
+                          color={isSelected ? colors.brandText : colors.textSecondary}
+                          strokeWidth={isSelected ? 2.25 : 1.9}
+                        />
+                      </Pressable>
+                    );
+                  })}
                 </View>
               </View>
 
@@ -755,6 +879,38 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
   },
   colorName: { fontSize: 15, fontWeight: '600' },
+  iconHeaderRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginBottom: 14,
+  },
+  iconHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  iconSectionLabel: { fontWeight: '700', fontSize: 15, flexShrink: 1 },
+  iconClearBtn: {
+    minHeight: 44,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  iconClearText: { fontSize: 13, fontWeight: '600' },
+  iconGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  iconCell: {
+    width: 44,
+    height: 44,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   advancedSection: {
     marginTop: 20,
     paddingTop: 20,
