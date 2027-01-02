@@ -42,7 +42,7 @@ export interface ProxyRuntimeDeps {
   };
 }
 
-export const MAX_BODY_BYTES = 64 * 1024; // 64 KB
+export const MAX_BODY_BYTES = 128 * 1024; // 128 KB
 export const FETCH_TIMEOUT_MS = 25_000;
 
 export const CORS_HEADERS: Record<string, string> = {
@@ -121,10 +121,10 @@ function sanitizeHistory(raw: unknown): ProxyHistoryItem[] {
         typeof (item as { content?: unknown }).content === 'string' &&
         (item as { content: string }).content.trim().length > 0,
     )
-    .slice(-12)
+    .slice(-16)
     .map((item) => ({
       role: item.role,
-      content: item.content.trim().slice(0, 2000),
+      content: item.content.trim().slice(0, 4000),
     }));
 }
 
@@ -284,7 +284,7 @@ async function callUpstreamProvider(params: {
     },
     body: JSON.stringify({
       model: params.model,
-      max_tokens: 1024,
+      max_tokens: 2048,
       temperature: 0.2,
       ...(params.systemPrompt ? { system: params.systemPrompt } : {}),
       messages,
@@ -366,7 +366,7 @@ export async function handlePrumoAiChatRequest(
     return jsonResponse({ error: 'Failed to read request body' }, 400);
   }
   if (bodyResult.tooLarge) {
-    return jsonResponse({ error: 'Payload too large (max 64 KB)' }, 413);
+    return jsonResponse({ error: 'Payload too large (max 128 KB)' }, 413);
   }
 
   let body: ProxyChatRequestBody;
@@ -386,7 +386,7 @@ export async function handlePrumoAiChatRequest(
   }
 
   const systemPrompt =
-    typeof body.systemPrompt === 'string' ? body.systemPrompt.trim().slice(0, 12_000) : '';
+    typeof body.systemPrompt === 'string' ? body.systemPrompt.trim().slice(0, 20_000) : '';
   const history = sanitizeHistory(body.history);
 
   // Bounded provider hint: never accept custom endpoints or unsupported providers from client

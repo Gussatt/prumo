@@ -517,7 +517,7 @@ async function callAnthropic(params: {
       },
       body: JSON.stringify({
         model: params.model,
-        max_tokens: 1024,
+        max_tokens: 2048,
         temperature: 0.2,
         system: params.systemPrompt,
         messages,
@@ -604,6 +604,371 @@ function buildFallbackResult(params: {
     fallbackReason: params.reason,
     fallbackNotice: formatFallbackNotice(params.reason, lang, redactedDetail),
   };
+}
+
+export interface RawAiJsonTurnParams {
+  systemPrompt: string;
+  message: string;
+  history?: readonly AiChatHistoryItem[];
+  language?: AiLanguage;
+  config?: Partial<AiProviderConfig>;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  retryDelayMs?: number;
+  accessToken?: string;
+  supabaseUrl?: string;
+  supabaseAnonKey?: string;
+}
+
+export type RawAiJsonTurnResult =
+  | {
+      ok: true;
+      rawText: string;
+      provider: AiProviderId;
+      mode: AiConnectionMode;
+      model: string;
+    }
+  | {
+      ok: false;
+      provider: AiProviderId;
+      mode: AiConnectionMode;
+      model: string;
+      fallbackReason: AiFallbackReason;
+      fallbackNotice: string;
+    };
+
+/**
+ * Low-level JSON turn runner reusing the exact transport, auth-refresh, retry,
+ * timeout, and secret-redaction pipeline for both single-turn chat and the ReAct agent loop.
+ */
+export async function requestRawAiJsonTurn(
+  params: RawAiJsonTurnParams,
+): Promise<RawAiJsonTurnResult> {
+  const storedConfig = await loadAiProviderConfig();
+  const effectiveProvider =
+    params.config?.provider && VALID_PROVIDERS.has(params.config.provider)
+      ? params.config.provider
+      : storedConfig.provider;
+  const providerOverridden =
+    params.config?.provider !== undefined && params.config.provider !== storedConfig.provider;
+
+  const baseConfig = params.config
+    ? sanitizeConfig({
+        ...storedConfig,
+        ...params.config,
+        apiKey:
+          params.config.apiKey !== undefined
+            ? params.config.apiKey
+            : providerOverridden
+              ? ''
+              : storedConfig.apiKey,
+        model:
+          params.config.model !== undefined
+            ? params.config.model
+            : providerOverridden
+              ? getDefaultModelForProvider(effectiveProvider)
+              : storedConfig.model,
+      })
+    : storedConfig;
+
+  const lang: AiLanguage = params.language === 'en' ? 'en' : 'pt';
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const timeoutMs =
+    typeof params.timeoutMs === 'number' && Number.isFinite(params.timeoutMs) && params.timeoutMs > 0
+      ? params.timeoutMs
+      : AI_REQUEST_TIMEOUT_MS;
+  const retryDelayMs =
+    typeof params.retryDelayMs === 'number' &&
+    Number.isFinite(params.retryDelayMs) &&
+    params.retryDelayMs >= 0
+      ? Math.min(MAX_RETRY_DELAY_MS, params.retryDelayMs)
+      : AI_RETRY_DELAY_MS;
+
+  const { mode, provider, model, apiKey, customEndpoint } = baseConfig;
+
+  const fail = (
+    reason: AiFallbackReason,
+    failProvider: AiProviderId,
+    failMode: AiConnectionMode,
+    failModel: string,
+    detail?: string,
+    secrets?: readonly (string | undefined | null)[],
+  ): RawAiJsonTurnResult => {
+    const redactedDetail = detail ? redactAiSecret(detail, secrets) : undefined;
+    return {
+      ok: false,
+      provider: failProvider,
+      mode: failMode,
+      model: failModel,
+      fallbackReason: reason,
+      fallbackNotice: formatFallbackNotice(reason, lang, redactedDetail),
+    };
+  };
+
+  if (mode === 'offline' || provider === 'offline') {
+    return fail('offline_mode', provider, 'offline', getDefaultModelForProvider('offline'));
+  }
+
+  const systemPrompt = params.systemPrompt;
+  const history = normalizeHistory(params.history);
+
+  if (mode === 'cloud_proxy') {
+    let accessToken = params.accessToken?.trim() || '';
+    if (!accessToken && supabase) {
+      try {
+        const sessionRes = await supabase.auth.getSession();
+        accessToken = sessionRes.data.session?.access_token?.trim() || '';
+      } catch {
+        accessToken = '';
+      }
+    }
+
+    const supabaseUrl = (
+      params.supabaseUrl ??
+      process.env.EXPO_PUBLIC_SUPABASE_URL ??
+      ''
+    )
+      .trim()
+      .replace(/\/+$/, '');
+    const supabaseAnonKey = (
+      params.supabaseAnonKey ??
+      process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ??
+      ''
+    ).trim();
+
+    if (!accessToken || !supabaseUrl) {
+      return fail('missing_session', provider, mode, model, undefined, [
+        accessToken,
+        supabaseAnonKey,
+      ]);
+    }
+
+    if (!isValidSupabaseProxyUrl(supabaseUrl)) {
+      return fail('invalid_endpoint', provider, mode, model, undefined, [
+        accessToken,
+        supabaseAnonKey,
+      ]);
+    }
+
+    const secrets = [accessToken, supabaseAnonKey, apiKey];
+    const proxyProvider =
+      provider === 'google' || provider === 'openai' || provider === 'anthropic'
+        ? provider
+        : 'google';
+
+    const postProxy = async (token: string): Promise<Response> => {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      };
+      if (supabaseAnonKey) {
+        headers.apikey = supabaseAnonKey;
+      }
+
+      return fetchWithTimeout(
+        fetchImpl,
+        `${supabaseUrl}/functions/v1/prumo-ai-chat`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            message: params.message,
+            systemPrompt,
+            history,
+            provider: proxyProvider,
+            model,
+          }),
+        },
+        timeoutMs,
+      );
+    };
+
+    const readProxyErrorDetail = async (res: Response): Promise<string | undefined> => {
+      try {
+        const errJson = (await res.clone().json()) as {
+          error?: unknown;
+          detail?: unknown;
+          message?: unknown;
+        } | null;
+        if (!errJson || typeof errJson !== 'object') return undefined;
+        const parts: string[] = [];
+        if (typeof errJson.detail === 'string' && errJson.detail.trim()) {
+          parts.push(errJson.detail.trim());
+        } else if (typeof errJson.error === 'string' && errJson.error.trim()) {
+          parts.push(errJson.error.trim());
+        } else if (typeof errJson.message === 'string' && errJson.message.trim()) {
+          parts.push(errJson.message.trim());
+        }
+        return parts.length > 0 ? redactAiSecret(parts.join(' '), secrets) : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+
+    try {
+      let refreshedOnce = false;
+      const res = await executeWithSingleRetry(async () => {
+        let currentRes = await postProxy(accessToken);
+        if (
+          currentRes.status === 401 &&
+          !refreshedOnce &&
+          !params.accessToken &&
+          supabase
+        ) {
+          refreshedOnce = true;
+          try {
+            const refreshed = await supabase.auth.refreshSession();
+            const nextToken = refreshed.data.session?.access_token?.trim() || '';
+            if (nextToken) {
+              accessToken = nextToken;
+              secrets.push(nextToken);
+              currentRes = await postProxy(nextToken);
+            }
+          } catch {
+            // Keep original 401 response
+          }
+        }
+        if (!currentRes.ok) {
+          const detail = await readProxyErrorDetail(currentRes);
+          throw new HttpStatusError(currentRes.status, detail);
+        }
+        return currentRes;
+      }, retryDelayMs);
+
+      const json = await parseJsonOrThrow<{
+        rawText?: string;
+        provider?: AiProviderId;
+        model?: string;
+      }>(res, 'proxy');
+      if (typeof json?.rawText !== 'string' || !json.rawText.trim()) {
+        throw new InvalidAiResponseError('Empty proxy response');
+      }
+
+      const responseProvider =
+        json.provider && VALID_PROVIDERS.has(json.provider) ? json.provider : proxyProvider;
+      const responseModel =
+        typeof json.model === 'string' && isValidModelName(json.model.trim())
+          ? json.model.trim()
+          : model;
+
+      return {
+        ok: true,
+        rawText: json.rawText,
+        provider: responseProvider,
+        mode: 'cloud_proxy',
+        model: responseModel,
+      };
+    } catch (err) {
+      if (err instanceof HttpStatusError) {
+        return fail(
+          'http_error',
+          proxyProvider,
+          'cloud_proxy',
+          model,
+          err.detail ? `HTTP ${err.status}: ${err.detail}` : `HTTP ${err.status}`,
+          secrets,
+        );
+      }
+      if (err instanceof InvalidAiResponseError) {
+        return fail('invalid_response', proxyProvider, 'cloud_proxy', model, err.message, secrets);
+      }
+      if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
+        return fail('timeout', proxyProvider, 'cloud_proxy', model, undefined, secrets);
+      }
+      const msg = err instanceof Error ? err.message : String(err ?? 'Network error');
+      return fail('network_error', proxyProvider, 'cloud_proxy', model, msg, secrets);
+    }
+  }
+
+  if (!apiKey && provider !== 'custom') {
+    return fail('missing_api_key', provider, mode, model);
+  }
+
+  const secrets = [apiKey];
+  try {
+    let customUrl: string | null = null;
+    if (provider === 'custom') {
+      const check = validateCustomEndpointUrl(customEndpoint);
+      if (!check.valid || !check.normalizedUrl) {
+        return fail('invalid_endpoint', provider, mode, model, check.reason, secrets);
+      }
+      customUrl = check.normalizedUrl;
+    }
+
+    const rawText = await executeWithSingleRetry(async () => {
+      if (provider === 'google') {
+        return callGoogleGemini({
+          model,
+          apiKey,
+          systemPrompt,
+          history,
+          message: params.message,
+          fetchImpl,
+          timeoutMs,
+        });
+      }
+      if (provider === 'openai') {
+        return callOpenAiCompatible({
+          endpoint: 'https://api.openai.com/v1/chat/completions',
+          model,
+          apiKey,
+          systemPrompt,
+          history,
+          message: params.message,
+          fetchImpl,
+          timeoutMs,
+        });
+      }
+      if (provider === 'anthropic') {
+        return callAnthropic({
+          model,
+          apiKey,
+          systemPrompt,
+          history,
+          message: params.message,
+          fetchImpl,
+          timeoutMs,
+        });
+      }
+      return callOpenAiCompatible({
+        endpoint: customUrl as string,
+        model,
+        apiKey,
+        systemPrompt,
+        history,
+        message: params.message,
+        fetchImpl,
+        timeoutMs,
+      });
+    }, retryDelayMs);
+
+    return {
+      ok: true,
+      rawText,
+      provider,
+      mode: 'direct',
+      model,
+    };
+  } catch (err) {
+    if (err instanceof HttpStatusError) {
+      return fail(
+        'http_error',
+        provider,
+        'direct',
+        model,
+        err.detail ? `HTTP ${err.status}: ${err.detail}` : `HTTP ${err.status}`,
+        secrets,
+      );
+    }
+    if (err instanceof InvalidAiResponseError) {
+      return fail('invalid_response', provider, 'direct', model, err.message, secrets);
+    }
+    if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
+      return fail('timeout', provider, 'direct', model, undefined, secrets);
+    }
+    const msg = err instanceof Error ? err.message : String(err ?? 'Network error');
+    return fail('network_error', provider, 'direct', model, msg, secrets);
+  }
 }
 
 /**

@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AgentActionsCard } from '../src/components/AiChat/AgentActionsCard';
 import { AiChatHistorySheet } from '../src/components/AiChat/AiChatHistorySheet';
 import { PrumoAiAvatar } from '../src/components/ui/PrumoAiAvatar';
 import { ResponsiveModal } from '../src/components/ui/ResponsiveModal';
@@ -48,17 +49,32 @@ import {
   softDeleteActiveTransactions,
 } from '../src/hooks/useTransaction';
 import {
+  executeConfirmedAgentAction,
+  undoAgentBundle,
+  type AgentExecutorDeps,
+  type AgentSettingsSnapshot,
+} from '../src/services/aiAgentExecutor';
+import { runAgenticChatTurn } from '../src/services/aiAgentLoop';
+import {
   DEFAULT_AI_PROVIDER_CONFIG,
   getDefaultModelForProvider,
   loadAiProviderConfig,
   saveAiProviderConfig,
-  sendAiChatMessage,
   validateCustomEndpointUrl,
   type AiChatHistoryItem,
   type AiConnectionMode,
   type AiProviderConfig,
   type AiProviderId,
 } from '../src/services/aiProvider';
+import {
+  createEmptyAgentUndoBundle,
+  hasAgentUndoEntries,
+  isValidAgentNavRoute,
+  OWNER_ONLY_AGENT_TOOLS,
+  type AgentNavRoute,
+  type AgentPendingConfirmation,
+  type AgentUndoBundle,
+} from '../src/utils/aiAgentTools';
 import { COLOR_SCHEMES, useAppTheme, type AppColors } from '../src/styles/theme';
 import {
   AI_CHAT_ACTIVE_ID_CONFIG_KEY,
@@ -236,6 +252,23 @@ function toStoredReply(
     if (reply.bankSnapshot) stored.bankSnapshot = reply.bankSnapshot;
     if (reply.bankSnapshotFocus) stored.bankSnapshotFocus = reply.bankSnapshotFocus;
   }
+  if (reply.agentSummary) {
+    const cleanReceipts = reply.agentSummary.receipts.filter(
+      (r) => allowBankSnapshot || !OWNER_ONLY_AGENT_TOOLS.has(r.tool),
+    );
+    const cleanRoute =
+      reply.agentSummary.navigateRoute &&
+      isValidAgentNavRoute(reply.agentSummary.navigateRoute, allowBankSnapshot)
+        ? reply.agentSummary.navigateRoute
+        : undefined;
+    if (cleanReceipts.length > 0 || cleanRoute) {
+      stored.agentSummary = {
+        receipts: cleanReceipts,
+        ...(cleanRoute ? { navigateRoute: cleanRoute } : {}),
+        hasMutations: cleanReceipts.some((r) => Boolean(r.mutated)),
+      };
+    }
+  }
   return stored;
 }
 
@@ -282,6 +315,23 @@ function fromStoredReply(
   if (allowBankSnapshot) {
     if (stored.bankSnapshot) reply.bankSnapshot = stored.bankSnapshot;
     if (stored.bankSnapshotFocus) reply.bankSnapshotFocus = stored.bankSnapshotFocus;
+  }
+  if (stored.agentSummary) {
+    const cleanReceipts = stored.agentSummary.receipts.filter(
+      (r) => allowBankSnapshot || !OWNER_ONLY_AGENT_TOOLS.has(r.tool),
+    );
+    const cleanRoute =
+      stored.agentSummary.navigateRoute &&
+      isValidAgentNavRoute(stored.agentSummary.navigateRoute, allowBankSnapshot)
+        ? stored.agentSummary.navigateRoute
+        : undefined;
+    if (cleanReceipts.length > 0 || cleanRoute) {
+      reply.agentSummary = {
+        receipts: cleanReceipts,
+        ...(cleanRoute ? { navigateRoute: cleanRoute } : {}),
+        hasMutations: cleanReceipts.some((r) => Boolean(r.mutated)),
+      };
+    }
   }
   return reply;
 }
@@ -519,8 +569,15 @@ export default function AiChatScreen() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputText, setInputText] = useState('');
   const [isSending, setIsSending] = useState(false);
+  const [liveStepLabel, setLiveStepLabel] = useState<string | null>(null);
   const [saveStateByMsgId, setSaveStateByMsgId] = useState<Record<string, CardSaveState>>({});
   const [settingStateByMsgId, setSettingStateByMsgId] = useState<Record<string, SettingCardState>>({});
+  const [agentActionStateByMsgId, setAgentActionStateByMsgId] = useState<
+    Record<string, 'applied' | 'undone'>
+  >({});
+  const [pendingConfirmationsByMsgId, setPendingConfirmationsByMsgId] = useState<
+    Record<string, AgentPendingConfirmation[]>
+  >({});
   const [busyMsgIds, setBusyMsgIds] = useState<Record<string, boolean>>({});
   const [simSelectionByMsgId, setSimSelectionByMsgId] = useState<
     Record<string, SimPresetSelection>
@@ -554,6 +611,7 @@ export default function AiChatScreen() {
   const messagesRef = useRef<ChatMessage[]>(messages);
   const saveStateByMsgIdRef = useRef<Record<string, CardSaveState>>(saveStateByMsgId);
   const settingStateByMsgIdRef = useRef<Record<string, SettingCardState>>(settingStateByMsgId);
+  const agentUndoByMsgIdRef = useRef<Record<string, AgentUndoBundle>>({});
   const simSelectionByMsgIdRef = useRef<Record<string, SimPresetSelection>>(simSelectionByMsgId);
   const selectedBillIdByMsgIdRef = useRef<Record<string, string>>(selectedBillIdByMsgId);
   const conversationsRef = useRef<StoredChatConversation[]>(conversations);
@@ -679,13 +737,16 @@ export default function AiChatScreen() {
 
   const starterPrompts = useMemo<Array<{ icon: VividFeatureIconName; text: string }>>(
     () => [
+      ...(isOwner
+        ? [{ icon: 'pluggy' as const, text: t('aiAgent.starter_pluggy_sync') }]
+        : []),
+      { icon: 'quick_log', text: t('aiAgent.starter_categorize') },
+      { icon: 'bill_check', text: t('aiAgent.starter_recurring') },
       { icon: 'safe_spend', text: t('aiChat.starter_safe_to_spend') },
       { icon: 'breakdown', text: t('aiChat.starter_breakdown') },
       ...(isOwner && bankContext
         ? [{ icon: 'pluggy' as const, text: t('pluggy_ai.starter_banks') }]
         : []),
-      { icon: 'bill_check', text: t('aiChat.starter_bill') },
-      { icon: 'quick_log', text: t('aiChat.starter_compound') },
       { icon: isDark ? 'theme_light' : 'theme_dark', text: t('aiChat.starter_setting') },
     ],
     [t, isDark, isOwner, bankContext],
@@ -938,12 +999,16 @@ export default function AiChatScreen() {
     chatEpochRef.current += 1;
     sendInFlightRef.current = false;
     setIsSending(false);
+    setLiveStepLabel(null);
     setMessages([]);
     messagesRef.current = [];
     setSaveStateByMsgId({});
     saveStateByMsgIdRef.current = {};
     setSettingStateByMsgId({});
     settingStateByMsgIdRef.current = {};
+    setAgentActionStateByMsgId({});
+    setPendingConfirmationsByMsgId({});
+    agentUndoByMsgIdRef.current = {};
     setBusyMsgIds({});
     setSimSelectionByMsgId({});
     simSelectionByMsgIdRef.current = {};
@@ -1724,6 +1789,135 @@ export default function AiChatScreen() {
     ],
   );
 
+  const compactDaysRef = useRef(false);
+  useEffect(() => {
+    void readCompactDaysPreference()
+      .then((val) => {
+        compactDaysRef.current = Boolean(val);
+      })
+      .catch(() => {});
+  }, []);
+
+  const agentExecutorDeps = useMemo<AgentExecutorDeps>(
+    () => ({
+      userId: user?.id ?? null,
+      isOwner,
+      language,
+      todayYmd: toDateKey(new Date()),
+      getSettings: (): AgentSettingsSnapshot => ({
+        theme,
+        colorScheme,
+        language,
+        hideBalances,
+        compactDays: compactDaysRef.current,
+      }),
+      applySettings: async (changes) => {
+        if (changes.theme) setTheme(changes.theme);
+        if (changes.colorScheme) setColorScheme(changes.colorScheme);
+        if (changes.language) setLanguage(changes.language);
+        if (typeof changes.hideBalances === 'boolean') setHideBalances(changes.hideBalances);
+        if (typeof changes.compactDays === 'boolean') {
+          compactDaysRef.current = changes.compactDays;
+          setCompactDaysPreference(changes.compactDays);
+        }
+      },
+      syncNow: async () => {
+        if (user) {
+          await syncNow();
+        }
+      },
+    }),
+    [
+      user,
+      isOwner,
+      language,
+      theme,
+      colorScheme,
+      hideBalances,
+      setTheme,
+      setColorScheme,
+      setLanguage,
+      setHideBalances,
+      syncNow,
+    ],
+  );
+
+  const handleUndoAgentActions = useCallback(
+    async (msgId: string) => {
+      const bundle = agentUndoByMsgIdRef.current[msgId];
+      if (!bundle || actionBusyRef.current.has(msgId)) return;
+      actionBusyRef.current.add(msgId);
+      setBusyMsgIds((prev) => ({ ...prev, [msgId]: true }));
+      try {
+        await undoAgentBundle(bundle, agentExecutorDeps);
+        if (mountedRef.current) {
+          setAgentActionStateByMsgId((prev) => ({ ...prev, [msgId]: 'undone' }));
+          showToast({ message: t('aiAgent.undone_toast') });
+        }
+      } catch {
+        if (mountedRef.current) {
+          showToast({ message: t('aiAgent.error_toast') });
+        }
+      } finally {
+        actionBusyRef.current.delete(msgId);
+        if (mountedRef.current) {
+          setBusyMsgIds((prev) => ({ ...prev, [msgId]: false }));
+        }
+      }
+    },
+    [agentExecutorDeps, t],
+  );
+
+  const handleConfirmAgentAction = useCallback(
+    async (msgId: string, confirmation: AgentPendingConfirmation) => {
+      if (actionBusyRef.current.has(msgId)) return;
+      actionBusyRef.current.add(msgId);
+      setBusyMsgIds((prev) => ({ ...prev, [msgId]: true }));
+      try {
+        const bundle = agentUndoByMsgIdRef.current[msgId] ?? createEmptyAgentUndoBundle();
+        const res = await executeConfirmedAgentAction(confirmation, agentExecutorDeps, bundle);
+        agentUndoByMsgIdRef.current[msgId] = bundle;
+        if (mountedRef.current) {
+          setPendingConfirmationsByMsgId((prev) => ({
+            ...prev,
+            [msgId]: (prev[msgId] ?? []).filter((c) => c.id !== confirmation.id),
+          }));
+          if (res.ok) {
+            setAgentActionStateByMsgId((prev) => ({ ...prev, [msgId]: 'applied' }));
+            showToast({ message: t('aiAgent.confirmed_toast') });
+          } else {
+            showToast({ message: t('aiAgent.error_toast') });
+          }
+        }
+      } catch {
+        if (mountedRef.current) {
+          showToast({ message: t('aiAgent.error_toast') });
+        }
+      } finally {
+        actionBusyRef.current.delete(msgId);
+        if (mountedRef.current) {
+          setBusyMsgIds((prev) => ({ ...prev, [msgId]: false }));
+        }
+      }
+    },
+    [agentExecutorDeps, t],
+  );
+
+  const handleCancelAgentConfirmation = useCallback((msgId: string, confirmationId: string) => {
+    setPendingConfirmationsByMsgId((prev) => ({
+      ...prev,
+      [msgId]: (prev[msgId] ?? []).filter((c) => c.id !== confirmationId),
+    }));
+  }, []);
+
+  const handleAgentNavigate = useCallback(
+    (route: AgentNavRoute) => {
+      if (!isValidAgentNavRoute(route, isOwner)) return;
+      router.push(route as never);
+    },
+    [isOwner, router],
+  );
+
   const handleSendMessage = useCallback(
     async (overrideText?: string) => {
       const raw = overrideText !== undefined ? overrideText : inputText;
@@ -1743,6 +1937,7 @@ export default function AiChatScreen() {
 
       sendInFlightRef.current = true;
       setIsSending(true);
+      setLiveStepLabel(null);
       if (overrideText === undefined) {
         setInputText('');
       }
@@ -1776,14 +1971,31 @@ export default function AiChatScreen() {
       });
 
       try {
-        const result = await sendAiChatMessage({
+        const result = await runAgenticChatTurn({
           message: trimmed,
           history: historySnapshot,
           context: assistantContext,
+          executorDeps: agentExecutorDeps,
+          onStepProgress: (progress) => {
+            if (mountedRef.current && chatEpochRef.current === requestEpoch) {
+              setLiveStepLabel(progress.label);
+            }
+          },
         });
         if (!mountedRef.current || chatEpochRef.current !== requestEpoch) return;
 
         const assistantId = `assistant-${Crypto.randomUUID()}`;
+        if (result.undoBundle && hasAgentUndoEntries(result.undoBundle)) {
+          agentUndoByMsgIdRef.current[assistantId] = result.undoBundle;
+          setAgentActionStateByMsgId((prev) => ({ ...prev, [assistantId]: 'applied' }));
+        }
+        if (result.pendingConfirmations.length > 0) {
+          setPendingConfirmationsByMsgId((prev) => ({
+            ...prev,
+            [assistantId]: result.pendingConfirmations,
+          }));
+        }
+
         const assistantMsg: ChatMessage = {
           id: assistantId,
           role: 'assistant',
@@ -1837,6 +2049,7 @@ export default function AiChatScreen() {
           sendInFlightRef.current = false;
           if (mountedRef.current) {
             setIsSending(false);
+            setLiveStepLabel(null);
           }
         }
       }
@@ -1846,6 +2059,7 @@ export default function AiChatScreen() {
       user?.id,
       isOwner,
       assistantContext,
+      agentExecutorDeps,
       applySettingChanges,
       persistActiveId,
       persistConversationSnapshot,
@@ -3555,6 +3769,20 @@ export default function AiChatScreen() {
             ) : null}
           </View>
 
+          {reply?.agentSummary || (pendingConfirmationsByMsgId[item.id]?.length ?? 0) > 0 ? (
+            <AgentActionsCard
+              summary={reply?.agentSummary}
+              pendingConfirmations={pendingConfirmationsByMsgId[item.id] ?? []}
+              isOwner={isOwner}
+              canUndo={hasAgentUndoEntries(agentUndoByMsgIdRef.current[item.id])}
+              isUndone={agentActionStateByMsgId[item.id] === 'undone'}
+              isBusy={Boolean(busyMsgIds[item.id])}
+              onUndo={() => void handleUndoAgentActions(item.id)}
+              onConfirm={(conf) => void handleConfirmAgentAction(item.id, conf)}
+              onCancelConfirmation={(confId) => handleCancelAgentConfirmation(item.id, confId)}
+              onNavigate={handleAgentNavigate}
+            />
+          ) : null}
           {showSettingCard && reply.settingChanges
             ? renderSettingChangesCard(item.id, reply.settingChanges)
             : null}
@@ -3589,6 +3817,8 @@ export default function AiChatScreen() {
       isOwner,
       saveStateByMsgId,
       settingStateByMsgId,
+      agentActionStateByMsgId,
+      pendingConfirmationsByMsgId,
       busyMsgIds,
       simSelectionByMsgId,
       selectedBillIdByMsgId,
@@ -3599,6 +3829,10 @@ export default function AiChatScreen() {
       handleConfirmBillPaid,
       handleUndoSaved,
       handleUndoSettings,
+      handleUndoAgentActions,
+      handleConfirmAgentAction,
+      handleCancelAgentConfirmation,
+      handleAgentNavigate,
       handleSelectSimPreset,
       handleSelectBillCandidate,
       t,
@@ -3903,7 +4137,7 @@ export default function AiChatScreen() {
                     <View style={styles.thinkingRow}>
                       <ActivityIndicator size="small" color={colors.brandText} />
                       <Text style={[styles.thinkingText, { color: colors.textMuted }]}>
-                        {t('aiChat.thinking')}
+                        {liveStepLabel || t('aiChat.thinking')}
                       </Text>
                     </View>
                   ) : null}

@@ -14,6 +14,15 @@ import {
   type TomorrowSpendSimulation,
 } from './aiFinanceAssistant';
 import {
+  ALLOWED_AGENT_TOOL_SET,
+  MAX_AGENT_RECEIPTS_PER_REPLY,
+  OWNER_ONLY_AGENT_TOOLS,
+  isValidAgentNavRoute,
+  type AgentActionReceipt,
+  type AgentToolName,
+  type AgentTurnSummary,
+} from './aiAgentTools';
+import {
   isValidBankSnapshotFocus,
   type AiBankAccountItem,
   type AiBankCreditCardItem,
@@ -55,6 +64,7 @@ export interface StoredAiReply {
   settingChanges?: AiSettingChange[];
   bankSnapshot?: AiBankSnapshotSummary;
   bankSnapshotFocus?: BankSnapshotFocus;
+  agentSummary?: AgentTurnSummary;
   requiresConfirmation: boolean;
 }
 
@@ -131,6 +141,7 @@ const VALID_INTENTS: ReadonlySet<AiAssistantIntent> = new Set([
   'confirm_bill_paid',
   'change_setting',
   'bank_snapshot',
+  'agent_actions',
   'undo',
   'help',
 ]);
@@ -799,6 +810,60 @@ function sanitizeBankSnapshot(raw: unknown): AiBankSnapshotSummary | undefined {
   };
 }
 
+const VALID_RECEIPT_STATUSES: ReadonlySet<AgentActionReceipt['status']> = new Set([
+  'ok',
+  'error',
+  'awaiting_confirmation',
+]);
+
+function sanitizeAgentSummary(
+  raw: unknown,
+  allowBankSnapshot: boolean,
+): AgentTurnSummary | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const receipts: AgentActionReceipt[] = [];
+  if (Array.isArray(raw.receipts)) {
+    for (const item of raw.receipts) {
+      if (receipts.length >= MAX_AGENT_RECEIPTS_PER_REPLY) break;
+      if (!isPlainObject(item)) continue;
+      const id = sanitizeOptionalString(item.id, MAX_SHORT_LABEL_CHARS);
+      const toolRaw = typeof item.tool === 'string' ? item.tool.trim() : '';
+      if (!id || !ALLOWED_AGENT_TOOL_SET.has(toolRaw as AgentToolName)) continue;
+      const tool = toolRaw as AgentToolName;
+      if (!allowBankSnapshot && OWNER_ONLY_AGENT_TOOLS.has(tool)) continue;
+      const statusRaw = typeof item.status === 'string' ? item.status.trim() : '';
+      if (!VALID_RECEIPT_STATUSES.has(statusRaw as AgentActionReceipt['status'])) continue;
+      const label = sanitizeText(item.label, 180);
+      if (!label) continue;
+      const receipt: AgentActionReceipt = {
+        id,
+        tool,
+        status: statusRaw as AgentActionReceipt['status'],
+        label,
+      };
+      if (typeof item.detail === 'string' && item.detail.trim()) {
+        receipt.detail = sanitizeText(item.detail, 240);
+      }
+      if (typeof item.count === 'number' && Number.isFinite(item.count) && item.count >= 0) {
+        receipt.count = Math.floor(item.count);
+      }
+      if (typeof item.mutated === 'boolean') {
+        receipt.mutated = item.mutated;
+      }
+      receipts.push(receipt);
+    }
+  }
+  const navigateRoute = isValidAgentNavRoute(raw.navigateRoute, allowBankSnapshot)
+    ? raw.navigateRoute
+    : undefined;
+  if (receipts.length === 0 && !navigateRoute) return undefined;
+  return {
+    receipts,
+    ...(navigateRoute ? { navigateRoute } : {}),
+    hasMutations: Boolean(raw.hasMutations) && receipts.some((r) => r.mutated),
+  };
+}
+
 export function sanitizeStoredReply(
   raw: unknown,
   options?: SanitizeOptions
@@ -860,6 +925,9 @@ export function sanitizeStoredReply(
       reply.bankSnapshotFocus = raw.bankSnapshotFocus;
     }
   }
+
+  const agentSummary = sanitizeAgentSummary(raw.agentSummary, allowBankSnapshot);
+  if (agentSummary) reply.agentSummary = agentSummary;
 
   return reply;
 }
@@ -1073,7 +1141,12 @@ export function stripOwnerOnlyContent(conversation: StoredChatConversation): Sto
     if (msg.reply?.intent === 'bank_snapshot') {
       continue;
     }
-    if (msg.reply && (msg.reply.bankSnapshot !== undefined || msg.reply.bankSnapshotFocus !== undefined)) {
+    if (
+      msg.reply &&
+      (msg.reply.bankSnapshot !== undefined ||
+        msg.reply.bankSnapshotFocus !== undefined ||
+        msg.reply.agentSummary !== undefined)
+    ) {
       const strippedReply: StoredAiReply = {
         intent: msg.reply.intent,
         message: msg.reply.message,
@@ -1085,6 +1158,23 @@ export function stripOwnerOnlyContent(conversation: StoredChatConversation): Sto
       if (msg.reply.billMatch) strippedReply.billMatch = msg.reply.billMatch;
       if (msg.reply.simulation) strippedReply.simulation = msg.reply.simulation;
       if (msg.reply.settingChanges) strippedReply.settingChanges = msg.reply.settingChanges;
+      if (msg.reply.agentSummary) {
+        const cleanReceipts = msg.reply.agentSummary.receipts.filter(
+          (r) => !OWNER_ONLY_AGENT_TOOLS.has(r.tool),
+        );
+        const cleanRoute =
+          msg.reply.agentSummary.navigateRoute &&
+          isValidAgentNavRoute(msg.reply.agentSummary.navigateRoute, false)
+            ? msg.reply.agentSummary.navigateRoute
+            : undefined;
+        if (cleanReceipts.length > 0 || cleanRoute) {
+          strippedReply.agentSummary = {
+            receipts: cleanReceipts,
+            ...(cleanRoute ? { navigateRoute: cleanRoute } : {}),
+            hasMutations: cleanReceipts.some((r) => Boolean(r.mutated)),
+          };
+        }
+      }
       messages.push({ ...msg, reply: strippedReply });
     } else {
       messages.push({ ...msg });

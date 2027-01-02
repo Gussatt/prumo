@@ -142,7 +142,7 @@ describe('prumo-ai-chat TypeScript compiler & Deno manifest contract', () => {
     expect(EDGE_SOURCE).not.toContain('?key=');
     expect(EDGE_SOURCE).toContain('AbortSignal.timeout(FETCH_TIMEOUT_MS)');
     expect(EDGE_SOURCE).toContain('supabase.auth.getUser(accessToken)');
-    expect(EDGE_SOURCE).toContain('MAX_BODY_BYTES = 64 * 1024');
+    expect(EDGE_SOURCE).toContain('MAX_BODY_BYTES = 128 * 1024');
   });
 });
 

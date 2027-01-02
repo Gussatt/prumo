@@ -38,6 +38,7 @@ import {
   type AiBankSnapshotSummary,
   type BankSnapshotFocus,
 } from './pluggyAiContext';
+import type { AgentTurnSummary } from './aiAgentTools';
 import { aggregateUpcomingBills, makeBillConfirmationKey } from './upcomingBills';
 
 export type AiLanguage = 'pt' | 'en';
@@ -75,6 +76,7 @@ export type AiAssistantIntent =
   | 'confirm_bill_paid'
   | 'change_setting'
   | 'bank_snapshot'
+  | 'agent_actions'
   | 'undo'
   | 'help';
 
@@ -184,6 +186,7 @@ export interface AiAssistantReply {
   settingChanges?: AiSettingChange[];
   bankSnapshot?: AiBankSnapshotSummary;
   bankSnapshotFocus?: BankSnapshotFocus;
+  agentSummary?: AgentTurnSummary;
   requiresConfirmation: boolean;
 }
 
@@ -194,6 +197,7 @@ const VALID_INTENTS = new Set<AiAssistantIntent>([
   'confirm_bill_paid',
   'change_setting',
   'bank_snapshot',
+  'agent_actions',
   'undo',
   'help',
 ]);

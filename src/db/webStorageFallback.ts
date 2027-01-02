@@ -244,11 +244,11 @@ export class WebStorageSQLFallback {
     }
 
     const selectMatch = normalized.match(
-      /^SELECT\s+(.+?)\s+FROM\s+([a-zA-Z0-9_]+)(?:\s+WHERE\s+(.+?))?(?:\s+ORDER\s+BY\s+(.+?))?$/i,
+      /^SELECT\s+(.+?)\s+FROM\s+([a-zA-Z0-9_]+)(?:\s+WHERE\s+(.+?))?(?:\s+ORDER\s+BY\s+(.+?))?(?:\s+LIMIT\s+(\d+))?$/i,
     );
     if (!selectMatch) return [];
 
-    const [, colsExpr, tableName, whereClause, orderByClause] = selectMatch;
+    const [, colsExpr, tableName, whereClause, orderByClause, limitRaw] = selectMatch;
     if (!isTableName(tableName)) return [];
 
     const rows = this.tables[tableName].filter((row) =>
@@ -259,7 +259,7 @@ export class WebStorageSQLFallback {
       return [{ cnt: rows.length }];
     }
 
-    const sorted = [...rows];
+    let sorted = [...rows];
     if (orderByClause) {
       const orderParts = orderByClause.split(',').map((p) => p.trim());
       sorted.sort((a, b) => {
@@ -274,6 +274,13 @@ export class WebStorageSQLFallback {
         }
         return 0;
       });
+    }
+
+    if (limitRaw !== undefined) {
+      const limit = Number(limitRaw);
+      if (Number.isFinite(limit) && limit >= 0) {
+        sorted = sorted.slice(0, limit);
+      }
     }
 
     if (colsExpr.trim() === '*') {
