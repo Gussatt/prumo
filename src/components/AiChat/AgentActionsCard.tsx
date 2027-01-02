@@ -11,13 +11,13 @@ import {
   ArrowUpRight,
   Check,
   ChevronDown,
-  ChevronUp,
   RotateCcw,
 } from 'lucide-react-native';
 import { useLanguage } from '../../context/LanguageContext';
 import { usePrivacy } from '../../context/PrivacyContext';
 import type { TranslationKey } from '../../context/translations';
 import { useAppTheme } from '../../styles/theme';
+import { resolveAgentCardTone } from '../../utils/agentCardDisplay';
 import {
   isValidAgentNavRoute,
   OWNER_ONLY_AGENT_TOOLS,
@@ -27,6 +27,7 @@ import {
 } from '../../utils/aiAgentTools';
 import { maskChatMoneyText } from '../../utils/aiChatHistoryUi';
 import { interpolate } from '../../utils/interpolate';
+import { AnimatedChevron } from '../ui/Motion';
 
 export interface AgentActionsCardProps {
   summary?: AgentTurnSummary;
@@ -95,39 +96,53 @@ export function AgentActionsCard({
     [summary?.receipts, isOwner],
   );
 
+  const visibleConfirmations = useMemo(
+    () =>
+      pendingConfirmations.filter(
+        (c) => isOwner || !OWNER_ONLY_AGENT_TOOLS.has(c.tool),
+      ),
+    [pendingConfirmations, isOwner],
+  );
+
   const safeRoute =
     summary?.navigateRoute && isValidAgentNavRoute(summary.navigateRoute, isOwner)
       ? summary.navigateRoute
       : undefined;
 
-  if (visibleReceipts.length === 0 && pendingConfirmations.length === 0 && !safeRoute) {
+  if (visibleReceipts.length === 0 && visibleConfirmations.length === 0 && !safeRoute) {
     return null;
   }
 
   const mask = (raw: string) => maskChatMoneyText(raw, hideBalances);
-  const accentOk = isDark ? colors.greenDark : colors.green;
-  const accentWarn = isDark ? colors.redDark : colors.red;
-  const cardBg = colors.cardBg;
+  const hasError = visibleReceipts.some((r) => r.status === 'error');
+  const tone = resolveAgentCardTone(colors, isDark, {
+    isUndone,
+    hasPendingConfirmations: visibleConfirmations.length > 0,
+    hasError,
+  });
+
+  const {
+    accentOk,
+    accentWarn,
+    confirmText,
+    dotColor,
+    confirmBg,
+    cardSurface,
+    confirmSurface,
+    cancelSurface,
+    secondaryBtnSurface,
+    headerPressedBg,
+  } = tone;
+
   const borderCol = colors.border;
   const textPrimary = colors.textPrimary;
   const textMuted = colors.textMuted;
-  const surfaceSubtle = colors.surface;
   const btnBg = colors.brand;
   const btnText = colors.brandOn;
-  const confirmText = '#FFFFFF';
-
-  const hasError = visibleReceipts.some((r) => r.status === 'error');
-  const dotColor = isUndone
-    ? textMuted
-    : pendingConfirmations.length > 0
-      ? accentWarn
-      : hasError
-        ? accentWarn
-        : accentOk;
 
   const headerTitle = isUndone
     ? t('aiAgent.status_undone')
-    : pendingConfirmations.length > 0
+    : visibleConfirmations.length > 0
       ? t('aiAgent.confirm_required')
       : interpolate(
           visibleReceipts.length === 1
@@ -137,21 +152,17 @@ export function AgentActionsCard({
         );
 
   return (
-    <View
-      style={[
-        styles.card,
-        {
-          backgroundColor: cardBg,
-          borderColor: borderCol,
-        },
-      ]}
-    >
+    <View style={[styles.card, { backgroundColor: cardSurface }]}>
       {visibleReceipts.length > 0 ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={mask(headerTitle)}
+          accessibilityState={{ expanded }}
           onPress={() => setExpanded((prev) => !prev)}
-          style={styles.headerBtn}
+          style={({ pressed }) => [
+            styles.headerBtn,
+            pressed ? { backgroundColor: headerPressedBg } : null,
+          ]}
         >
           <View style={styles.headerLeft}>
             <View style={[styles.dot, { backgroundColor: dotColor }]} />
@@ -159,11 +170,9 @@ export function AgentActionsCard({
               {mask(headerTitle)}
             </Text>
           </View>
-          {expanded ? (
-            <ChevronUp size={16} color={textMuted} />
-          ) : (
+          <AnimatedChevron expanded={expanded}>
             <ChevronDown size={16} color={textMuted} />
-          )}
+          </AnimatedChevron>
         </Pressable>
       ) : null}
 
@@ -206,16 +215,10 @@ export function AgentActionsCard({
         </View>
       ) : null}
 
-      {pendingConfirmations.map((conf) => (
+      {visibleConfirmations.map((conf) => (
         <View
           key={conf.id}
-          style={[
-            styles.confirmBox,
-            {
-              backgroundColor: surfaceSubtle,
-              borderColor: accentWarn,
-            },
-          ]}
+          style={[styles.confirmBox, { backgroundColor: confirmSurface }]}
         >
           <Text style={[styles.confirmTitle, { color: textPrimary }]}>
             {mask(conf.title)}
@@ -241,13 +244,14 @@ export function AgentActionsCard({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={mask(`${t('aiAgent.confirm_btn')} ${conf.title}`)}
+              accessibilityState={{ disabled: isBusy }}
               disabled={isBusy}
               onPress={() => onConfirm(conf)}
               style={({ pressed }) => [
                 styles.confirmPrimaryBtn,
                 {
-                  backgroundColor: accentWarn,
-                  opacity: isBusy ? 0.5 : pressed ? 0.85 : 1,
+                  backgroundColor: confirmBg,
+                  opacity: isBusy ? 0.6 : pressed ? 0.85 : 1,
                 },
               ]}
             >
@@ -262,13 +266,14 @@ export function AgentActionsCard({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t('aiAgent.cancel_btn')}
+              accessibilityState={{ disabled: isBusy }}
               disabled={isBusy}
               onPress={() => onCancelConfirmation(conf.id)}
               style={({ pressed }) => [
                 styles.confirmCancelBtn,
                 {
-                  borderColor: borderCol,
-                  opacity: isBusy ? 0.5 : pressed ? 0.8 : 1,
+                  backgroundColor: cancelSurface,
+                  opacity: isBusy ? 0.6 : pressed ? 0.8 : 1,
                 },
               ]}
             >
@@ -286,14 +291,14 @@ export function AgentActionsCard({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t('aiAgent.undo_all')}
+              accessibilityState={{ disabled: isBusy }}
               disabled={isBusy}
               onPress={onUndo}
               style={({ pressed }) => [
                 styles.footerBtn,
                 {
-                  borderColor: borderCol,
-                  backgroundColor: surfaceSubtle,
-                  opacity: isBusy ? 0.5 : pressed ? 0.8 : 1,
+                  backgroundColor: secondaryBtnSurface,
+                  opacity: isBusy ? 0.6 : pressed ? 0.8 : 1,
                 },
               ]}
             >
@@ -319,7 +324,6 @@ export function AgentActionsCard({
                 styles.footerBtn,
                 {
                   backgroundColor: btnBg,
-                  borderColor: btnBg,
                   opacity: pressed ? 0.85 : 1,
                 },
               ]}
@@ -338,7 +342,6 @@ export function AgentActionsCard({
 
 const styles = StyleSheet.create({
   card: {
-    borderWidth: 1,
     borderRadius: 14,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -347,6 +350,9 @@ const styles = StyleSheet.create({
   },
   headerBtn: {
     minHeight: 44,
+    borderRadius: 10,
+    paddingHorizontal: 4,
+    marginHorizontal: -4,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -393,7 +399,6 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   confirmBox: {
-    borderWidth: 1,
     borderRadius: 12,
     padding: 12,
     gap: 6,
@@ -427,6 +432,7 @@ const styles = StyleSheet.create({
   },
   confirmPrimaryBtn: {
     minHeight: 44,
+    minWidth: 44,
     paddingHorizontal: 14,
     borderRadius: 10,
     alignItems: 'center',
@@ -439,9 +445,9 @@ const styles = StyleSheet.create({
   },
   confirmCancelBtn: {
     minHeight: 44,
+    minWidth: 44,
     paddingHorizontal: 14,
     borderRadius: 10,
-    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -458,9 +464,9 @@ const styles = StyleSheet.create({
   },
   footerBtn: {
     minHeight: 44,
+    minWidth: 44,
     paddingHorizontal: 12,
     borderRadius: 10,
-    borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
