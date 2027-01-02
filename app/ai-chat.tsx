@@ -199,6 +199,8 @@ const RECENCY_BUCKET_LABEL_KEYS: Record<ChatRecencyBucket, string> = {
   older: 'aiChatHist.bucket_older',
 };
 
+const NEW_CHAT_ACTIVE_ID_SENTINEL = '__new__';
+
 const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
 function isValidHexColor(value: string | null | undefined): value is string {
@@ -980,14 +982,14 @@ export default function AiChatScreen() {
     (
       nextConversations: StoredChatConversation[],
       opts?: { sync?: boolean; scopeUserId?: string | null; allowBankSnapshot?: boolean },
-    ) => {
+    ): Promise<void> => {
       const effectiveUserId =
         opts?.scopeUserId !== undefined ? opts.scopeUserId : (user?.id ?? null);
       if (
         !historyHydratedRef.current ||
         historyScopeUserIdRef.current !== effectiveUserId
       ) {
-        return;
+        return Promise.resolve();
       }
       const allowBankSnapshot =
         (opts?.allowBankSnapshot !== undefined ? opts.allowBankSnapshot : isOwner) &&
@@ -1009,7 +1011,7 @@ export default function AiChatScreen() {
       inFlight.set(serialized, (inFlight.get(serialized) ?? 0) + 1);
 
       const shouldSync = Boolean(opts?.sync && user);
-      historyWriteQueueRef.current = historyWriteQueueRef.current
+      const writePromise = historyWriteQueueRef.current
         .then(async () => {
           if (
             historyScopeUserIdRef.current !== effectiveUserId ||
@@ -1035,6 +1037,8 @@ export default function AiChatScreen() {
             inFlight.set(serialized, remaining);
           }
         });
+      historyWriteQueueRef.current = writePromise;
+      return writePromise;
     },
     [user, isOwner, syncNow],
   );
@@ -1052,14 +1056,14 @@ export default function AiChatScreen() {
         scopeUserId?: string | null;
         allowBankSnapshot?: boolean;
       },
-    ) => {
+    ): Promise<void> => {
       const effectiveUserId =
         opts?.scopeUserId !== undefined ? opts.scopeUserId : (user?.id ?? null);
       if (
         !historyHydratedRef.current ||
         historyScopeUserIdRef.current !== effectiveUserId
       ) {
-        return;
+        return Promise.resolve();
       }
       const allowBankSnapshot =
         (opts?.allowBankSnapshot !== undefined ? opts.allowBankSnapshot : isOwner) &&
@@ -1113,7 +1117,7 @@ export default function AiChatScreen() {
       if (storedSelectedBillIds) record.selectedBillIdByMsgId = storedSelectedBillIds;
 
       const next = upsertConversation(conversationsRef.current, record, { allowBankSnapshot });
-      persistHistory(next, {
+      return persistHistory(next, {
         sync: opts?.sync ?? false,
         scopeUserId: effectiveUserId,
         allowBankSnapshot,
@@ -1321,12 +1325,14 @@ export default function AiChatScreen() {
           });
         } else if (messagesRef.current.length === 0 && !sendInFlightRef.current) {
           const trimmedActiveId = (activeIdRaw ?? '').trim();
-          const target =
-            (trimmedActiveId ? activeList.find((c) => c.id === trimmedActiveId) : undefined) ??
-            activeList[0] ??
-            null;
-          if (target) {
-            applyConversationToViewport(target, scopeIsOwner);
+          if (trimmedActiveId !== NEW_CHAT_ACTIVE_ID_SENTINEL) {
+            const target =
+              (trimmedActiveId ? activeList.find((c) => c.id === trimmedActiveId) : undefined) ??
+              activeList[0] ??
+              null;
+            if (target) {
+              applyConversationToViewport(target, scopeIsOwner);
+            }
           }
         }
       } catch {
@@ -1396,7 +1402,7 @@ export default function AiChatScreen() {
     Keyboard.dismiss();
     setIsHistoryOpen(false);
     resetChatViewport();
-    persistActiveId('');
+    persistActiveId(NEW_CHAT_ACTIVE_ID_SENTINEL);
   }, [resetChatViewport, persistActiveId]);
 
   const handleSelectConversation = useCallback(
@@ -1621,10 +1627,6 @@ export default function AiChatScreen() {
         );
       }
 
-      if (needsDbSync && user) {
-        void syncNow();
-      }
-
       if (mountedRef.current && chatEpochRef.current === requestEpoch) {
         const nextSettingStates: Record<string, SettingCardState> = {
           ...settingStateByMsgIdRef.current,
@@ -1633,12 +1635,17 @@ export default function AiChatScreen() {
         settingStateByMsgIdRef.current = nextSettingStates;
         setSettingStateByMsgId(nextSettingStates);
         if (targetConvId && activeConversationIdRef.current === targetConvId) {
-          persistConversationSnapshot(targetConvId, {
+          await persistConversationSnapshot(targetConvId, {
             settingStates: nextSettingStates,
             sync: false,
           });
         }
       }
+
+      if (needsDbSync && user) {
+        void syncNow();
+      }
+
       showToast({ message: t('aiChat.setting_applied_toast') });
     },
     [
@@ -1686,9 +1693,6 @@ export default function AiChatScreen() {
         await setConfigValue(TAG_BUDGETS_CONFIG_KEY, snap.prevTagBudgetsRaw, user?.id ?? null);
         needsDbSync = true;
       }
-      if (needsDbSync && user) {
-        void syncNow();
-      }
       if (mountedRef.current && chatEpochRef.current === requestEpoch) {
         const nextSettingStates: Record<string, SettingCardState> = {
           ...settingStateByMsgIdRef.current,
@@ -1697,11 +1701,14 @@ export default function AiChatScreen() {
         settingStateByMsgIdRef.current = nextSettingStates;
         setSettingStateByMsgId(nextSettingStates);
         if (targetConvId && activeConversationIdRef.current === targetConvId) {
-          persistConversationSnapshot(targetConvId, {
+          await persistConversationSnapshot(targetConvId, {
             settingStates: nextSettingStates,
             sync: false,
           });
         }
+      }
+      if (needsDbSync && user) {
+        void syncNow();
       }
       showToast({ message: t('aiChat.setting_undone_toast') });
     },
@@ -1865,19 +1872,24 @@ export default function AiChatScreen() {
         if (createdIds.length === 0) {
           throw new Error('No transactions persisted');
         }
+        if (mountedRef.current && chatEpochRef.current === requestEpoch) {
+          const nextCardStates: Record<string, CardSaveState> = {
+            ...saveStateByMsgIdRef.current,
+            [msgId]: { status: 'saved', savedIds: createdIds },
+          };
+          saveStateByMsgIdRef.current = nextCardStates;
+          setSaveStateByMsgId(nextCardStates);
+          if (targetConvId && activeConversationIdRef.current === targetConvId) {
+            await persistConversationSnapshot(targetConvId, {
+              cardStates: nextCardStates,
+              sync: false,
+            });
+          }
+        }
         if (user) {
           void syncNow();
         }
         if (!mountedRef.current || chatEpochRef.current !== requestEpoch) return;
-        const nextCardStates: Record<string, CardSaveState> = {
-          ...saveStateByMsgIdRef.current,
-          [msgId]: { status: 'saved', savedIds: createdIds },
-        };
-        saveStateByMsgIdRef.current = nextCardStates;
-        setSaveStateByMsgId(nextCardStates);
-        if (targetConvId && activeConversationIdRef.current === targetConvId) {
-          persistConversationSnapshot(targetConvId, { cardStates: nextCardStates, sync: false });
-        }
         showToast({ message: t('aiChat.saved_toast') });
         triggerSaveToastClearance(msgId);
       } catch {
@@ -1957,12 +1969,7 @@ export default function AiChatScreen() {
                 throw writeErr;
               }
 
-              if (user) {
-                void Promise.resolve(syncNow()).catch(() => {});
-              }
-
               if (mountedRef.current && chatEpochRef.current === requestEpoch) {
-                const billTitle = candidate.title || t('upcoming.untitled_bill');
                 const nextCardStates: Record<string, CardSaveState> = {
                   ...saveStateByMsgIdRef.current,
                   [msgId]: {
@@ -1979,11 +1986,19 @@ export default function AiChatScreen() {
                 saveStateByMsgIdRef.current = nextCardStates;
                 setSaveStateByMsgId(nextCardStates);
                 if (targetConvId && activeConversationIdRef.current === targetConvId) {
-                  persistConversationSnapshot(targetConvId, {
+                  await persistConversationSnapshot(targetConvId, {
                     cardStates: nextCardStates,
                     sync: false,
                   });
                 }
+              }
+
+              if (user) {
+                void Promise.resolve(syncNow()).catch(() => {});
+              }
+
+              if (mountedRef.current && chatEpochRef.current === requestEpoch) {
+                const billTitle = candidate.title || t('upcoming.untitled_bill');
                 showToast({
                   message: interpolate(t('upcoming.marked_paid_toast'), { title: billTitle }),
                 });
@@ -2060,10 +2075,6 @@ export default function AiChatScreen() {
                   throw writeErr;
                 }
 
-                if (user) {
-                  void Promise.resolve(syncNow()).catch(() => {});
-                }
-
                 if (mountedRef.current && chatEpochRef.current === requestEpoch) {
                   const nextCardStates: Record<string, CardSaveState> = {
                     ...saveStateByMsgIdRef.current,
@@ -2072,11 +2083,18 @@ export default function AiChatScreen() {
                   saveStateByMsgIdRef.current = nextCardStates;
                   setSaveStateByMsgId(nextCardStates);
                   if (targetConvId && activeConversationIdRef.current === targetConvId) {
-                    persistConversationSnapshot(targetConvId, {
+                    await persistConversationSnapshot(targetConvId, {
                       cardStates: nextCardStates,
                       sync: false,
                     });
                   }
+                }
+
+                if (user) {
+                  void Promise.resolve(syncNow()).catch(() => {});
+                }
+
+                if (mountedRef.current && chatEpochRef.current === requestEpoch) {
                   showToast({ message: t('aichat_fix_bill_unconfirmed_toast') });
                 }
                 resolve();
@@ -2097,19 +2115,24 @@ export default function AiChatScreen() {
         }
 
         const deletedIds = await softDeleteActiveTransactions(current.savedIds);
+        if (mountedRef.current && chatEpochRef.current === requestEpoch) {
+          const nextCardStates: Record<string, CardSaveState> = {
+            ...saveStateByMsgIdRef.current,
+            [msgId]: { status: 'undone', savedIds: [] },
+          };
+          saveStateByMsgIdRef.current = nextCardStates;
+          setSaveStateByMsgId(nextCardStates);
+          if (targetConvId && activeConversationIdRef.current === targetConvId) {
+            await persistConversationSnapshot(targetConvId, {
+              cardStates: nextCardStates,
+              sync: false,
+            });
+          }
+        }
         if (deletedIds.length > 0 && user) {
           void syncNow();
         }
         if (!mountedRef.current || chatEpochRef.current !== requestEpoch) return;
-        const nextCardStates: Record<string, CardSaveState> = {
-          ...saveStateByMsgIdRef.current,
-          [msgId]: { status: 'undone', savedIds: [] },
-        };
-        saveStateByMsgIdRef.current = nextCardStates;
-        setSaveStateByMsgId(nextCardStates);
-        if (targetConvId && activeConversationIdRef.current === targetConvId) {
-          persistConversationSnapshot(targetConvId, { cardStates: nextCardStates, sync: false });
-        }
         showToast({ message: t('aiChat.undone_toast') });
       } catch {
         if (!mountedRef.current || chatEpochRef.current !== requestEpoch) return;
