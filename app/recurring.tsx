@@ -25,6 +25,7 @@ import { parseDateKey, toDateKey } from '../src/utils/dateKey';
 import { getDateLocale } from '../src/utils/format';
 import { interpolate } from '../src/utils/interpolate';
 import { isPluggyPassportOwner } from '../src/utils/pluggyAccess';
+import { cleanTransactionDescription } from '../src/utils/transactionDescription';
 import {
   detectSmartRecurringBills,
   type DetectedRecurringBillSummary,
@@ -387,7 +388,7 @@ export default function RecurringBillsScreen() {
     async (item: RecurringHubItem) => {
       if (busyIdRef.current !== null) return;
       busyIdRef.current = item.id;
-      const label = item.description || t('upcoming.untitled_bill');
+      const label = cleanTransactionDescription(item.description) || t('upcoming.untitled_bill');
       try {
         // Read aliased raw columns so db.query's BOOLEAN_FIELDS coercer does not turn legacy NULL into false (0).
         const rawRows = await db.query<{
@@ -772,7 +773,7 @@ export default function RecurringBillsScreen() {
                   const isLast = idx === group.items.length - 1;
                   const dotColor =
                     item.card?.color?.trim() || item.tag?.color?.trim() || colors.textMuted;
-                  const label = item.description || t('upcoming.untitled_bill');
+                  const label = cleanTransactionDescription(item.description) || t('upcoming.untitled_bill');
                   const freqLabel = t(FREQ_KEY_MAP[item.recurringFrequency]);
                   const dueLabel = formatNextDueLabel(item, language, t);
                   const remainingLabel =

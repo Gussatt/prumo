@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
+import * as Crypto from 'expo-crypto';
 import { AppState, Platform } from 'react-native';
 import { showToast } from '../components/ui/ToastHost';
 import { useAuth } from '../context/AuthContext';
 import { useFinanceData } from '../context/FinanceDataContext';
 import { useLanguage } from '../context/LanguageContext';
-import { db, setConfigValue } from '../db/db';
+import { db, nowIso, setConfigValue, type CreditCard } from '../db/db';
 import { softDeleteTransactions } from './useTransaction';
 import {
   commitBankImport,
@@ -48,6 +49,12 @@ import {
   inferPluggyBankName,
   runWithConcurrency,
 } from '../utils/pluggySmart';
+import {
+  CREDIT_CARD_LIMITS_CONFIG_KEY,
+  parseCardLimitsConfig,
+  serializeCardLimitsConfig,
+} from '../utils/creditCardCycle';
+import { planPluggyCreditCardSync } from '../utils/pluggyParity';
 import {
   DISMISSED_SUBSCRIPTIONS_CONFIG_KEY,
   parseDismissedSubscriptionsConfig,
@@ -182,6 +189,55 @@ export function usePluggyAutoSync(): void {
       const { dateFrom, dateTo } = computePluggyDateRange(rangeDays);
       const refs = await loadImportedStatementRefs();
       const snap = dataRef.current;
+      let effectiveCreditCards: CreditCard[] = snap.creditCards;
+      try {
+        const rawLimitsRows = await db.query<{ value: string }>(
+          'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL LIMIT 1',
+          [CREDIT_CARD_LIMITS_CONFIG_KEY],
+        );
+        const existingLimits = parseCardLimitsConfig(rawLimitsRows[0]?.value);
+        const missingCards = planPluggyCreditCardSync(
+          nextSnap.accounts,
+          snap.creditCards,
+          nextSnap.duplicateItemIds,
+          existingLimits,
+        );
+        if (missingCards.length > 0) {
+          const ts = nowIso();
+          const createdCards: CreditCard[] = [];
+          const nextLimits: Record<string, number> = { ...existingLimits };
+          await db.withTransactionAsync(async () => {
+            for (const draft of missingCards) {
+              const cardId = Crypto.randomUUID();
+              await db.exec(
+                'INSERT INTO credit_cards (id, user_id, name, closing_day, due_day, color, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)',
+                [cardId, snap.userId, draft.name, draft.closingDay, draft.dueDay, draft.color, ts],
+              );
+              createdCards.push({
+                id: cardId,
+                userId: snap.userId,
+                name: draft.name,
+                closingDay: draft.closingDay,
+                dueDay: draft.dueDay,
+                color: draft.color,
+                updatedAt: ts,
+                deletedAt: null,
+              });
+              if (draft.creditLimit !== null && draft.creditLimit > 0) {
+                nextLimits[cardId] = draft.creditLimit;
+              }
+            }
+            await setConfigValue(
+              CREDIT_CARD_LIMITS_CONFIG_KEY,
+              serializeCardLimitsConfig(nextLimits),
+              snap.userId,
+            );
+          });
+          effectiveCreditCards = [...snap.creditCards, ...createdCards];
+        }
+      } catch (err) {
+        console.warn('[usePluggyAutoSync] Auto card creation skipped:', err);
+      }
 
       const bankNameMap = new Map<string, string>();
       for (const entry of storedItems) {
@@ -207,7 +263,7 @@ export function usePluggyAutoSync(): void {
             return {
               account,
               bankName,
-              cardId: suggestCreditCardForPluggyAccount(account, snap.creditCards),
+              cardId: suggestCreditCardForPluggyAccount(account, effectiveCreditCards),
               transactions: txRes.transactions,
               truncated: txRes.truncated,
             };
@@ -232,7 +288,7 @@ export function usePluggyAutoSync(): void {
           existingTransactions: snap.transactions,
           tags: snap.tags,
           tagKeywords: snap.tagKeywords,
-          creditCards: snap.creditCards,
+          creditCards: effectiveCreditCards,
           knownRefs: refs,
           includePending: true,
           defaultOutflowType: 'daily',

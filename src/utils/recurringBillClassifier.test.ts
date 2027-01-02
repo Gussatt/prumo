@@ -6,6 +6,7 @@ import {
   classifyRecurringBill,
   computeRecurringRolloverCap,
   detectSmartRecurringBills,
+  isLikelyFalsePositiveRecurring,
   resolveRecurringMerchantKey,
 } from './recurringBillClassifier';
 
@@ -224,5 +225,72 @@ describe('recurringBillClassifier', () => {
     expect(computeRecurringRolloverCap('2026-08-10', '2026-11-10', false, 2)).toBeNull();
     // Finite rule extending past new bill -> cap to monthsElapsed
     expect(computeRecurringRolloverCap('2026-08-10', '2026-11-10', false, 12)).toBe(3);
+  });
+
+  it('cleans Nubank Pix pipe labels and recognizes AmazonPrimeBR, MeliMais, Uber One, and Qobuz', () => {
+    const detected = detectSmartRecurringBills(
+      [
+        {
+          dateYmd: '2026-11-30',
+          amount: 308.15,
+          description: 'Transferência enviada pelo Pix|ELETROPAULO METROPOLITANA ELETRICIDADE DE SAO PAULO S A',
+          type: 'expense',
+        },
+        {
+          dateYmd: '2026-11-30',
+          amount: 132.7,
+          description: 'Transferência enviada pelo Pix|COMPANHIA DE SANEAMENTO BASICO DO ESTADO DE SAO PAULO SABESP',
+          type: 'expense',
+        },
+        {
+          dateYmd: '2026-11-30',
+          amount: 150,
+          description: 'Transferência enviada pelo Pix|TELEFONICA BRASIL S.A.',
+          type: 'expense',
+        },
+        { dateYmd: '2026-11-11', amount: 19.9, description: 'AmazonPrimeBR', type: 'credit' },
+        { dateYmd: '2026-11-11', amount: 9.9, description: 'MP*MELIMAIS', type: 'credit' },
+        { dateYmd: '2026-12-14', amount: 19.9, description: 'Uber *One Membership U', type: 'credit' },
+        { dateYmd: '2026-12-02', amount: 10.39, description: 'Qobuz', type: 'credit' },
+      ],
+      [],
+    );
+
+    const byKey = new Map(detected.map((d) => [d.merchantKey, d]));
+    expect(byKey.get('eletropaulo')?.label).toBe('Enel (Eletropaulo)');
+    expect(byKey.get('sabesp')?.label).toBe('Sabesp');
+    expect(byKey.get('vivo')?.label).toBe('Vivo');
+    expect(byKey.get('amazon_prime')?.category).toBe('subscription');
+    expect(byKey.get('meli_mais')?.category).toBe('subscription');
+    expect(byKey.get('uber_one')?.category).toBe('subscription');
+    expect(byKey.get('qobuz')?.category).toBe('subscription');
+  });
+
+  it('blocks ad-hoc retail, fees, transit, and Uber rides while keeping Uber One and detects false positives', () => {
+    const detected = detectSmartRecurringBills(
+      [
+        { dateYmd: '2026-10-10', amount: 12, description: 'Compra no débito|ATACADAO 656 AS', type: 'daily' },
+        { dateYmd: '2026-11-10', amount: 12, description: 'Compra no débito|ATACADAO 656 AS', type: 'daily' },
+        { dateYmd: '2026-10-10', amount: 5.4, description: 'Compra no débito|AUTOPASS S.A*ATM TMOB', type: 'daily' },
+        { dateYmd: '2026-11-10', amount: 5.4, description: 'Compra no débito|AUTOPASS S.A*ATM TMOB', type: 'daily' },
+        { dateYmd: '2026-10-10', amount: 25, description: 'Transferência enviada pelo Pix|UBER DO BRASIL TECNOLOGIA LTDA.', type: 'daily' },
+        { dateYmd: '2026-11-10', amount: 25, description: 'Transferência enviada pelo Pix|UBER DO BRASIL TECNOLOGIA LTDA.', type: 'daily' },
+        { dateYmd: '2026-10-02', amount: 2.6, description: 'IOF ADICIONAL - AUTOMATICO', type: 'daily' },
+        { dateYmd: '2026-11-02', amount: 2.6, description: 'IOF ADICIONAL - AUTOMATICO', type: 'daily' },
+        { dateYmd: '2026-12-14', amount: 19.9, description: 'Uber *One Membership U', type: 'credit' },
+      ],
+      [],
+    );
+
+    expect(detected.map((d) => d.merchantKey)).toEqual(['uber_one']);
+
+    expect(isLikelyFalsePositiveRecurring(makeTx({ description: 'IOF de compra internacional', isRecurring: true, type: 'credit', amount: 0.36 }))).toBe(true);
+    expect(isLikelyFalsePositiveRecurring(makeTx({ description: 'JUROS SALDO UTILIZ ATE LIMITE PERIODO: 01/11 A 30/11/26', isRecurring: true, type: 'daily', amount: 19.67 }))).toBe(true);
+    expect(isLikelyFalsePositiveRecurring(makeTx({ description: 'Compra no débito|ATACADAO 656 AS', isRecurring: true, type: 'daily', amount: 9.4 }))).toBe(true);
+    expect(isLikelyFalsePositiveRecurring(makeTx({ description: 'Compra no débito|CINEMARK TATUAPE II', isRecurring: true, type: 'daily', amount: 103 }))).toBe(true);
+    expect(isLikelyFalsePositiveRecurring(makeTx({ description: 'Compra no débito|AUTOPASS S.A*ATM TMOB', isRecurring: true, type: 'daily', amount: 5.4 }))).toBe(true);
+    expect(isLikelyFalsePositiveRecurring(makeTx({ description: 'Uber *One Membership U', isRecurring: true, type: 'credit', amount: 19.9 }))).toBe(false);
+    expect(isLikelyFalsePositiveRecurring(makeTx({ description: 'Transferência enviada pelo Pix|ELETROPAULO METROPOLITANA', isRecurring: true, type: 'expense', amount: 308.15 }))).toBe(false);
+    expect(isLikelyFalsePositiveRecurring(makeTx({ description: 'IOF de compra internacional', isRecurring: false, type: 'credit', amount: 0.36 }))).toBe(false);
   });
 });

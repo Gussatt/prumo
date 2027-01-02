@@ -79,6 +79,8 @@ export interface CrossAccountMirrorCandidate {
   amount: number;
   direction: 'inflow' | 'outflow';
   externalId?: string | null;
+  counterpartyKey?: string | null;
+  isThirdPartyMerchant?: boolean;
 }
 
 function normalizeText(raw: string | null | undefined): string {
@@ -652,9 +654,11 @@ const SAME_PERSON_DESC_REGEX =
   /\b(?:mesma titularidade|conta propria|same person transfer|entre contas proprias|entre minhas contas|mesmo cpf|transferencia interna)\b/;
 const YIELD_CATEGORY_REGEX =
   /\b(?:proceeds interests and dividends|fixed income|investments|mutual funds|dividends|yield)\b/;
-const YIELD_OP_REGEX = /^(?:RENDIMENTO|RESGATE|APLICACAO|DIVIDENDOS|JCP|JUROS_CAPITAL_PROPRIO)$/;
+const YIELD_OP_REGEX =
+  /^(?:RENDIMENTO|RESGATE|APLICACAO|RESGATE_APLIC_FINANCEIRA|APLICACAO_FINANCEIRA|TRANSFERENCIA_SALDO_RESERVADO|DIVIDENDOS|JCP|JUROS_CAPITAL_PROPRIO)$/;
 const YIELD_DESC_REGEX =
-  /\b(?:rendimento|resgate\s+(?:cdb|rdb|lci|lca|fundo|aplic|auto|automatico|poupanca)|aplicacao\s+(?:cdb|rdb|lci|lca|auto|automatica|fundo)|juros\s+sobre\s+capital|dividendos|proventos|jcp)\b/;
+  /\b(?:rendimento|dinheiro\s+(?:reservado|retirado)|resgate\s+(?:cdb|rdb|lci|lca|fundo|aplic|auto|automatico|poupanca)|aplicacao\s+(?:cdb|rdb|lci|lca|auto|automatica|fundo)|juros\s+sobre\s+capital|dividendos|proventos|jcp)\b/;
+const RESERVE_MOVE_DESC_REGEX = /\bdinheiro\s+(?:reservado|retirado)\b/;
 const IOF_REGEX = /\b(?:iof|tax on financial operations|imposto sobre operacoes financeiras)\b/;
 const OVERDRAFT_REGEX =
   /\b(?:cheque especial|limite da conta|juros de mora|juros rotativo|juros cheque|encargos rotativo|encargo financeiro|overdraft|rotativo cartao)\b/;
@@ -690,14 +694,19 @@ export function classifyPluggyTransaction(
     op === 'REFUND' ||
     REFUND_REGEX.test(normText);
 
+  const isReserveMove =
+    op === 'TRANSFERENCIA_SALDO_RESERVADO' || RESERVE_MOVE_DESC_REGEX.test(normText);
+
   const isSamePersonTransfer =
     !isBillPayment &&
+    !isReserveMove &&
     (SAME_PERSON_CATEGORY_REGEX.test(normCategory) ||
       op === 'TRANSFERENCIA_MESMA_TITULARIDADE' ||
       op === 'SAME_PERSON_TRANSFER' ||
       SAME_PERSON_DESC_REGEX.test(normText));
 
   const isYieldOrRedemption =
+    isReserveMove ||
     YIELD_CATEGORY_REGEX.test(normCategory) ||
     YIELD_OP_REGEX.test(op) ||
     YIELD_DESC_REGEX.test(normText);
@@ -733,6 +742,12 @@ function resolveCandidateId(row: CrossAccountMirrorCandidate): string | null {
   return safeStringOrNull(row.externalId);
 }
 
+function counterpartiesCompatible(a: string, b: string): boolean {
+  if (!a || !b) return true;
+  if (a === b) return true;
+  return a.includes(b) || b.includes(a);
+}
+
 /**
  * Find (inflow, outflow) mirror pairs across DIFFERENT accountIds with identical
  * amountCents and |dateDiffDays| <= 1 (timezone-safe via `parseDateKey`).
@@ -747,6 +762,7 @@ export function detectCrossAccountMirrorPairs(
     accountId: string;
     day: number;
     amountCents: number;
+    counterpartyKey: string;
     index: number;
   }[] = [];
   const outflows: {
@@ -754,10 +770,12 @@ export function detectCrossAccountMirrorPairs(
     accountId: string;
     day: number;
     amountCents: number;
+    counterpartyKey: string;
     index: number;
   }[] = [];
 
   rows.forEach((row, index) => {
+    if (row.isThirdPartyMerchant) return;
     const id = resolveCandidateId(row);
     const accountId = safeStringOrNull(row.accountId);
     const day = dateKeyToEpochDay(row.dateYmd);
@@ -766,7 +784,8 @@ export function detectCrossAccountMirrorPairs(
     const amountCents = toCents(Math.abs(row.amount));
     if (amountCents <= 0) return;
 
-    const entry = { id, accountId, day, amountCents, index };
+    const counterpartyKey = normalizeText(row.counterpartyKey);
+    const entry = { id, accountId, day, amountCents, counterpartyKey, index };
     if (row.direction === 'inflow') {
       inflows.push(entry);
     } else {
@@ -799,7 +818,8 @@ export function detectCrossAccountMirrorPairs(
         (inf) =>
           !matchedInflows.has(inf.index) &&
           inf.accountId !== out.accountId &&
-          Math.abs(inf.day - out.day) === maxDiff,
+          Math.abs(inf.day - out.day) === maxDiff &&
+          counterpartiesCompatible(out.counterpartyKey, inf.counterpartyKey),
       );
 
       if (partner) {

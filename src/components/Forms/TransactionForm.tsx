@@ -24,7 +24,9 @@ import {
   Check,
   CreditCard as CardIcon,
   Layers,
+  Sparkles,
 } from 'lucide-react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Crypto from 'expo-crypto';
 import { setConfigValue, useConfigValue, type Transaction, type Tag } from '../../db/db';
 import { format } from 'date-fns';
@@ -46,6 +48,10 @@ import { formatAmountDigits } from '../../utils/format';
 import { toDateKey, toLocalNoonDate } from '../../utils/dateKey';
 import { interpolate } from '../../utils/interpolate';
 import { computeRecentPresets } from '../../utils/recentPresets';
+import {
+  cleanTransactionDescription,
+  hasRawBankBoilerplate,
+} from '../../utils/transactionDescription';
 import {
   resolveTagAndCard,
   type ExtractedPurchaseItem,
@@ -150,7 +156,25 @@ export const TransactionForm: React.FC<Props> = ({
   const { colors, isDark } = useAppTheme();
   const { language, t } = useLanguage();
   const { formatMoney } = usePrivacy();
+  const insets = useSafeAreaInsets();
   const isPt = language === 'pt';
+
+  const [webKeyboardOffset, setWebKeyboardOffset] = useState(0);
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const handleViewportChange = () => {
+      const hidden = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+      setWebKeyboardOffset(hidden > 40 ? hidden : 0);
+    };
+    vv.addEventListener('resize', handleViewportChange);
+    vv.addEventListener('scroll', handleViewportChange);
+    return () => {
+      vv.removeEventListener('resize', handleViewportChange);
+      vv.removeEventListener('scroll', handleViewportChange);
+    };
+  }, []);
 
   const { transactions, tagKeywords, creditCards: cards } = useFinanceData();
 
@@ -496,13 +520,8 @@ export const TransactionForm: React.FC<Props> = ({
           )}
         </View>
 
-        {/* 1-Tap Horizontal 5-Pill Type Bar */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.typeBarContent}
-          style={styles.typeBar}
-        >
+        {/* Wrapping 5-Pill Type Bar (all 5 visible at once on 375-390px screens) */}
+        <View style={styles.typeBarWrap}>
           {TYPE_OPTIONS.map((opt) => {
             const active = type === opt.type;
             const pillColor = getTypeColor(opt.type, colors, isDark);
@@ -523,7 +542,7 @@ export const TransactionForm: React.FC<Props> = ({
               >
                 <AppIcon
                   name={opt.iconName}
-                  size={17}
+                  size={16}
                   variant={active ? 'ring' : 'badge'}
                 />
                 <Text
@@ -538,7 +557,7 @@ export const TransactionForm: React.FC<Props> = ({
               </Pressable>
             );
           })}
-        </ScrollView>
+        </View>
 
         {/* AI Vision Receipt Capture + Multi-Item Picker (Add mode) */}
         {!initialData?.id && (
@@ -684,26 +703,59 @@ export const TransactionForm: React.FC<Props> = ({
         )}
 
         <View style={styles.formList}>
-          <View style={[styles.row, { borderBottomColor: colors.border }]}>
-            <Pencil size={24} color={colors.textSecondary} />
-            <TextInput
-              placeholder={t('form.description')}
-              placeholderTextColor={colors.textSecondary}
-              accessibilityLabel={t('form.description')}
-              returnKeyType="done"
-              onSubmitEditing={() => {
-                if (amount > 0) handleSubmit();
-              }}
-              value={description}
-              onChangeText={setDescription}
-              style={[
-                styles.input,
-                { color: colors.textPrimary },
-                Platform.OS === 'web'
-                  ? ({ outlineStyle: 'none' } as unknown as Record<string, unknown>)
-                  : null,
-              ]}
-            />
+          <View style={[styles.row, styles.descriptionRow, { borderBottomColor: colors.border }]}>
+            <Pencil size={24} color={colors.textSecondary} style={{ marginTop: 2 }} />
+            <View style={{ flex: 1, minWidth: 0, gap: 8 }}>
+              <TextInput
+                placeholder={t('form.description')}
+                placeholderTextColor={colors.textSecondary}
+                accessibilityLabel={t('form.description')}
+                multiline
+                blurOnSubmit
+                returnKeyType="done"
+                onSubmitEditing={() => {
+                  if (amount > 0) handleSubmit();
+                }}
+                value={description}
+                onChangeText={setDescription}
+                style={[
+                  styles.input,
+                  styles.descriptionInput,
+                  { color: colors.textPrimary },
+                  Platform.OS === 'web'
+                    ? ({ outlineStyle: 'none' } as unknown as Record<string, unknown>)
+                    : null,
+                ]}
+              />
+              {hasRawBankBoilerplate(description) && (() => {
+                const cleaned = cleanTransactionDescription(description);
+                return (
+                  <Pressable
+                    onPress={() => setDescription(cleaned)}
+                    accessibilityRole="button"
+                    accessibilityLabel={interpolate(t('form.clean_desc_suggestion'), {
+                      name: cleaned,
+                    })}
+                    style={({ pressed }) => [
+                      styles.cleanDescChip,
+                      {
+                        backgroundColor: colors.brandSoft,
+                        borderColor: colors.brand,
+                        opacity: pressed ? 0.78 : 1,
+                      },
+                    ]}
+                  >
+                    <Sparkles size={13} color={colors.brandText} />
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.cleanDescChipText, { color: colors.brandText }]}
+                    >
+                      {interpolate(t('form.clean_desc_suggestion'), { name: cleaned })}
+                    </Text>
+                  </Pressable>
+                );
+              })()}
+            </View>
           </View>
 
           {type === 'credit' && (
@@ -1015,33 +1067,6 @@ export const TransactionForm: React.FC<Props> = ({
         </View>
 
         <View style={styles.footer}>
-          <Pressable
-            onPress={handleSubmit}
-            accessibilityRole="button"
-            accessibilityLabel={
-              initialData?.id
-                ? t('form.save')
-                : `${t('form.add_prefix')} ${t(selectedType.labelKey).toLowerCase()}`
-            }
-            style={({ pressed }) => [
-              styles.submitBtn,
-              {
-                backgroundColor: canSubmit ? colors.brand : colors.surface,
-                opacity: pressed ? 0.85 : 1,
-              },
-            ]}
-          >
-            <Text
-              style={[
-                styles.submitText,
-                { color: canSubmit ? colors.brandOn : colors.textPrimary },
-              ]}
-            >
-              {initialData?.id
-                ? t('form.save')
-                : `${t('form.add_prefix')} ${t(selectedType.labelKey).toLowerCase()}`}
-            </Text>
-          </Pressable>
           {isDraftPinnable && (
             <Pressable
               onPress={() => {
@@ -1097,6 +1122,49 @@ export const TransactionForm: React.FC<Props> = ({
           )}
         </View>
       </ScrollView>
+
+      {/* Sticky Bottom Save / Add Bar (stays visible above mobile keyboards) */}
+      <View
+        style={[
+          styles.stickyFooter,
+          {
+            backgroundColor: colors.bg,
+            borderTopColor: colors.border,
+            paddingBottom: Math.max(insets.bottom, 12),
+            marginBottom: webKeyboardOffset,
+          },
+        ]}
+      >
+        <View style={styles.stickyFooterInner}>
+          <Pressable
+            onPress={handleSubmit}
+            accessibilityRole="button"
+            accessibilityLabel={
+              initialData?.id
+                ? t('form.save')
+                : `${t('form.add_prefix')} ${t(selectedType.labelKey).toLowerCase()}`
+            }
+            style={({ pressed }) => [
+              styles.submitBtn,
+              {
+                backgroundColor: canSubmit ? colors.brand : colors.surface,
+                opacity: pressed ? 0.85 : 1,
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.submitText,
+                { color: canSubmit ? colors.brandOn : colors.textPrimary },
+              ]}
+            >
+              {initialData?.id
+                ? t('form.save')
+                : `${t('form.add_prefix')} ${t(selectedType.labelKey).toLowerCase()}`}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
 
       {/* CARD MODAL */}
       <ResponsiveModal
@@ -1293,28 +1361,42 @@ export const TransactionForm: React.FC<Props> = ({
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  scrollContent: { padding: 20, maxWidth: 680, width: '100%', alignSelf: 'center', minWidth: 0 },
+  scrollContent: {
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: 120,
+    maxWidth: 680,
+    width: '100%',
+    alignSelf: 'center',
+    minWidth: 0,
+  },
   amountHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 28,
+    paddingVertical: 14,
   },
   amountRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8, flex: 1, minWidth: 0 },
   currency: { fontSize: 24, fontWeight: '700' },
   amountInput: { fontSize: 44, fontWeight: '700', padding: 0, flex: 1, minWidth: 0, fontVariant: ['tabular-nums'] },
   clearBtn: { padding: 4 },
-  typeBar: { flexGrow: 0, width: '100%', maxWidth: '100%', marginBottom: 12 },
-  typeBarContent: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 2 },
+  typeBarWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 12,
+  },
   typePill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
+    gap: 5,
+    minHeight: 40,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
     borderRadius: 8,
   },
-  typePillText: { fontSize: 14, fontWeight: '700' },
+  typePillText: { fontSize: 13, fontWeight: '700' },
   presetsSection: { gap: 8, marginBottom: 14, width: '100%', minWidth: 0 },
   presetsLabel: {
     fontSize: 12,
@@ -1343,13 +1425,40 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
   },
   autoTagBadgeText: { fontSize: 12, fontWeight: '600' },
-  formList: { gap: 4 },
+  formList: { gap: 2 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 16,
-    paddingVertical: 18,
+    paddingVertical: 14,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  descriptionRow: {
+    alignItems: 'flex-start',
+  },
+  descriptionInput: {
+    minHeight: 28,
+    maxHeight: 88,
+    textAlignVertical: 'center',
+    paddingTop: 0,
+    paddingBottom: 0,
+  },
+  cleanDescChip: {
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    minHeight: 36,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  cleanDescChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    flexShrink: 1,
   },
   rowLabel: { fontSize: 17, fontWeight: '600', flex: 1 },
   rowValue: { fontSize: 16, fontWeight: '600', fontVariant: ['tabular-nums'] },
@@ -1359,7 +1468,7 @@ const styles = StyleSheet.create({
   recurrenceLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 18,
+    paddingVertical: 14,
     paddingLeft: 40,
     flex: 1,
     gap: 8,
@@ -1372,8 +1481,18 @@ const styles = StyleSheet.create({
     borderLeftWidth: StyleSheet.hairlineWidth,
   },
   counterText: { fontSize: 18, fontWeight: '700', fontVariant: ['tabular-nums'] },
-  footer: { paddingVertical: 32 },
-  submitBtn: { width: '100%', padding: 17, borderRadius: 8, alignItems: 'center' },
+  footer: { paddingTop: 18, paddingBottom: 12 },
+  stickyFooter: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: 10,
+    paddingHorizontal: 20,
+  },
+  stickyFooterInner: {
+    maxWidth: 680,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  submitBtn: { width: '100%', minHeight: 50, paddingVertical: 14, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   submitText: { fontSize: 17, fontWeight: '700' },
   duplicateBtn: {
     width: '100%',

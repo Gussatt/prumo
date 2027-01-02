@@ -30,6 +30,7 @@ import { BALANCE_THRESHOLDS, getBalanceSemaphore } from '../../utils/balanceStat
 import { hexToRgba } from '../../utils/color';
 import { parseDateKey } from '../../utils/dateKey';
 import { interpolate } from '../../utils/interpolate';
+import { cleanTransactionDescription } from '../../utils/transactionDescription';
 import type {
   UpcomingBillItem,
   UpcomingBillsSummary,
@@ -99,6 +100,7 @@ export function UpcomingBillsStrip({
   const { formatMoney } = usePrivacy();
   const { width } = useWindowDimensions();
   const isUltraNarrow = !isDesktop && width < 360;
+  const isStackedHeader = !isDesktop && width < 480;
 
   const [expanded, setExpanded] = useState<boolean>(() => {
     if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
@@ -235,8 +237,14 @@ export function UpcomingBillsStrip({
           { opacity: pressed ? 0.78 : hovered ? 0.92 : 1 },
         ]}
       >
-        <View style={[styles.headerLeft, isUltraNarrow && styles.headerLeftNarrow]}>
-          <View style={styles.headerTitleGroup}>
+        <View
+          style={[
+            styles.headerLeft,
+            isStackedHeader && styles.headerLeftStacked,
+            isUltraNarrow && styles.headerLeftNarrow,
+          ]}
+        >
+          <View style={[styles.headerTitleGroup, isStackedHeader && styles.headerTitleGroupStacked]}>
             <CalendarClock size={15} color={headerIconColor} />
             <Text
               style={[styles.headerTitle, { color: colors.textPrimary }]}
@@ -252,7 +260,7 @@ export function UpcomingBillsStrip({
             <View
               style={[
                 styles.urgencyPill,
-                isUltraNarrow && styles.urgencyPillNarrow,
+                isStackedHeader && styles.urgencyPillStacked,
                 { backgroundColor: urgencyBadge.bg },
               ]}
             >
@@ -295,6 +303,7 @@ export function UpcomingBillsStrip({
           >
             {summary.items.map((item) => {
               const displayTitle =
+                cleanTransactionDescription(item.title) ||
                 item.title ||
                 (item.kind === 'card_due'
                   ? t('upcoming.untitled_card')
@@ -371,7 +380,7 @@ export function UpcomingBillsStrip({
 
                   <Text
                     style={[styles.chipTitle, { color: colors.textPrimary }]}
-                    numberOfLines={1}
+                    numberOfLines={2}
                   >
                     {displayTitle}
                   </Text>
@@ -463,8 +472,12 @@ const styles = StyleSheet.create({
     gap: 7,
     flexWrap: 'nowrap',
   },
+  headerLeftStacked: {
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    gap: 4,
+  },
   headerLeftNarrow: {
-    flexWrap: 'wrap',
     rowGap: 4,
     columnGap: 6,
   },
@@ -474,6 +487,9 @@ const styles = StyleSheet.create({
     gap: 6,
     flexShrink: 1,
     minWidth: 0,
+  },
+  headerTitleGroupStacked: {
+    flexShrink: 0,
   },
   headerTitle: {
     fontSize: 13,
@@ -490,6 +506,10 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     borderRadius: 6,
     flexShrink: 1,
+  },
+  urgencyPillStacked: {
+    flexShrink: 0,
+    alignSelf: 'flex-start',
   },
   urgencyPillNarrow: {
     flexShrink: 0,
@@ -526,8 +546,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
   },
   chip: {
-    minWidth: 174,
-    maxWidth: 226,
+    minWidth: 184,
+    maxWidth: 236,
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 11,
@@ -553,6 +573,7 @@ const styles = StyleSheet.create({
   chipTitle: {
     fontSize: 13,
     fontWeight: '600',
+    lineHeight: 17,
   },
   chipBottomRow: {
     flexDirection: 'row',

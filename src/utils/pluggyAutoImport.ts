@@ -19,6 +19,7 @@ import {
 } from './pluggySmart';
 
 import { getDateKey } from './dateKey';
+import { cleanTransactionDescription } from './transactionDescription';
 import {
   buildExistingRecurringMap,
   classifyRecurringBill,
@@ -123,10 +124,13 @@ export function buildPluggyBatchPreview(
   let truncated = false;
 
   const activeRecurringMap = buildExistingRecurringMap(existingTransactions);
-  const draftItems: Omit<
+  const draftItems: (Omit<
     PluggySmartPreviewItem,
     'isMirrorPair' | 'isShielded' | 'autoMarkRecurring' | 'rolloverSourceId' | 'rolloverCapCount'
-  >[] = [];
+  > & {
+    accountType: 'BANK' | 'CREDIT';
+    rawDescription: string;
+  })[] = [];
   const seenExternalIdsAcrossBundles = new Set<string>();
 
   for (const bundle of bundles) {
@@ -206,13 +210,15 @@ export function buildPluggyBatchPreview(
           ? classifyRecurringBill(item.description, sourceRow?.categoryHint)
           : null;
 
-      // Auto-promote bank utility/recurring bills from 'daily' to 'expense' unless user overrode
+      // Auto-promote bank utility/recurring bills from 'daily' to 'expense'
+      // and reserve/RDB applications from 'daily' to 'savings' unless user overrode.
       const smartDefaultType =
-        item.direction === 'outflow' &&
-        billMatch !== null &&
-        bundle.account.type !== 'CREDIT' &&
-        item.type === 'daily'
-          ? 'expense'
+        item.direction === 'outflow' && bundle.account.type !== 'CREDIT' && item.type === 'daily'
+          ? classification.isYieldOrRedemption && !billMatch
+            ? 'savings'
+            : billMatch !== null
+              ? 'expense'
+              : item.type
           : item.type;
 
       const overriddenType =
@@ -254,6 +260,8 @@ export function buildPluggyBatchPreview(
         cardId,
         expandFutureInstallments,
         accountId: bundle.account.id,
+        accountType: bundle.account.type,
+        rawDescription: rawTx?.description ?? item.description,
         inferredBankName: bundle.bankName,
         classification,
         detectedBillCategory: billMatch?.category ?? null,
@@ -262,15 +270,36 @@ export function buildPluggyBatchPreview(
     });
   }
 
+  const THIRD_PARTY_MERCHANT_RE =
+    /\b(?:compra\s+no\s+debito|compra\s+debito|atacadao|assai|carrefour|supermercado|ifood|uber|rappi|care\s+plus|farmacia|drogaria|droga\s+raia|drogasil|cinemark|cinepolis|restaurante|padaria|mercado\s+livre|amazon)\b/;
+
   const mirrorKeySet = detectCrossAccountMirrorPairs(
-    draftItems.map((row) => ({
-      key: row.key,
-      accountId: row.accountId,
-      dateYmd: row.dateYmd,
-      amount: row.amount,
-      direction: row.direction,
-      externalId: row.externalId,
-    })),
+    draftItems
+      .filter(
+        (row) =>
+          row.accountType === 'BANK' &&
+          !row.isBillPayment &&
+          !row.classification.isSamePersonTransfer &&
+          !row.classification.isYieldOrRedemption,
+      )
+      .map((row) => {
+        const cleanedParty = cleanTransactionDescription(row.rawDescription || row.description);
+        const normRaw = `${row.rawDescription} ${row.description}`
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase();
+        const isThirdPartyMerchant = THIRD_PARTY_MERCHANT_RE.test(normRaw);
+        return {
+          key: row.key,
+          accountId: row.accountId,
+          dateYmd: row.dateYmd,
+          amount: row.amount,
+          direction: row.direction,
+          externalId: row.externalId,
+          counterpartyKey: cleanedParty || null,
+          isThirdPartyMerchant,
+        };
+      }),
   );
 
   // Detect recurring bills across BOTH fetched batch and existing local ledger

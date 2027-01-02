@@ -32,6 +32,7 @@ import { useAppTheme } from '../src/styles/theme';
 import { useAuth } from '../src/context/AuthContext';
 import { useLanguage } from '../src/context/LanguageContext';
 import { usePrivacy } from '../src/context/PrivacyContext';
+import { cleanTransactionDescription } from '../src/utils/transactionDescription';
 import { TypeIcon, type TransactionType } from '../src/components/Ledger/TypeIcon';
 import { FilterSheet, type FilterType } from '../src/components/Ledger/FilterSheet';
 import { TagTrapezoid } from '../src/components/Ledger/TagTrapezoid';
@@ -367,7 +368,7 @@ export default function TransactionsPage() {
           <TypeIcon type={tx.type as TransactionType} size={20} />
           <View style={styles.txInfo}>
             <Text style={[styles.txTitle, { color: colors.textPrimary }]} numberOfLines={1}>
-              {tx.description || typeLabel(tx.type)}
+              {cleanTransactionDescription(tx.description) || typeLabel(tx.type)}
             </Text>
             <View style={styles.metaRow}>
               <Text style={[styles.txDate, styles.tabularNums, { color: colors.textSecondary }]}>

@@ -29,8 +29,10 @@ import {
   RefreshCw,
   Repeat,
   ShieldCheck,
+  Sparkles,
   Trash2,
 } from 'lucide-react-native';
+import * as Crypto from 'expo-crypto';
 import { db, nowIso, setConfigValue, useConfigValue } from '../src/db/db';
 import { useAppTheme } from '../src/styles/theme';
 import { useAuth } from '../src/context/AuthContext';
@@ -56,8 +58,15 @@ import {
 import { showToast } from '../src/components/ui/ToastHost';
 import { compositeHex, ensureBadgeTextTone, hexToRgba } from '../src/utils/color';
 import { summarizeBankImportPreview } from '../src/utils/bankImport';
+import { toDateKey, toLocalNoonIso } from '../src/utils/dateKey';
+import {
+  CREDIT_CARD_LIMITS_CONFIG_KEY,
+  parseCardLimitsConfig,
+  serializeCardLimitsConfig,
+} from '../src/utils/creditCardCycle';
 import { interpolate } from '../src/utils/interpolate';
 import { isPluggyPassportOwner } from '../src/utils/pluggyAccess';
+import { computeBankParityAudit } from '../src/utils/pluggyParity';
 import {
   buildPluggyBatchPreview,
   buildPluggyCommitPayload,
@@ -197,6 +206,14 @@ export default function PluggyPassportScreen() {
   const rawAutoSyncLastAt = useConfigValue(PLUGGY_AUTO_SYNC_LAST_AT_KEY, '');
   const rawAutoSyncSummary = useConfigValue(PLUGGY_AUTO_SYNC_LAST_SUMMARY_KEY, '');
   const rawDismissedSubs = useConfigValue(DISMISSED_SUBSCRIPTIONS_CONFIG_KEY, '[]');
+  const rawLimitsConfig = useConfigValue(CREDIT_CARD_LIMITS_CONFIG_KEY, '{}');
+
+  const creditCardLimits = useMemo(
+    () => parseCardLimitsConfig(rawLimitsConfig),
+    [rawLimitsConfig],
+  );
+  const [isAligningParity, setIsAligningParity] = useState(false);
+  const aligningParityRef = useRef(false);
 
   const autoSyncEnabled = useMemo(
     () => parsePluggyAutoSyncEnabled(rawAutoSyncEnabled),
@@ -439,6 +456,316 @@ export default function PluggyPassportScreen() {
       lastSyncedAt ?? new Date().toISOString(),
     );
   }, [accounts, lastSyncedAt, snapshot, storedItems, syncedItems]);
+
+  const todayKey = toDateKey(new Date());
+  const parityAudit = useMemo(
+    () =>
+      computeBankParityAudit({
+        snapshot: activeTotals,
+        transactions: existingTransactions,
+        creditCards,
+        creditCardLimits,
+        todayKey,
+      }),
+    [activeTotals, creditCardLimits, creditCards, existingTransactions, todayKey],
+  );
+
+  const handleAlignParity = useCallback(async () => {
+    if (!parityAudit || !activeTotals || aligningParityRef.current) return;
+    if (!parityAudit.hasAnyAction) return;
+
+    aligningParityRef.current = true;
+    setIsAligningParity(true);
+
+    try {
+      const ts = nowIso();
+      const userId = user?.id ?? null;
+
+      const descSnapshots: { id: string; description: string; updatedAt: string | null }[] = [];
+      const fpSnapshots: {
+        id: string;
+        isRecurring: number;
+        recurringFrequency: string | null;
+        recurringIndefinite: number | null;
+        recurringCount: number | null;
+        updatedAt: string | null;
+      }[] = [];
+      const createdCardIds: string[] = [];
+      const prevLimitsJson = rawLimitsConfig;
+      let prevAnchor: {
+        id: string;
+        amount: number;
+        type: string;
+        date: string;
+        description: string;
+        updatedAt: string | null;
+      } | null = null;
+      let createdAnchorId: string | null = null;
+
+      const descCleanupMap = new Map(
+        parityAudit.descriptionCleanups.map((item) => [item.id, item.after]),
+      );
+      const fpIdSet = new Set(parityAudit.falsePositiveRecurring.map((item) => item.id));
+
+      await db.withTransactionAsync(async () => {
+        // 1. Clean noisy Pix/bank descriptions
+        for (const cleanup of parityAudit.descriptionCleanups) {
+          const rows = await db.query<{ description: string; updatedAt: string | null }>(
+            'SELECT description, updated_at FROM transactions WHERE id = ? LIMIT 1',
+            [cleanup.id],
+          );
+          if (!rows[0]) continue;
+          descSnapshots.push({
+            id: cleanup.id,
+            description: rows[0].description ?? '',
+            updatedAt: rows[0].updatedAt ?? null,
+          });
+          await db.exec(
+            'UPDATE transactions SET description = ?, updated_at = ? WHERE id = ?',
+            [cleanup.after, ts, cleanup.id],
+          );
+        }
+
+        // 2. Unflag false-positive recurring rows (aliased columns avoid BOOLEAN_FIELDS coercing NULL -> 0)
+        for (const fp of parityAudit.falsePositiveRecurring) {
+          const rows = await db.query<{
+            isRecurring: number | boolean;
+            recurringFrequency: string | null;
+            rawIndefinite: number | boolean | null;
+            rawCount: number | null;
+            updatedAt: string | null;
+          }>(
+            'SELECT is_recurring, recurring_frequency, recurring_indefinite AS rawIndefinite, recurring_count AS rawCount, updated_at FROM transactions WHERE id = ? LIMIT 1',
+            [fp.id],
+          );
+          if (!rows[0]) continue;
+          fpSnapshots.push({
+            id: fp.id,
+            isRecurring: rows[0].isRecurring ? 1 : 0,
+            recurringFrequency: rows[0].recurringFrequency ?? null,
+            recurringIndefinite:
+              rows[0].rawIndefinite === null || rows[0].rawIndefinite === undefined
+                ? null
+                : rows[0].rawIndefinite
+                  ? 1
+                  : 0,
+            recurringCount:
+              rows[0].rawCount === null || rows[0].rawCount === undefined
+                ? null
+                : Number(rows[0].rawCount),
+            updatedAt: rows[0].updatedAt ?? null,
+          });
+          await db.exec(
+            'UPDATE transactions SET is_recurring = 0, recurring_frequency = NULL, recurring_indefinite = 1, recurring_count = NULL, updated_at = ? WHERE id = ?',
+            [ts, fp.id],
+          );
+        }
+
+        // 3. Create missing Pluggy credit cards & update limits
+        const createdCardObjects = [...creditCards];
+        if (parityAudit.missingCreditCards.length > 0) {
+          const nextLimits: Record<string, number> = { ...creditCardLimits };
+          for (const draft of parityAudit.missingCreditCards) {
+            const cardId = Crypto.randomUUID();
+            await db.exec(
+              'INSERT INTO credit_cards (id, user_id, name, closing_day, due_day, color, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)',
+              [cardId, userId, draft.name, draft.closingDay, draft.dueDay, draft.color, ts],
+            );
+            createdCardIds.push(cardId);
+            createdCardObjects.push({
+              id: cardId,
+              userId,
+              name: draft.name,
+              closingDay: draft.closingDay,
+              dueDay: draft.dueDay,
+              color: draft.color,
+              updatedAt: ts,
+              deletedAt: null,
+            });
+            if (draft.creditLimit !== null && draft.creditLimit > 0) {
+              nextLimits[cardId] = draft.creditLimit;
+            }
+          }
+          await setConfigValue(
+            CREDIT_CARD_LIMITS_CONFIG_KEY,
+            serializeCardLimitsConfig(nextLimits),
+            userId,
+          );
+        }
+
+        // 4. Recompute exact opening balance anchor against the cleaned state and insert/update
+        const updatedTxs = existingTransactions.map((tx) => ({
+          ...tx,
+          description: descCleanupMap.get(tx.id) ?? tx.description,
+          ...(fpIdSet.has(tx.id)
+            ? {
+                isRecurring: false,
+                recurringFrequency: undefined,
+                recurringIndefinite: true,
+                recurringCount: undefined,
+              }
+            : {}),
+        }));
+        const finalAudit = computeBankParityAudit({
+          snapshot: activeTotals,
+          transactions: updatedTxs,
+          creditCards: createdCardObjects,
+          creditCardLimits,
+          todayKey,
+        });
+        const anchorPlan = finalAudit?.openingBalanceAnchor;
+        if (anchorPlan) {
+          if (anchorPlan.existingAnchorId) {
+            const rows = await db.query<{
+              id: string;
+              amount: number;
+              type: string;
+              date: string;
+              description: string;
+              updatedAt: string | null;
+            }>(
+              'SELECT id, amount, type, date, description, updated_at FROM transactions WHERE id = ? LIMIT 1',
+              [anchorPlan.existingAnchorId],
+            );
+            if (rows[0]) {
+              prevAnchor = rows[0];
+              if (anchorPlan.amountCents === 0) {
+                await db.exec(
+                  'UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ?',
+                  [ts, ts, anchorPlan.existingAnchorId],
+                );
+              } else {
+                await db.exec(
+                  'UPDATE transactions SET amount = ?, type = ?, date = ?, description = ?, updated_at = ? WHERE id = ?',
+                  [
+                    anchorPlan.amountCents / 100,
+                    anchorPlan.type,
+                    toLocalNoonIso(anchorPlan.anchorDateYmd),
+                    anchorPlan.description,
+                    ts,
+                    anchorPlan.existingAnchorId,
+                  ],
+                );
+              }
+            }
+          } else if (anchorPlan.amountCents > 0) {
+            const newId = Crypto.randomUUID();
+            createdAnchorId = newId;
+            await db.exec(
+              `INSERT INTO transactions (
+                id, user_id, amount, type, date, description, tag_id, card_id,
+                is_recurring, recurring_frequency, recurring_indefinite, recurring_count,
+                installment_group_id, installment_index, installment_total, updated_at, deleted_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, 1, NULL, NULL, NULL, NULL, ?, NULL)`,
+              [
+                newId,
+                userId,
+                anchorPlan.amountCents / 100,
+                anchorPlan.type,
+                toLocalNoonIso(anchorPlan.anchorDateYmd),
+                anchorPlan.description,
+                '',
+                ts,
+              ],
+            );
+          }
+        }
+      });
+
+      if (user) void syncNow();
+
+      const cleanedCount = descSnapshots.length;
+      const fpCount = fpSnapshots.length;
+      const cardsCount = createdCardIds.length;
+
+      showToast({
+        message: interpolate(t('pluggy_parity.toast_aligned'), {
+          cleaned: cleanedCount,
+          fp: fpCount,
+          cards: cardsCount,
+        }),
+        actionLabel: t('toast.undo'),
+        durationMs: 7000,
+        onAction: () => {
+          void (async () => {
+            try {
+              const undoTs = nowIso();
+              await db.withTransactionAsync(async () => {
+                for (const d of descSnapshots) {
+                  await db.exec(
+                    'UPDATE transactions SET description = ?, updated_at = ? WHERE id = ?',
+                    [d.description, undoTs, d.id],
+                  );
+                }
+                for (const f of fpSnapshots) {
+                  await db.exec(
+                    'UPDATE transactions SET is_recurring = ?, recurring_frequency = ?, recurring_indefinite = ?, recurring_count = ?, updated_at = ? WHERE id = ?',
+                    [
+                      f.isRecurring,
+                      f.recurringFrequency,
+                      f.recurringIndefinite,
+                      f.recurringCount,
+                      undoTs,
+                      f.id,
+                    ],
+                  );
+                }
+                if (createdCardIds.length > 0) {
+                  for (const cid of createdCardIds) {
+                    await db.exec(
+                      'UPDATE credit_cards SET deleted_at = ?, updated_at = ? WHERE id = ?',
+                      [undoTs, undoTs, cid],
+                    );
+                  }
+                  await setConfigValue(CREDIT_CARD_LIMITS_CONFIG_KEY, prevLimitsJson, userId);
+                }
+                if (createdAnchorId) {
+                  await db.exec(
+                    'UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ?',
+                    [undoTs, undoTs, createdAnchorId],
+                  );
+                } else if (prevAnchor) {
+                  await db.exec(
+                    'UPDATE transactions SET amount = ?, type = ?, date = ?, description = ?, deleted_at = NULL, updated_at = ? WHERE id = ?',
+                    [
+                      prevAnchor.amount,
+                      prevAnchor.type,
+                      prevAnchor.date,
+                      prevAnchor.description,
+                      undoTs,
+                      prevAnchor.id,
+                    ],
+                  );
+                }
+              });
+              if (user) void syncNow();
+              showToast({ message: t('pluggy_parity.toast_undone') });
+            } catch {
+              showToast({ message: t('common.error') });
+            }
+          })();
+        },
+      });
+    } catch {
+      showToast({ message: t('pluggy_parity.error') });
+    } finally {
+      aligningParityRef.current = false;
+      if (mountedRef.current) {
+        setIsAligningParity(false);
+      }
+    }
+  }, [
+    activeTotals,
+    creditCardLimits,
+    creditCards,
+    existingTransactions,
+    parityAudit,
+    rawLimitsConfig,
+    syncNow,
+    t,
+    todayKey,
+    user,
+  ]);
 
   const handleToggleAutoSync = useCallback(
     async (next: boolean) => {
@@ -1552,6 +1879,203 @@ export default function PluggyPassportScreen() {
             </Pressable>
           </View>
         </View>
+
+        {/* Bank Parity & Cleanup Card */}
+        {parityAudit ? (
+          <View style={[styles.card, { backgroundColor: colors.cardBg, borderColor: colors.border }]}>
+            <View style={styles.rowBetween}>
+              <Text style={[styles.cardTitle, { color: colors.textPrimary, flex: 1 }]}>
+                {t('pluggy_parity.title')}
+              </Text>
+              <View
+                style={[
+                  styles.pill,
+                  {
+                    backgroundColor: hexToRgba(
+                      parityAudit.isAligned ? okBase : warnBase,
+                      0.14,
+                    ),
+                    borderColor: hexToRgba(
+                      parityAudit.isAligned ? okBase : warnBase,
+                      0.35,
+                    ),
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.pillText,
+                    { color: parityAudit.isAligned ? okPillColor : warnPillColor },
+                  ]}
+                >
+                  {parityAudit.isAligned
+                    ? t('pluggy_parity.aligned')
+                    : `${parityAudit.driftCents >= 0 ? '+' : '−'}${formatMoney(Math.abs(parityAudit.driftCents) / 100, language)}`}
+                </Text>
+              </View>
+            </View>
+            <Text style={[styles.metaText, { color: colors.textSecondary, marginTop: 4 }]}>
+              {t('pluggy_parity.subtitle')}
+            </Text>
+
+            <View style={styles.totalsGrid}>
+              <View style={[styles.totalBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                <Text style={[styles.metaText, { color: colors.textSecondary }]}>
+                  {t('pluggy_parity.bank_cash')}
+                </Text>
+                <Text
+                  style={[styles.totalValue, { color: colors.textPrimary }]}
+                  accessibilityLabel={`${t('pluggy_parity.bank_cash')}, ${formatMoney(parityAudit.bankCashCents / 100, language)}`}
+                >
+                  {formatMoney(parityAudit.bankCashCents / 100, language)}
+                </Text>
+              </View>
+              <View style={[styles.totalBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                <Text style={[styles.metaText, { color: colors.textSecondary }]}>
+                  {t('pluggy_parity.prumo_cash')}
+                </Text>
+                <Text
+                  style={[styles.totalValue, { color: colors.textPrimary }]}
+                  accessibilityLabel={`${t('pluggy_parity.prumo_cash')}, ${formatMoney(parityAudit.prumoTodayCents / 100, language)}`}
+                >
+                  {formatMoney(parityAudit.prumoTodayCents / 100, language)}
+                </Text>
+              </View>
+              <View style={[styles.totalBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                <Text style={[styles.metaText, { color: colors.textSecondary }]}>
+                  {t('pluggy_parity.diff')}
+                </Text>
+                <Text
+                  style={[
+                    styles.totalValue,
+                    {
+                      color: hideBalances
+                        ? colors.textPrimary
+                        : parityAudit.isAligned
+                          ? okColor
+                          : warnColor,
+                    },
+                  ]}
+                  accessibilityLabel={`${t('pluggy_parity.diff')}, ${parityAudit.driftCents >= 0 ? '+' : '−'}${formatMoney(Math.abs(parityAudit.driftCents) / 100, language)}`}
+                >
+                  {parityAudit.driftCents >= 0 ? '+' : '−'}
+                  {formatMoney(Math.abs(parityAudit.driftCents) / 100, language)}
+                </Text>
+              </View>
+            </View>
+
+            {parityAudit.creditOwedCents > 0 ? (
+              <Text style={[styles.metaText, { color: colors.textMuted, marginTop: 8, fontVariant: ['tabular-nums'] }]}>
+                {interpolate(t('pluggy_parity.credit_owed_note'), {
+                  amount: formatMoney(parityAudit.creditOwedCents / 100, language),
+                })}
+              </Text>
+            ) : null}
+
+            {(parityAudit.descriptionCleanups.length > 0 ||
+              parityAudit.falsePositiveRecurring.length > 0 ||
+              parityAudit.missingCreditCards.length > 0 ||
+              (!parityAudit.isAligned && parityAudit.openingBalanceAnchor)) ? (
+              <View style={styles.parityChipList}>
+                {parityAudit.descriptionCleanups.length > 0 ? (
+                  <View
+                    style={[
+                      styles.parityChip,
+                      { backgroundColor: colors.surface, borderColor: colors.border },
+                    ]}
+                  >
+                    <Sparkles size={13} color={colors.brandText} />
+                    <Text style={[styles.parityChipText, { color: colors.textPrimary }]}>
+                      {interpolate(t('pluggy_parity.chip_clean_desc'), {
+                        count: parityAudit.descriptionCleanups.length,
+                      })}{' '}
+                      ({interpolate(t('pluggy_parity.chip_clean_desc_example'), {
+                        after: parityAudit.descriptionCleanups[0].after,
+                      })})
+                    </Text>
+                  </View>
+                ) : null}
+                {parityAudit.falsePositiveRecurring.length > 0 ? (
+                  <View
+                    style={[
+                      styles.parityChip,
+                      { backgroundColor: colors.surface, borderColor: colors.border },
+                    ]}
+                  >
+                    <AlertTriangle size={13} color={warnColor} />
+                    <Text style={[styles.parityChipText, { color: colors.textPrimary }]}>
+                      {interpolate(t('pluggy_parity.chip_fp_recurring'), {
+                        count: parityAudit.falsePositiveRecurring.length,
+                      })}
+                    </Text>
+                  </View>
+                ) : null}
+                {parityAudit.missingCreditCards.length > 0 ? (
+                  <View
+                    style={[
+                      styles.parityChip,
+                      { backgroundColor: colors.surface, borderColor: colors.border },
+                    ]}
+                  >
+                    <CardIcon size={13} color={colors.textSecondary} />
+                    <Text style={[styles.parityChipText, { color: colors.textPrimary }]}>
+                      {interpolate(t('pluggy_parity.chip_missing_cards'), {
+                        count: parityAudit.missingCreditCards.length,
+                      })}
+                    </Text>
+                  </View>
+                ) : null}
+                {parityAudit.openingBalanceAnchor && !parityAudit.isAligned ? (
+                  <View
+                    style={[
+                      styles.parityChip,
+                      { backgroundColor: colors.surface, borderColor: colors.border },
+                    ]}
+                  >
+                    <Landmark size={13} color={colors.textSecondary} />
+                    <Text style={[styles.parityChipText, { color: colors.textPrimary, fontVariant: ['tabular-nums'] }]}>
+                      {interpolate(t('pluggy_parity.chip_anchor'), {
+                        amount: `${parityAudit.openingBalanceAnchor.type === 'income' ? '+' : '−'}${formatMoney(parityAudit.openingBalanceAnchor.amountCents / 100, language)}`,
+                      })}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+
+            <Pressable
+              accessibilityRole="button"
+              disabled={!parityAudit.hasAnyAction || isAligningParity}
+              onPress={() => void handleAlignParity()}
+              style={[
+                styles.primaryBtn,
+                {
+                  backgroundColor: parityAudit.hasAnyAction ? colors.brand : colors.surface,
+                  marginTop: 12,
+                  opacity: isAligningParity ? 0.6 : 1,
+                },
+              ]}
+            >
+              {isAligningParity ? (
+                <ActivityIndicator size="small" color={colors.brandOn} />
+              ) : parityAudit.hasAnyAction ? (
+                <Sparkles size={15} color={colors.brandOn} />
+              ) : (
+                <Check size={15} color={okColor} />
+              )}
+              <Text
+                style={[
+                  styles.primaryBtnText,
+                  { color: parityAudit.hasAnyAction ? colors.brandOn : okColor },
+                ]}
+              >
+                {parityAudit.hasAnyAction
+                  ? t('pluggy_parity.align_cta')
+                  : t('pluggy_parity.aligned_done')}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
 
         {activeTotals && accounts.length > 0 ? (
           <View style={[styles.card, { backgroundColor: colors.cardBg, borderColor: colors.border }]}>
@@ -3145,5 +3669,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
+  },
+  parityChipList: {
+    marginTop: 10,
+    gap: 6,
+  },
+  parityChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  parityChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+    flex: 1,
+    flexShrink: 1,
   },
 });

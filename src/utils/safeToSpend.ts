@@ -3,6 +3,7 @@ import type { CreditCard, Transaction } from '../db/db';
 import { applyCreditCardCycles } from './creditCardCycle';
 import { getDateKey, parseDateKey, toDateKey, toLocalNoonDate } from './dateKey';
 import { calculateOpeningBalance, expandRecurringTransactions } from './recurrence';
+import { cleanTransactionDescription } from './transactionDescription';
 
 export const DEFAULT_PAYDAY_LOOKAHEAD_DAYS = 45;
 export const MIN_PAYDAY_LOOKAHEAD_DAYS = 7;
@@ -346,7 +347,7 @@ export function computeSafeToSpend({
           id: tx.id,
           sourceId: tx.sourceId,
           kind: 'scheduled_daily',
-          title: (tx.description || '').trim(),
+          title: cleanTransactionDescription((tx.description || '').trim()),
           dateKey,
           amount: centsToAmount(cents),
         });
@@ -380,7 +381,7 @@ export function computeSafeToSpend({
           id: tx.id,
           sourceId: tx.sourceId,
           kind: 'card_due',
-          title: (tx.description || '').trim() || CARD_TITLE_FALLBACK,
+          title: cleanTransactionDescription((tx.description || '').trim()) || CARD_TITLE_FALLBACK,
           dateKey,
           amount: centsToAmount(cents),
         });
@@ -397,7 +398,7 @@ export function computeSafeToSpend({
         id: tx.id,
         sourceId: tx.sourceId,
         kind: tx.type,
-        title: (tx.description || '').trim(),
+        title: cleanTransactionDescription((tx.description || '').trim()),
         dateKey,
         amount: centsToAmount(cents),
       });

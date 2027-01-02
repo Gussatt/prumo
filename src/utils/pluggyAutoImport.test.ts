@@ -292,4 +292,100 @@ describe('pluggyAutoImport', () => {
       rolloverRecurringCapCount: 2,
     });
   });
+
+  it('prevents third-party mirror collisions, defaults RDB outflows to savings, and keeps Cofrinho reserve moves unshielded', () => {
+    const preview = buildPluggyBatchPreview({
+      bundles: [
+        {
+          account: { id: 'acc-st', itemId: 'it-st', type: 'BANK', name: 'Santander', balance: 0 },
+          bankName: 'Santander',
+          cardId: null,
+          truncated: false,
+          transactions: [
+            {
+              id: 'tx-care-plus',
+              accountId: 'acc-st',
+              description: 'PIX RECEBIDO CARE PLUS',
+              amount: 1400,
+              date: '2026-11-23T12:00:00.000Z',
+              type: 'CREDIT',
+              status: 'POSTED',
+              category: 'Transfer - PIX',
+              operationType: 'PIX',
+            },
+          ],
+        },
+        {
+          account: { id: 'acc-nu', itemId: 'it-nu', type: 'BANK', name: 'Nubank', balance: 8500 },
+          bankName: 'Nubank',
+          cardId: null,
+          truncated: false,
+          transactions: [
+            {
+              id: 'tx-rdb-app',
+              accountId: 'acc-nu',
+              description: 'Aplicação RDB',
+              amount: -3198,
+              date: '2026-12-14T12:00:00.000Z',
+              type: 'DEBIT',
+              status: 'POSTED',
+              category: 'Investments',
+              operationType: 'APLICACAO_FINANCEIRA',
+            },
+            {
+              id: 'tx-other-out',
+              accountId: 'acc-nu',
+              description: 'Transferência enviada pelo Pix|OUTRO BENEFICIARIO',
+              amount: -1400,
+              date: '2026-11-23T12:00:00.000Z',
+              type: 'DEBIT',
+              status: 'POSTED',
+              category: 'Transfers',
+              operationType: 'PIX',
+            },
+          ],
+        },
+        {
+          account: { id: 'acc-mp', itemId: 'it-mp', type: 'BANK', name: 'Mercado Pago', balance: 12 },
+          bankName: 'Mercado Pago',
+          cardId: null,
+          truncated: false,
+          transactions: [
+            {
+              id: 'tx-mp-res',
+              accountId: 'acc-mp',
+              description: 'Dinheiro retirado Emergências',
+              amount: 500,
+              date: '2026-11-14T12:00:00.000Z',
+              type: 'CREDIT',
+              status: 'POSTED',
+              category: 'Same person transfer',
+              operationType: 'TRANSFERENCIA_SALDO_RESERVADO',
+            },
+          ],
+        },
+      ],
+      existingTransactions: [],
+      tags: [],
+      tagKeywords: [],
+      creditCards: [],
+      knownRefs: {},
+      includePending: true,
+      defaultOutflowType: 'daily',
+    });
+
+    const carePlus = preview.items.find((r) => r.externalId === 'pluggy:tx-care-plus');
+    const otherOut = preview.items.find((r) => r.externalId === 'pluggy:tx-other-out');
+    const rdbApp = preview.items.find((r) => r.externalId === 'pluggy:tx-rdb-app');
+    const mpRes = preview.items.find((r) => r.externalId === 'pluggy:tx-mp-res');
+
+    expect(carePlus?.isShielded).toBe(false);
+    expect(carePlus?.selected).toBe(true);
+    expect(otherOut?.isShielded).toBe(false);
+    expect(rdbApp?.type).toBe('savings');
+    expect(mpRes?.classification.isSamePersonTransfer).toBe(false);
+    expect(mpRes?.classification.isYieldOrRedemption).toBe(true);
+    expect(mpRes?.isShielded).toBe(false);
+    expect(mpRes?.selected).toBe(true);
+  });
 });

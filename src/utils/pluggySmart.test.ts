@@ -444,6 +444,53 @@ describe('detectCrossAccountMirrorPairs', () => {
     expect(shielded.has('pluggy:2')).toBe(true);
     expect(shielded.has('pluggy:3')).toBe(false);
   });
+
+  it('skips pairing when counterpartyKey differs or row is flagged as third-party merchant', () => {
+    const shielded = detectCrossAccountMirrorPairs([
+      {
+        key: 'care-plus',
+        accountId: 'st',
+        dateYmd: '2026-11-23',
+        amount: 1400,
+        direction: 'inflow',
+        counterpartyKey: 'CARE PLUS',
+        isThirdPartyMerchant: true,
+      },
+      {
+        key: 'gustavo-out',
+        accountId: 'nu',
+        dateYmd: '2026-11-23',
+        amount: 1400,
+        direction: 'outflow',
+        counterpartyKey: 'Gustavo Almeida',
+      },
+      {
+        key: 'luna-out',
+        accountId: 'nu',
+        dateYmd: '2026-11-14',
+        amount: 300,
+        direction: 'outflow',
+        counterpartyKey: 'Luna de Pina Matias',
+      },
+      {
+        key: 'mp-emerg',
+        accountId: 'mp',
+        dateYmd: '2026-11-14',
+        amount: 300,
+        direction: 'inflow',
+        counterpartyKey: 'Dinheiro retirado Emergencias',
+      },
+    ]);
+    expect(shielded.size).toBe(0);
+
+    const reserve = classifyPluggyTransaction({
+      description: 'Dinheiro retirado Emergências',
+      category: 'Same person transfer',
+      operationType: 'TRANSFERENCIA_SALDO_RESERVADO',
+    });
+    expect(reserve.isSamePersonTransfer).toBe(false);
+    expect(reserve.isYieldOrRedemption).toBe(true);
+  });
 });
 
 describe('resolvePluggyCategoryHintToTagName', () => {

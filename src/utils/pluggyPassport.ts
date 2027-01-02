@@ -7,6 +7,11 @@ import type {
 import { parseDateKey, toDateKey } from './dateKey';
 import { formatInstallmentDescription } from './installments';
 import { extractPluggyInstallmentInfo } from './pluggyInstallments';
+import {
+  cleanTransactionDescription,
+  type PluggyMerchantData,
+  type PluggyPaymentData,
+} from './transactionDescription';
 
 export const PLUGGY_ITEMS_CONFIG_KEY = 'pluggy_passport_items_v1';
 export const MAX_PLUGGY_ITEMS = 5;
@@ -88,6 +93,8 @@ export interface PluggyRawTransaction {
   operationType?: string | null;
   providerId?: string | null;
   creditCardMetadata?: PluggyCreditCardMetadata | null;
+  paymentData?: PluggyPaymentData | null;
+  merchant?: PluggyMerchantData | null;
 }
 
 export interface PluggyMapOptions {
@@ -275,8 +282,18 @@ function resolveDirection(
   return tx.amount < 0 ? 'outflow' : 'inflow';
 }
 
-function formatPluggyDescription(tx: PluggyRawTransaction): string {
-  const base = (tx.description || tx.descriptionRaw || 'Transação').trim().replace(/\s+/g, ' ');
+function formatPluggyDescription(
+  tx: PluggyRawTransaction,
+  direction?: 'inflow' | 'outflow',
+): string {
+  const raw = (tx.description || tx.descriptionRaw || 'Transação').trim().replace(/\s+/g, ' ');
+  const cleaned = cleanTransactionDescription(raw, {
+    paymentData: tx.paymentData,
+    merchant: tx.merchant,
+    direction,
+    categoryHint: tx.category,
+  });
+  const base = cleaned || raw;
   const inst = tx.creditCardMetadata?.installmentNumber;
   const total = tx.creditCardMetadata?.totalInstallments;
   if (
@@ -373,11 +390,16 @@ export function mapPluggyTransactionsToStatementResult(
 
     const description = installmentInfo
       ? formatInstallmentDescription(
-          installmentInfo.baseDescription,
+          cleanTransactionDescription(installmentInfo.baseDescription, {
+            paymentData: tx.paymentData,
+            merchant: tx.merchant,
+            direction,
+            categoryHint: tx.category,
+          }) || installmentInfo.baseDescription,
           installmentInfo.installmentNumber,
           installmentInfo.totalInstallments,
         ).slice(0, 140)
-      : formatPluggyDescription(tx);
+      : formatPluggyDescription(tx, direction);
 
     const row: ParsedStatementRow = {
       rowIndex: index,

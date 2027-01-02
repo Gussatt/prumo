@@ -2,6 +2,7 @@ import { addMonths, differenceInCalendarMonths } from 'date-fns';
 import type { Transaction } from '../db/db';
 import { getDateKey, parseDateKey, toDateKey } from './dateKey';
 import { normalizeSubscriptionDescription } from './subscriptionDetector';
+import { cleanTransactionDescription } from './transactionDescription';
 
 export type RecurringBillCategory =
   | 'water'
@@ -167,10 +168,11 @@ const KNOWN_RECURRING_RULES: readonly KnownBillRule[] = [
   { category: 'subscription', canonicalKey: 'spotify', isVariableUtility: false, pattern: /\bspotify\b/ },
   { category: 'subscription', canonicalKey: 'disney', isVariableUtility: false, pattern: /\bdisney(?:\s*plus)?\b/ },
   { category: 'subscription', canonicalKey: 'hbo_max', isVariableUtility: false, pattern: /\bhbo\s*max\b/ },
-  { category: 'subscription', canonicalKey: 'amazon_prime', isVariableUtility: false, pattern: /\b(?:amazon\s+prime|prime\s+video)\b/ },
+  { category: 'subscription', canonicalKey: 'amazon_prime', isVariableUtility: false, pattern: /\b(?:amazon\s*prime\s*br|amazon\s+prime|prime\s+video)\b/ },
   { category: 'subscription', canonicalKey: 'apple_bill', isVariableUtility: false, pattern: /\bapple\s+com\s+bill\b/ },
   { category: 'subscription', canonicalKey: 'icloud', isVariableUtility: false, pattern: /\bicloud\b/ },
   { category: 'subscription', canonicalKey: 'google_one', isVariableUtility: false, pattern: /\bgoogle\s+one\b/ },
+  { category: 'subscription', canonicalKey: 'qobuz', isVariableUtility: false, pattern: /\bqobuz\b/ },
   { category: 'subscription', canonicalKey: 'youtube_premium', isVariableUtility: false, pattern: /\byoutube\s+premium\b/ },
   { category: 'subscription', canonicalKey: 'chatgpt', isVariableUtility: false, pattern: /\bchatgpt\b/ },
   { category: 'subscription', canonicalKey: 'openai', isVariableUtility: false, pattern: /\bopenai\b/ },
@@ -185,8 +187,8 @@ const KNOWN_RECURRING_RULES: readonly KnownBillRule[] = [
   { category: 'subscription', canonicalKey: 'microsoft_365', isVariableUtility: false, pattern: /\b(?:microsoft|office)\s+365\b/ },
   { category: 'subscription', canonicalKey: '1password', isVariableUtility: false, pattern: /\b1password\b/ },
   { category: 'subscription', canonicalKey: 'globoplay', isVariableUtility: false, pattern: /\bgloboplay\b/ },
-  { category: 'subscription', canonicalKey: 'meli_mais', isVariableUtility: false, pattern: /\bmeli\s+mais\b/ },
-  { category: 'subscription', canonicalKey: 'uber_one', isVariableUtility: false, pattern: /\buber\s+one\b/ },
+  { category: 'subscription', canonicalKey: 'meli_mais', isVariableUtility: false, pattern: /\bmeli\s*(?:mais|\+)\b|\bmelimais\b/ },
+  { category: 'subscription', canonicalKey: 'uber_one', isVariableUtility: false, pattern: /\buber\s*\*?\s*one\b/ },
   { category: 'subscription', canonicalKey: 'ifood_club', isVariableUtility: false, pattern: /\bifood\s+club\b/ },
   { category: 'subscription', canonicalKey: 'paramount', isVariableUtility: false, pattern: /\bparamount\b/ },
   { category: 'subscription', canonicalKey: 'crunchyroll', isVariableUtility: false, pattern: /\bcrunchyroll\b/ },
@@ -198,14 +200,18 @@ const KNOWN_RECURRING_RULES: readonly KnownBillRule[] = [
   { category: 'subscription', canonicalKey: 'taggy', isVariableUtility: false, pattern: /\btaggy\b/ },
 ];
 
+const NON_RECURRING_EXCLUSION_REGEX =
+  /\b(?:iof|juros|encargos?|multa|tarifa|cheque\s+especial|estorno|reembolso|devolucao|aplicacao\s+rdb|resgate\s+rdb|dinheiro\s+reservado|dinheiro\s+retirado|atacadao|assai|carrefour|supermercado|hipermercado|mercado\s+extra|mercearia|emporio|padaria|acougue|hortifruti|farmacia|drogaria|drogasil|droga\s+raia|cinemark|cinepolis|kinoplex|autopass|bilhete\s+unico|metro\s+sp|cptm|uber|99app|99pop|ifood|rappi|posto\s+(?:shell|ipiranga|petrobras|br)|shell\s+box)\b/;
+
 function stripBrazilianPaymentBoilerplate(raw: string): string {
   let out = raw.trimStart();
   const prefixPatterns = [
+    /^(?:transferencia\s+(?:enviada|recebida)\s+pelo\s+pix|reembolso\s+recebido\s+pelo\s+pix|compra\s+no\s+debito|pagamento\s+de\s+boleto(?:\s+efetuado)?)\s*\|\s*/i,
     /^(?:pagseguro|paypal|pag|mp|pg|pix)\s*\*\s*/i,
     /^deb(?:ito)?\.?\s*aut(?:omatico)?\.?\s*[-:]?\s*/i,
     /^pag(?:to|amento)?\.?\s*(?:de\s+)?(?:boleto|conta|eletronico|titulo)\.?\s*[-:]?\s*/i,
     /^convenio\.?\s*[-:]?\s*/i,
-    /^pix\s+(?:enviado|qr\s*code|transf(?:erencia)?)\.?\s*[-:]?\s*/i,
+    /^pix\s+(?:enviado|recebido|devolvido|qr\s*code|transf(?:erencia)?)\.?\s*[-:]?\s*/i,
   ];
   while (true) {
     let changed = false;
@@ -234,7 +240,8 @@ function normalizeForMatch(raw: string | null | undefined): string {
 }
 
 function buildCleanLabel(raw: string, fallback: string): string {
-  const trimmed = (raw || '').trim();
+  const cleaned = cleanTransactionDescription(raw || '');
+  const trimmed = cleaned.trim();
   if (!trimmed) return fallback;
   return trimmed.slice(0, 80);
 }
@@ -569,9 +576,12 @@ export function detectSmartRecurringBills(
 
     if (!isKnownBill) {
       if (distinctMonths < 2) continue;
+      if (NON_RECURRING_EXCLUSION_REGEX.test(normalizeForMatch(bucket.label))) continue;
       const daySpread = computeDaySpread(bucket.entries.map((e) => e.dayOfMonth));
-      const passesAmount = spreadRatio <= 0.35;
-      const passesDayCadence = daySpread <= 5 && spreadRatio <= 0.6;
+      const sortedByDate = [...bucket.entries].sort((a, b) => (a.dateYmd < b.dateYmd ? 1 : a.dateYmd > b.dateYmd ? -1 : 0));
+      if (sortedByDate[0].cents < 500) continue;
+      const passesAmount = spreadRatio <= 0.25;
+      const passesDayCadence = daySpread <= 3 && spreadRatio <= 0.4;
       if (!passesAmount && !passesDayCadence) continue;
       confidence = spreadRatio <= 0.1 && daySpread <= 3 ? 'high' : 'medium';
     }
@@ -611,4 +621,23 @@ export function detectSmartRecurringBills(
   });
 
   return out;
+}
+
+/**
+ * Identify active `isRecurring` transactions that are almost certainly false positives
+ * (e.g. IOF, overdraft interest, supermarkets, cinemas, rideshare, transit) while never
+ * flagging known recurring utilities/subscriptions such as `Uber One` or `iFood Club`.
+ */
+export function isLikelyFalsePositiveRecurring(
+  tx: Pick<Transaction, 'description' | 'type' | 'amount' | 'isRecurring'>,
+): boolean {
+  if (!tx.isRecurring) return false;
+  if (tx.type === 'income' || tx.type === 'savings') return false;
+  const desc = tx.description || '';
+  const norm = normalizeForMatch(desc);
+  if (!norm) return false;
+  if (KNOWN_RECURRING_RULES.some((rule) => rule.pattern.test(norm))) {
+    return false;
+  }
+  return NON_RECURRING_EXCLUSION_REGEX.test(norm);
 }

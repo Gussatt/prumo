@@ -126,18 +126,23 @@ export const PrumoAiFab: React.FC = () => {
 
   const bottomPad = Math.max(insets.bottom, 8);
   const isHeaderTop = placement === 'header_top' && !isDesktop;
+  const cleanPath = (pathname || '/').split('?')[0].replace(/\/+$/, '') || '/';
+  const isHomeTabMobile =
+    !isDesktop && placement === 'tab_bottom' && (cleanPath === '/' || cleanPath === '/index');
 
   const positionStyle = isDesktop
     ? { bottom: 24, right: 24 }
     : isHeaderTop
       ? { top: insets.top + 6, right: 14 }
-      : placement === 'tab_bottom'
-        ? { bottom: 72 + bottomPad, right: 14 }
-        : placement === 'screen_bottom_raised'
-          ? { bottom: 84 + bottomPad, right: 16 }
-          : { bottom: 22 + bottomPad, right: 16 };
+      : isHomeTabMobile
+        ? { bottom: 68 + bottomPad, left: 12 }
+        : placement === 'tab_bottom'
+          ? { bottom: 72 + bottomPad, right: 14 }
+          : placement === 'screen_bottom_raised'
+            ? { bottom: 84 + bottomPad, right: 16 }
+            : { bottom: 22 + bottomPad, right: 16 };
 
-  const orbSize = isHeaderTop ? 40 : placement === 'tab_bottom' ? 50 : 50;
+  const orbSize = isHeaderTop ? 40 : isHomeTabMobile ? 44 : 50;
   const hitBoxSize = Math.max(orbSize, 44);
   const haloScale = haloAnim.interpolate({
     inputRange: [0, 1],

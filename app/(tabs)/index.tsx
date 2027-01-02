@@ -811,6 +811,7 @@ export default function LedgerScreen() {
           keyExtractor={keyExtractor}
           getItemLayout={filter !== 'all' ? getSingleFilterItemLayout : undefined}
           style={styles.ledgerList}
+          contentContainerStyle={{ paddingBottom: 92 }}
         initialNumToRender={16}
         maxToRenderPerBatch={12}
         windowSize={7}

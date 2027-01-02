@@ -116,6 +116,10 @@ const PluggyDriftStripInner: React.FC<PluggyDriftStripProps> = ({
       : interpolate(t('pluggy_drift.banks_many'), {
           count: String(drift.accountCount),
         });
+  const bankTotalSub = interpolate(t('pluggy_drift.bank_total_sub'), {
+    total: formatMoney(drift.bankTotalCents / 100, language),
+    banks: banksLabel,
+  });
 
   let badgeLabel: string;
   let badgeBg: string;
@@ -190,10 +194,10 @@ const PluggyDriftStripInner: React.FC<PluggyDriftStripProps> = ({
                 ·
               </Text>
               <Text
-                style={[styles.bankCount, { color: colors.textMuted }]}
+                style={[styles.bankCount, { color: colors.textMuted, fontVariant: ['tabular-nums'] }]}
                 numberOfLines={1}
               >
-                {banksLabel}
+                {bankTotalSub}
               </Text>
             </View>
           ) : (
@@ -205,10 +209,10 @@ const PluggyDriftStripInner: React.FC<PluggyDriftStripProps> = ({
                 {t('pluggy_drift.label')}
               </Text>
               <Text
-                style={[styles.bankCount, { color: colors.textMuted }]}
+                style={[styles.bankCount, { color: colors.textMuted, fontVariant: ['tabular-nums'] }]}
                 numberOfLines={1}
               >
-                {banksLabel}
+                {bankTotalSub}
               </Text>
             </View>
           )}

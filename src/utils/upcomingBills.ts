@@ -4,6 +4,7 @@ import { applyCreditCardCycles } from './creditCardCycle';
 import { getDateKey, parseDateKey, toDateKey, toLocalNoonDate } from './dateKey';
 import { stripInstallmentSuffix } from './installments';
 import { expandRecurringTransactions } from './recurrence';
+import { cleanTransactionDescription } from './transactionDescription';
 
 export const DEFAULT_UPCOMING_WINDOW_DAYS = 14;
 export const DEFAULT_OVERDUE_WINDOW_DAYS = 7;
@@ -375,7 +376,7 @@ export function aggregateUpcomingBills(
     const isInstallment = Boolean(tx.installmentGroupId) || hasValidInstallmentCounts;
 
     const linkedCard = tx.cardId ? cardById.get(tx.cardId) : undefined;
-    const rawDesc = (tx.description || '').trim();
+    const rawDesc = cleanTransactionDescription((tx.description || '').trim());
 
     if (isInstallment) {
       if (daysUntil < 0) continue;
