@@ -47,6 +47,7 @@ import {
   IMPORTED_STATEMENT_REFS_KEY,
   commitBankImport,
   loadImportedStatementRefs,
+  rollbackBankImportRollovers,
 } from './bankImportCommit';
 
 const UUID_V4_REGEX =
@@ -622,5 +623,77 @@ describe('bankImportCommit', () => {
       'SELECT * FROM transactions WHERE deleted_at IS NULL'
     );
     expect(remaining).toHaveLength(0);
+  });
+
+  it('persists recurring flags, caps rolled-over rules cleanly, and restores on rollback', async () => {
+    const oldRuleId = 'aaaaaaaa-bbbb-4ccc-8ddd-000000000001';
+    await db.exec(
+      `INSERT INTO transactions (
+         id, user_id, amount, type, date, description, tag_id, card_id, is_recurring,
+         recurring_frequency, recurring_indefinite, recurring_count,
+         installment_group_id, installment_index, installment_total,
+         updated_at, deleted_at
+       ) VALUES (?, ?, 150, 'expense', '2026-09-12T12:00:00.000Z', 'Enel SP', NULL, NULL, 1, 'monthly', 1, NULL, NULL, NULL, NULL, '2026-09-12T12:00:00.000Z', NULL)`,
+      [oldRuleId, 'user-1']
+    );
+
+    const result = await commitBankImport(
+      [
+        {
+          dateYmd: '2026-11-12',
+          amount: 198.4,
+          type: 'expense',
+          description: 'DEB AUT ENEL SP 11/2026',
+          externalId: 'enel-nov-2026',
+          isRecurring: true,
+          recurringFrequency: 'monthly',
+          recurringIndefinite: true,
+          rolloverRecurringSourceId: oldRuleId,
+          rolloverRecurringCapCount: 2,
+        },
+      ],
+      { userId: 'user-1' }
+    );
+
+    expect(result.insertedCount).toBe(1);
+    expect(result.rolledOverRules).toEqual([
+      {
+        id: oldRuleId,
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        recurringIndefinite: true,
+        recurringCount: null,
+      },
+    ]);
+
+    const oldAfter = await db.query<Transaction>('SELECT * FROM transactions WHERE id = ?', [oldRuleId]);
+    expect(oldAfter[0]).toMatchObject({
+      isRecurring: true,
+      recurringFrequency: 'monthly',
+      recurringIndefinite: false,
+      recurringCount: 2,
+    });
+
+    const newAfter = await db.query<Transaction>('SELECT * FROM transactions WHERE id = ?', [
+      result.insertedIds[0],
+    ]);
+    expect(newAfter[0]).toMatchObject({
+      isRecurring: true,
+      recurringFrequency: 'monthly',
+      recurringIndefinite: true,
+      amount: 198.4,
+    });
+
+    // Undo deletes new row and restores old rule losslessly
+    await softDeleteTransactions(result.insertedIds);
+    await rollbackBankImportRollovers(result.rolledOverRules);
+
+    const oldRestored = await db.query<Transaction>('SELECT * FROM transactions WHERE id = ?', [oldRuleId]);
+    expect(oldRestored[0]).toMatchObject({
+      isRecurring: true,
+      recurringFrequency: 'monthly',
+      recurringIndefinite: true,
+      recurringCount: null,
+    });
   });
 });

@@ -18,6 +18,17 @@ import {
   type PluggyTxClassification,
 } from './pluggySmart';
 
+import { getDateKey } from './dateKey';
+import {
+  buildExistingRecurringMap,
+  classifyRecurringBill,
+  computeRecurringRolloverCap,
+  detectSmartRecurringBills,
+  resolveRecurringMerchantKey,
+  type DetectedRecurringBillSummary,
+  type RecurringBillCategory,
+} from './recurringBillClassifier';
+
 export interface PluggyFetchedAccountBundle {
   account: PluggyAccountSummary;
   bankName: string;
@@ -32,6 +43,11 @@ export interface PluggySmartPreviewItem extends BankImportPreviewItem {
   classification: PluggyTxClassification;
   isMirrorPair: boolean;
   isShielded: boolean;
+  detectedBillCategory: RecurringBillCategory | null;
+  detectedBillMerchantKey: string | null;
+  autoMarkRecurring: boolean;
+  rolloverSourceId: string | null;
+  rolloverCapCount: number | null;
 }
 
 export interface BuildPluggyBatchPreviewParams {
@@ -48,10 +64,13 @@ export interface BuildPluggyBatchPreviewParams {
   selectionOverrides?: Record<string, boolean>;
   rowTypeOverrides?: Record<string, 'daily' | 'expense' | 'credit'>;
   expandFutureOverrides?: Record<string, boolean>;
+  recurringOverrides?: Record<string, boolean>;
+  dismissedRecurringKeys?: Iterable<string>;
 }
 
 export interface PluggyBatchPreviewResult {
   items: PluggySmartPreviewItem[];
+  detectedRecurringBills: DetectedRecurringBillSummary[];
   skippedCount: number;
   pendingSkippedCount: number;
   truncated: boolean;
@@ -61,8 +80,8 @@ export interface PluggyBatchPreviewResult {
 
 /**
  * Pure pipeline that transforms fetched Pluggy account bundles into deduplicated,
- * transfer-shielded, installment-aware preview items shared by both interactive
- * preview and 1-tap auto-import into the ledger.
+ * transfer-shielded, installment-aware, and recurring-bill-aware preview items shared
+ * by both interactive preview and automatic ledger import.
  */
 export function buildPluggyBatchPreview(
   params: BuildPluggyBatchPreviewParams,
@@ -81,11 +100,16 @@ export function buildPluggyBatchPreview(
     selectionOverrides = {},
     rowTypeOverrides = {},
     expandFutureOverrides = {},
+    recurringOverrides = {},
+    dismissedRecurringKeys,
   } = params;
 
   if (bundles.length === 0) {
     return {
       items: [],
+      detectedRecurringBills: detectSmartRecurringBills([], existingTransactions, {
+        dismissedKeys: dismissedRecurringKeys,
+      }),
       skippedCount: 0,
       pendingSkippedCount: 0,
       truncated: false,
@@ -98,7 +122,11 @@ export function buildPluggyBatchPreview(
   let pendingSkippedCount = 0;
   let truncated = false;
 
-  const draftItems: Omit<PluggySmartPreviewItem, 'isMirrorPair' | 'isShielded'>[] = [];
+  const activeRecurringMap = buildExistingRecurringMap(existingTransactions);
+  const draftItems: Omit<
+    PluggySmartPreviewItem,
+    'isMirrorPair' | 'isShielded' | 'autoMarkRecurring' | 'rolloverSourceId' | 'rolloverCapCount'
+  >[] = [];
   const seenExternalIdsAcrossBundles = new Set<string>();
 
   for (const bundle of bundles) {
@@ -170,8 +198,27 @@ export function buildPluggyBatchPreview(
         }
       }
 
+      const isInstallment =
+        typeof item.totalInstallments === 'number' && item.totalInstallments >= 2;
+
+      const billMatch =
+        item.direction === 'outflow' && !item.isBillPayment && !isInstallment
+          ? classifyRecurringBill(item.description, sourceRow?.categoryHint)
+          : null;
+
+      // Auto-promote bank utility/recurring bills from 'daily' to 'expense' unless user overrode
+      const smartDefaultType =
+        item.direction === 'outflow' &&
+        billMatch !== null &&
+        bundle.account.type !== 'CREDIT' &&
+        item.type === 'daily'
+          ? 'expense'
+          : item.type;
+
       const overriddenType =
-        item.direction === 'outflow' ? (rowTypeOverrides[uniqueKey] ?? item.type) : item.type;
+        item.direction === 'outflow'
+          ? (rowTypeOverrides[uniqueKey] ?? smartDefaultType)
+          : item.type;
 
       const cardId =
         overriddenType === 'credit'
@@ -193,6 +240,11 @@ export function buildPluggyBatchPreview(
           ? expandFutureOverrides[uniqueKey]
           : defaultExpandFuture;
 
+      const resolvedKey =
+        item.direction === 'outflow' && !item.isBillPayment && !isInstallment
+          ? (billMatch?.merchantKey ?? resolveRecurringMerchantKey(item.description, sourceRow?.categoryHint))
+          : '';
+
       draftItems.push({
         ...item,
         key: uniqueKey,
@@ -204,6 +256,8 @@ export function buildPluggyBatchPreview(
         accountId: bundle.account.id,
         inferredBankName: bundle.bankName,
         classification,
+        detectedBillCategory: billMatch?.category ?? null,
+        detectedBillMerchantKey: resolvedKey || null,
       });
     });
   }
@@ -219,10 +273,52 @@ export function buildPluggyBatchPreview(
     })),
   );
 
+  // Detect recurring bills across BOTH fetched batch and existing local ledger
+  const detectedRecurringBills = detectSmartRecurringBills(
+    draftItems
+      .filter(
+        (row) =>
+          !row.isBillPayment &&
+          !row.classification.isSamePersonTransfer &&
+          !mirrorKeySet.has(row.key),
+      )
+      .map((row) => ({
+        dateYmd: row.dateYmd,
+        amount: row.amount,
+        description: row.description,
+        type: row.type,
+        isInstallment:
+          typeof row.totalInstallments === 'number' && row.totalInstallments >= 2,
+      })),
+    existingTransactions,
+    { dismissedKeys: dismissedRecurringKeys },
+  );
+
+  const detectedBillByKey = new Map<string, DetectedRecurringBillSummary>();
+  for (const bill of detectedRecurringBills) {
+    detectedBillByKey.set(bill.merchantKey, bill);
+  }
+
+  // Track earliest new non-duplicate date per merchantKey for lossless monthly rollover capping
+  const earliestNewDateByKey = new Map<string, string>();
+  for (const row of draftItems) {
+    const key = row.detectedBillMerchantKey;
+    if (!key || row.isDuplicate || row.isBillPayment) continue;
+    if (row.classification.isSamePersonTransfer || mirrorKeySet.has(row.key)) continue;
+    if (typeof row.totalInstallments === 'number' && row.totalInstallments >= 2) continue;
+    const prev = earliestNewDateByKey.get(key);
+    if (!prev || row.dateYmd < prev) {
+      earliestNewDateByKey.set(key, row.dateYmd);
+    }
+  }
+
   let shieldedCount = 0;
   let feeAlertCount = 0;
 
-  const finalItems: PluggySmartPreviewItem[] = draftItems.map((row) => {
+  const sortedDraft = [...draftItems].sort((a, b) => b.dateYmd.localeCompare(a.dateYmd));
+  const claimedRecurringMerchantKeys = new Set<string>();
+
+  const finalItems: PluggySmartPreviewItem[] = sortedDraft.map((row) => {
     const isMirrorPair = mirrorKeySet.has(row.key);
     const isShielded = row.classification.isSamePersonTransfer || isMirrorPair;
     if (isShielded) shieldedCount += 1;
@@ -230,19 +326,72 @@ export function buildPluggyBatchPreview(
 
     const defaultSelected = !row.isDuplicate && !row.isBillPayment && !isShielded;
     const override = selectionOverrides[row.key];
+    const selected = override !== undefined ? override : defaultSelected;
+
+    const merchantKey = row.detectedBillMerchantKey;
+    const billSummary = merchantKey ? detectedBillByKey.get(merchantKey) : undefined;
+    const isInstallment =
+      typeof row.totalInstallments === 'number' && row.totalInstallments >= 2;
+    const eligibleForRecurring =
+      Boolean(merchantKey) &&
+      !row.isDuplicate &&
+      !row.isBillPayment &&
+      !isShielded &&
+      !isInstallment &&
+      row.direction === 'outflow';
+
+    let defaultAutoRecurring = false;
+    let rolloverSourceId: string | null = null;
+    let rolloverCapCount: number | null = null;
+
+    if (
+      eligibleForRecurring &&
+      merchantKey &&
+      billSummary &&
+      !claimedRecurringMerchantKeys.has(merchantKey)
+    ) {
+      const existingRule = activeRecurringMap.get(merchantKey) ?? null;
+      if (!existingRule) {
+        defaultAutoRecurring = true;
+        claimedRecurringMerchantKeys.add(merchantKey);
+      } else if (existingRule.recurringFrequency === 'monthly') {
+        const earliestNewYmd = earliestNewDateByKey.get(merchantKey) ?? row.dateYmd;
+        const cap = computeRecurringRolloverCap(
+          getDateKey(existingRule.date),
+          earliestNewYmd,
+          existingRule.recurringIndefinite,
+          existingRule.recurringCount,
+        );
+        if (cap !== null) {
+          defaultAutoRecurring = true;
+          rolloverSourceId = existingRule.id;
+          rolloverCapCount = cap;
+          claimedRecurringMerchantKeys.add(merchantKey);
+        }
+      }
+    }
+
+    const recurringOverride = recurringOverrides[row.key];
+    const autoMarkRecurring =
+      eligibleForRecurring && recurringOverride !== undefined
+        ? recurringOverride
+        : defaultAutoRecurring;
 
     return {
       ...row,
       isMirrorPair,
       isShielded,
-      selected: override !== undefined ? override : defaultSelected,
+      selected,
+      detectedBillCategory: billSummary?.category ?? row.detectedBillCategory,
+      autoMarkRecurring,
+      rolloverSourceId: autoMarkRecurring ? rolloverSourceId : null,
+      rolloverCapCount: autoMarkRecurring ? rolloverCapCount : null,
     };
   });
 
-  finalItems.sort((a, b) => b.dateYmd.localeCompare(a.dateYmd));
-
   return {
     items: finalItems,
+    detectedRecurringBills,
     skippedCount,
     pendingSkippedCount,
     truncated,
@@ -253,12 +402,18 @@ export function buildPluggyBatchPreview(
 
 /**
  * Convert selected Pluggy preview rows into `CommitBankImportRow[]` with
- * installment group keys, reconciliation targets, and projected future parcels.
+ * installment group keys, reconciliation targets, projected future parcels,
+ * automatic monthly recurring flags, and lossless rollover caps.
  */
 export function buildPluggyCommitPayload(
   selectedRows: readonly PluggySmartPreviewItem[],
   existingTransactions: readonly Transaction[],
 ): CommitBankImportRow[] {
+  const existingById = new Map<string, Transaction>();
+  for (const tx of existingTransactions) {
+    existingById.set(tx.id, tx);
+  }
+
   return selectedRows.map((item) => {
     const hasInstallment =
       typeof item.installmentNumber === 'number' &&
@@ -290,12 +445,19 @@ export function buildPluggyCommitPayload(
         }))
       : undefined;
 
+    const shouldMarkRecurring = !hasInstallment && Boolean(item.autoMarkRecurring);
+    const rolloverSource =
+      shouldMarkRecurring && item.rolloverSourceId
+        ? existingById.get(item.rolloverSourceId)
+        : undefined;
+    const tagId = item.tagId ?? rolloverSource?.tagId ?? null;
+
     return {
       dateYmd: item.dateYmd,
       amount: item.amount,
       type: item.type as Transaction['type'],
       description: item.description,
-      tagId: item.tagId,
+      tagId,
       cardId: item.type === 'credit' ? item.cardId : null,
       externalId: item.externalId,
       installmentGroupId: item.reconcileGroupId ?? null,
@@ -304,6 +466,15 @@ export function buildPluggyCommitPayload(
       installmentTotal: hasInstallment ? item.totalInstallments : null,
       reconcileTargetId: item.reconcileTargetId ?? null,
       projectedFutureRows,
+      isRecurring: shouldMarkRecurring,
+      recurringFrequency: shouldMarkRecurring ? 'monthly' : null,
+      recurringIndefinite: shouldMarkRecurring ? true : null,
+      rolloverRecurringSourceId:
+        shouldMarkRecurring && item.rolloverSourceId ? item.rolloverSourceId : null,
+      rolloverRecurringCapCount:
+        shouldMarkRecurring && item.rolloverSourceId && item.rolloverCapCount
+          ? item.rolloverCapCount
+          : null,
     };
   });
 }

@@ -14,6 +14,7 @@ import { ToastHost } from '../src/components/ui/ToastHost';
 import { ResetPasswordModal } from '../src/components/Auth/ResetPasswordModal';
 import { PrumoAiFab } from '../src/components/ui/PrumoAiFab';
 import { ErrorBoundary } from '../src/components/ui/ErrorBoundary';
+import { usePluggyAutoSync } from '../src/hooks/usePluggyAutoSync';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
@@ -211,6 +212,11 @@ function RootNavigator() {
   );
 }
 
+function PluggyAutoSyncRunner() {
+  usePluggyAutoSync();
+  return null;
+}
+
 export default function RootLayout() {
   return (
     <SafeAreaProvider>
@@ -219,6 +225,7 @@ export default function RootLayout() {
           <PrivacyProvider>
             <AuthProvider>
               <FinanceDataProvider>
+                <PluggyAutoSyncRunner />
                 <ErrorBoundary>
                   <RootNavigator />
                 </ErrorBoundary>

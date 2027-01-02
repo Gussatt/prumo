@@ -35,6 +35,14 @@ export interface CommitProjectedInstallmentRow {
   installmentTotal: number;
 }
 
+export interface RolledOverRecurringSnapshot {
+  id: string;
+  isRecurring: boolean;
+  recurringFrequency: Transaction['recurringFrequency'] | null;
+  recurringIndefinite: boolean | null;
+  recurringCount: number | null;
+}
+
 export interface CommitBankImportRow {
   dateYmd: string;
   amount: number;
@@ -49,6 +57,11 @@ export interface CommitBankImportRow {
   installmentTotal?: number | null;
   reconcileTargetId?: string | null;
   projectedFutureRows?: CommitProjectedInstallmentRow[];
+  isRecurring?: boolean;
+  recurringFrequency?: Transaction['recurringFrequency'] | null;
+  recurringIndefinite?: boolean | null;
+  rolloverRecurringSourceId?: string | null;
+  rolloverRecurringCapCount?: number | null;
 }
 
 export interface CommitBankImportOptions {
@@ -60,6 +73,7 @@ export interface CommitBankImportResult {
   updatedIds: string[];
   insertedCount: number;
   updatedCount: number;
+  rolledOverRules: RolledOverRecurringSnapshot[];
 }
 
 export async function loadImportedStatementRefs(): Promise<Record<string, string>> {
@@ -155,17 +169,47 @@ export async function commitBankImport(
         installmentTotal: hasInstallmentPair ? instTotal : null,
         reconcileTargetId: item.reconcileTargetId?.trim() || null,
         projectedFutureRows: validProjected,
+        isRecurring: !hasInstallmentPair && Boolean(item.isRecurring),
+        recurringFrequency:
+          !hasInstallmentPair && item.isRecurring
+            ? (item.recurringFrequency ?? 'monthly')
+            : null,
+        recurringIndefinite:
+          !hasInstallmentPair && item.isRecurring
+            ? item.recurringIndefinite !== false
+              ? 1
+              : 0
+            : 1,
+        rolloverRecurringSourceId:
+          !hasInstallmentPair && item.isRecurring
+            ? item.rolloverRecurringSourceId?.trim() || null
+            : null,
+        rolloverRecurringCapCount:
+          !hasInstallmentPair &&
+          item.isRecurring &&
+          typeof item.rolloverRecurringCapCount === 'number' &&
+          Number.isInteger(item.rolloverRecurringCapCount) &&
+          item.rolloverRecurringCapCount >= 1
+            ? item.rolloverRecurringCapCount
+            : null,
       };
     })
     .filter((row): row is NonNullable<typeof row> => row !== null);
 
   if (validRows.length === 0) {
-    return { insertedIds: [], updatedIds: [], insertedCount: 0, updatedCount: 0 };
+    return {
+      insertedIds: [],
+      updatedIds: [],
+      insertedCount: 0,
+      updatedCount: 0,
+      rolledOverRules: [],
+    };
   }
 
   const now = nowIso();
   const insertedIds: string[] = [];
   const updatedIds: string[] = [];
+  const rolledOverRules: RolledOverRecurringSnapshot[] = [];
   const addedRefs: Record<string, string> = {};
 
   await db.withTransactionAsync(async () => {
@@ -290,7 +334,7 @@ export async function commitBankImport(
              recurring_frequency, recurring_indefinite, recurring_count,
              installment_group_id, installment_index, installment_total,
              updated_at, deleted_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 1, NULL, ?, ?, ?, ?, NULL)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL)`,
           [
             newId,
             effectiveUserId,
@@ -300,6 +344,9 @@ export async function commitBankImport(
             row.description,
             safeTagId,
             safeCardId,
+            row.isRecurring ? 1 : 0,
+            row.recurringFrequency,
+            row.recurringIndefinite,
             resolvedGroupId,
             row.installmentIndex,
             row.installmentTotal,
@@ -310,6 +357,50 @@ export async function commitBankImport(
         insertedIds.push(newId);
         if (row.externalId) {
           addedRefs[row.externalId] = newId;
+        }
+      }
+
+      if (
+        row.isRecurring &&
+        row.rolloverRecurringSourceId &&
+        row.rolloverRecurringCapCount !== null &&
+        row.rolloverRecurringCapCount >= 1 &&
+        !rolledOverRules.some((r) => r.id === row.rolloverRecurringSourceId)
+      ) {
+        const prevRows = await db.query<{
+          isRecurring: number | boolean;
+          recurringFrequency: string | null;
+          rawIndefinite: number | boolean | null;
+          rawCount: number | null;
+        }>(
+          'SELECT is_recurring, recurring_frequency, recurring_indefinite AS raw_indefinite, recurring_count AS raw_count FROM transactions WHERE id = ? AND deleted_at IS NULL',
+          [row.rolloverRecurringSourceId]
+        );
+        const prev = prevRows[0];
+        if (prev && Boolean(prev.isRecurring)) {
+          const rawCountNum =
+            prev.rawCount === null || prev.rawCount === undefined ? null : Number(prev.rawCount);
+          rolledOverRules.push({
+            id: row.rolloverRecurringSourceId,
+            isRecurring: true,
+            recurringFrequency: (prev.recurringFrequency as Transaction['recurringFrequency']) ?? null,
+            recurringIndefinite:
+              prev.rawIndefinite === null || prev.rawIndefinite === undefined
+                ? null
+                : Boolean(prev.rawIndefinite),
+            recurringCount: rawCountNum !== null && Number.isFinite(rawCountNum) ? rawCountNum : null,
+          });
+          if (row.rolloverRecurringCapCount === 1) {
+            await db.exec(
+              'UPDATE transactions SET is_recurring = 0, recurring_frequency = NULL, recurring_indefinite = 1, recurring_count = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
+              [now, row.rolloverRecurringSourceId]
+            );
+          } else {
+            await db.exec(
+              'UPDATE transactions SET recurring_indefinite = 0, recurring_count = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
+              [row.rolloverRecurringCapCount, now, row.rolloverRecurringSourceId]
+            );
+          }
         }
       }
 
@@ -384,5 +475,31 @@ export async function commitBankImport(
     updatedIds,
     insertedCount: insertedIds.length,
     updatedCount: updatedIds.length,
+    rolledOverRules,
   };
+}
+
+/**
+ * Losslessly restore recurring rules that were capped during a bank import rollover.
+ */
+export async function rollbackBankImportRollovers(
+  snapshots: readonly RolledOverRecurringSnapshot[],
+): Promise<void> {
+  if (!snapshots || snapshots.length === 0) return;
+  const now = nowIso();
+  await db.withTransactionAsync(async () => {
+    for (const snap of snapshots) {
+      await db.exec(
+        'UPDATE transactions SET is_recurring = ?, recurring_frequency = ?, recurring_indefinite = ?, recurring_count = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
+        [
+          snap.isRecurring ? 1 : 0,
+          snap.recurringFrequency,
+          snap.recurringIndefinite,
+          snap.recurringCount,
+          now,
+          snap.id,
+        ]
+      );
+    }
+  });
 }

@@ -23,6 +23,8 @@ describe('mergeConfigBlobValue', () => {
       'tag_budgets_v1',
     ]);
     expect(LOCAL_ONLY_CONFIG_KEYS.has('prumo_ai_chat_active_id_v1')).toBe(true);
+    expect(LOCAL_ONLY_CONFIG_KEYS.has('pluggy_auto_sync_last_at_v1')).toBe(true);
+    expect(LOCAL_ONLY_CONFIG_KEYS.has('pluggy_auto_sync_last_summary_v1')).toBe(true);
     expect(MERGEABLE_CONFIG_KEYS.has('prumo_ai_chat_active_id_v1')).toBe(false);
     expect(LOCAL_ONLY_CONFIG_KEYS.has('prumo_ai_chat_history_v1')).toBe(false);
   });

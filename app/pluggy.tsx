@@ -6,6 +6,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -26,17 +27,24 @@ import {
   Lock,
   Plus,
   RefreshCw,
+  Repeat,
   ShieldCheck,
   Trash2,
 } from 'lucide-react-native';
-import { db, setConfigValue } from '../src/db/db';
+import { db, nowIso, setConfigValue, useConfigValue } from '../src/db/db';
 import { useAppTheme } from '../src/styles/theme';
 import { useAuth } from '../src/context/AuthContext';
 import { useFinanceData } from '../src/context/FinanceDataContext';
 import { useLanguage } from '../src/context/LanguageContext';
 import { usePrivacy } from '../src/context/PrivacyContext';
+import type { TranslationKey } from '../src/context/translations';
 import { softDeleteTransactions } from '../src/hooks/useTransaction';
-import { commitBankImport, loadImportedStatementRefs } from '../src/services/bankImportCommit';
+import {
+  commitBankImport,
+  loadImportedStatementRefs,
+  rollbackBankImportRollovers,
+  type RolledOverRecurringSnapshot,
+} from '../src/services/bankImportCommit';
 import {
   PluggyServiceError,
   fetchPluggyAccountTransactions,
@@ -56,6 +64,27 @@ import {
   type PluggyFetchedAccountBundle as FetchedAccountBundle,
   type PluggySmartPreviewItem as SmartPreviewItem,
 } from '../src/utils/pluggyAutoImport';
+import {
+  PLUGGY_AUTO_SYNC_ENABLED_KEY,
+  PLUGGY_AUTO_SYNC_INTERVAL_KEY,
+  PLUGGY_AUTO_SYNC_INTERVAL_OPTIONS,
+  PLUGGY_AUTO_SYNC_LAST_AT_KEY,
+  PLUGGY_AUTO_SYNC_LAST_SUMMARY_KEY,
+  computeNextPluggyAutoSyncIso,
+  parsePluggyAutoSyncEnabled,
+  parsePluggyAutoSyncIntervalHours,
+  parsePluggyAutoSyncSummary,
+  type PluggyAutoSyncIntervalHours,
+} from '../src/utils/pluggyAutoSync';
+import {
+  type DetectedRecurringBillSummary,
+  type RecurringBillCategory,
+} from '../src/utils/recurringBillClassifier';
+import {
+  DISMISSED_SUBSCRIPTIONS_CONFIG_KEY,
+  parseDismissedSubscriptionsConfig,
+  serializeDismissedSubscriptionsConfig,
+} from '../src/utils/subscriptionDetector';
 import {
   MAX_PLUGGY_ITEMS,
   PLUGGY_SYNC_RANGE_OPTIONS,
@@ -77,6 +106,24 @@ import {
   runWithConcurrency,
   type PluggyAccountsSnapshotV1,
 } from '../src/utils/pluggySmart';
+
+const BILL_CAT_KEY_MAP: Record<RecurringBillCategory, TranslationKey> = {
+  water: 'bills_smart.cat_water',
+  electricity: 'bills_smart.cat_electricity',
+  gas: 'bills_smart.cat_gas',
+  telecom: 'bills_smart.cat_telecom',
+  housing: 'bills_smart.cat_housing',
+  health: 'bills_smart.cat_health',
+  subscription: 'bills_smart.cat_subscription',
+  recurring_other: 'bills_smart.cat_recurring_other',
+};
+
+const ACTIVATE_RECURRING_SQL =
+  "UPDATE transactions SET is_recurring = 1, recurring_frequency = 'monthly', recurring_indefinite = 1, recurring_count = NULL, type = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL";
+const RESTORE_TX_META_SQL =
+  'UPDATE transactions SET is_recurring = ?, recurring_frequency = ?, recurring_indefinite = ?, recurring_count = ?, type = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL';
+const READ_TX_META_SQL =
+  'SELECT id, type, is_recurring, recurring_frequency, recurring_indefinite AS raw_indefinite, recurring_count AS raw_count FROM transactions WHERE id = ? AND deleted_at IS NULL';
 
 type PreviewFilter = 'all' | 'new' | 'duplicates';
 type PreviewMode = 'none' | 'single' | 'batch';
@@ -145,9 +192,42 @@ export default function PluggyPassportScreen() {
 
   const isOwner = useMemo(() => isPluggyPassportOwner(user), [user]);
 
+  const rawAutoSyncEnabled = useConfigValue(PLUGGY_AUTO_SYNC_ENABLED_KEY, '1');
+  const rawAutoSyncInterval = useConfigValue(PLUGGY_AUTO_SYNC_INTERVAL_KEY, '4');
+  const rawAutoSyncLastAt = useConfigValue(PLUGGY_AUTO_SYNC_LAST_AT_KEY, '');
+  const rawAutoSyncSummary = useConfigValue(PLUGGY_AUTO_SYNC_LAST_SUMMARY_KEY, '');
+  const rawDismissedSubs = useConfigValue(DISMISSED_SUBSCRIPTIONS_CONFIG_KEY, '[]');
+
+  const autoSyncEnabled = useMemo(
+    () => parsePluggyAutoSyncEnabled(rawAutoSyncEnabled),
+    [rawAutoSyncEnabled],
+  );
+  const autoSyncInterval = useMemo(
+    () => parsePluggyAutoSyncIntervalHours(rawAutoSyncInterval),
+    [rawAutoSyncInterval],
+  );
+  const autoSyncSummary = useMemo(
+    () => parsePluggyAutoSyncSummary(rawAutoSyncSummary),
+    [rawAutoSyncSummary],
+  );
+  const nextAutoSyncIso = useMemo(
+    () =>
+      autoSyncEnabled
+        ? computeNextPluggyAutoSyncIso(rawAutoSyncLastAt || null, autoSyncInterval)
+        : null,
+    [autoSyncEnabled, autoSyncInterval, rawAutoSyncLastAt],
+  );
+  const dismissedRecurringKeys = useMemo(
+    () => parseDismissedSubscriptionsConfig(rawDismissedSubs),
+    [rawDismissedSubs],
+  );
+
   const [serverConfigured, setServerConfigured] = useState<boolean | null>(null);
   const [serverDefaultItemIds, setServerDefaultItemIds] = useState<string[]>([]);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [connectionsExpandedOverride, setConnectionsExpandedOverride] = useState<boolean | null>(
+    null,
+  );
 
   const [storedItems, setStoredItems] = useState<StoredPluggyItem[]>([]);
   const [itemIdInput, setItemIdInput] = useState('');
@@ -181,10 +261,12 @@ export default function PluggyPassportScreen() {
     Record<string, 'daily' | 'expense' | 'credit'>
   >({});
   const [expandFutureOverrides, setExpandFutureOverrides] = useState<Record<string, boolean>>({});
+  const [recurringOverrides, setRecurringOverrides] = useState<Record<string, boolean>>({});
   const [isImporting, setIsImporting] = useState(false);
   const importingRef = useRef(false);
   const syncingRef = useRef(false);
   const fetchingRef = useRef(false);
+  const busyRecurringRef = useRef<string | null>(null);
   const autoSelectedAccountIdRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
   const isOwnerRef = useRef(isOwner);
@@ -358,10 +440,25 @@ export default function PluggyPassportScreen() {
     );
   }, [accounts, lastSyncedAt, snapshot, storedItems, syncedItems]);
 
+  const handleToggleAutoSync = useCallback(
+    async (next: boolean) => {
+      await setConfigValue(PLUGGY_AUTO_SYNC_ENABLED_KEY, next ? '1' : '0', user?.id ?? null);
+    },
+    [user?.id],
+  );
+
+  const handleSelectInterval = useCallback(
+    async (hours: PluggyAutoSyncIntervalHours) => {
+      await setConfigValue(PLUGGY_AUTO_SYNC_INTERVAL_KEY, String(hours), user?.id ?? null);
+    },
+    [user?.id],
+  );
+
   const handleUndoImport = useCallback(
-    async (ids: string[]) => {
+    async (ids: string[], rollovers: readonly RolledOverRecurringSnapshot[] = []) => {
       try {
         await softDeleteTransactions(ids);
+        await rollbackBankImportRollovers(rollovers);
         if (user) void syncNow();
         showToast({ message: t('pluggy.toast_undone') });
       } catch {
@@ -393,6 +490,7 @@ export default function PluggyPassportScreen() {
         setSelectionOverrides({});
         setRowTypeOverrides({});
         setExpandFutureOverrides({});
+        setRecurringOverrides({});
         if (user) void syncNow();
 
         let msg: string;
@@ -414,12 +512,13 @@ export default function PluggyPassportScreen() {
         }
 
         if (result.insertedIds.length > 0) {
+          const capturedRollovers = result.rolledOverRules;
           showToast({
             message: msg,
             actionLabel: t('toast.undo'),
             durationMs: 7000,
             onAction: () => {
-              void handleUndoImport(result.insertedIds);
+              void handleUndoImport(result.insertedIds, capturedRollovers);
             },
           });
         } else if (result.updatedCount > 0) {
@@ -798,6 +897,9 @@ export default function PluggyPassportScreen() {
     return () => clearTimeout(timer);
   }, [accounts, authLoading, handlePullTransactions, isOwner, requestedAccountId]);
 
+  const connectionsOpen =
+    connectionsExpandedOverride ?? (serverConfigured !== null && storedItems.length === 0);
+
   const previewData = useMemo(
     () =>
       buildPluggyBatchPreview({
@@ -814,16 +916,20 @@ export default function PluggyPassportScreen() {
         selectionOverrides,
         rowTypeOverrides,
         expandFutureOverrides,
+        recurringOverrides,
+        dismissedRecurringKeys,
       }),
     [
       creditCards,
       defaultOutflowType,
+      dismissedRecurringKeys,
       existingTransactions,
       expandFutureOverrides,
       fetchedBundles,
       includePending,
       knownRefs,
       previewMode,
+      recurringOverrides,
       rowTypeOverrides,
       selectedCardId,
       selectionOverrides,
@@ -833,6 +939,14 @@ export default function PluggyPassportScreen() {
   );
 
   const previewItems = previewData.items;
+  const detectedRecurringBills = useMemo(
+    () => previewData.detectedRecurringBills,
+    [previewData.detectedRecurringBills],
+  );
+  const unflaggedDetectedBills = useMemo(
+    () => detectedRecurringBills.filter((b) => !b.alreadyRecurring && Boolean(b.latestTxId)),
+    [detectedRecurringBills],
+  );
 
   const summary = useMemo(
     () => summarizeBankImportPreview(previewItems, previewData.skippedCount),
@@ -854,6 +968,207 @@ export default function PluggyPassportScreen() {
       setRowTypeOverrides((prev) => ({ ...prev, [key]: nextType }));
     },
     [],
+  );
+
+  const handleToggleRowRecurring = useCallback((key: string, currentRecurring: boolean) => {
+    setRecurringOverrides((prev) => ({ ...prev, [key]: !currentRecurring }));
+  }, []);
+
+  const handleActivateRecurringBill = useCallback(
+    async (bill: DetectedRecurringBillSummary) => {
+      if (!bill.latestTxId || busyRecurringRef.current !== null) return;
+      busyRecurringRef.current = bill.latestTxId;
+      try {
+        const rows = await db.query<{
+          id: string;
+          type: string;
+          isRecurring: number | boolean;
+          recurringFrequency: string | null;
+          rawIndefinite: number | boolean | null;
+          rawCount: number | null;
+        }>(READ_TX_META_SQL, [bill.latestTxId]);
+        const r = rows[0];
+        if (!r) return;
+        const prevCount =
+          r.rawCount === null || r.rawCount === undefined ? null : Number(r.rawCount);
+        const snap = {
+          id: r.id,
+          type: r.type,
+          isRecurring: Boolean(r.isRecurring),
+          recurringFrequency:
+            typeof r.recurringFrequency === 'string' && r.recurringFrequency.length > 0
+              ? r.recurringFrequency
+              : null,
+          recurringIndefinite:
+            r.rawIndefinite === null || r.rawIndefinite === undefined
+              ? null
+              : Boolean(r.rawIndefinite),
+          recurringCount: prevCount !== null && Number.isFinite(prevCount) ? prevCount : null,
+        };
+        const nextType = snap.type === 'daily' ? 'expense' : snap.type;
+        await db.exec(ACTIVATE_RECURRING_SQL, [nextType, nowIso(), snap.id]);
+        if (user) void syncNow();
+        showToast({
+          message: interpolate(t('bills_smart.activated_toast'), { name: bill.label }),
+          actionLabel: t('toast.undo'),
+          durationMs: 5000,
+          onAction: () => {
+            void (async () => {
+              await db.exec(RESTORE_TX_META_SQL, [
+                snap.isRecurring ? 1 : 0,
+                snap.recurringFrequency,
+                snap.recurringIndefinite,
+                snap.recurringCount,
+                snap.type,
+                nowIso(),
+                snap.id,
+              ]);
+              if (user) void syncNow();
+              showToast({ message: interpolate(t('bills_smart.undone_toast'), { name: bill.label }) });
+            })();
+          },
+        });
+      } catch {
+        showToast({ message: t('bills_cal.error_toast') });
+      } finally {
+        busyRecurringRef.current = null;
+      }
+    },
+    [syncNow, t, user],
+  );
+
+  const handleActivateAllRecurringBills = useCallback(async () => {
+    if (unflaggedDetectedBills.length === 0 || busyRecurringRef.current !== null) return;
+    busyRecurringRef.current = 'all';
+    try {
+      const snaps: {
+        id: string;
+        type: string;
+        isRecurring: boolean;
+        recurringFrequency: string | null;
+        recurringIndefinite: boolean | null;
+        recurringCount: number | null;
+      }[] = [];
+      const now = nowIso();
+      await db.withTransactionAsync(async () => {
+        for (const bill of unflaggedDetectedBills) {
+          if (!bill.latestTxId) continue;
+          const rows = await db.query<{
+            id: string;
+            type: string;
+            isRecurring: number | boolean;
+            recurringFrequency: string | null;
+            rawIndefinite: number | boolean | null;
+            rawCount: number | null;
+          }>(READ_TX_META_SQL, [bill.latestTxId]);
+          const r = rows[0];
+          if (!r) continue;
+          const prevCount =
+            r.rawCount === null || r.rawCount === undefined ? null : Number(r.rawCount);
+          snaps.push({
+            id: r.id,
+            type: r.type,
+            isRecurring: Boolean(r.isRecurring),
+            recurringFrequency:
+              typeof r.recurringFrequency === 'string' && r.recurringFrequency.length > 0
+                ? r.recurringFrequency
+                : null,
+            recurringIndefinite:
+              r.rawIndefinite === null || r.rawIndefinite === undefined
+                ? null
+                : Boolean(r.rawIndefinite),
+            recurringCount: prevCount !== null && Number.isFinite(prevCount) ? prevCount : null,
+          });
+          const nextType = r.type === 'daily' ? 'expense' : r.type;
+          await db.exec(ACTIVATE_RECURRING_SQL, [nextType, now, r.id]);
+        }
+      });
+      if (snaps.length === 0) return;
+      if (user) void syncNow();
+      showToast({
+        message: interpolate(t('bills_smart.activated_all_toast'), { count: snaps.length }),
+        actionLabel: t('toast.undo'),
+        durationMs: 6000,
+        onAction: () => {
+          void (async () => {
+            const ts = nowIso();
+            await db.withTransactionAsync(async () => {
+              for (const snap of snaps) {
+                await db.exec(RESTORE_TX_META_SQL, [
+                  snap.isRecurring ? 1 : 0,
+                  snap.recurringFrequency,
+                  snap.recurringIndefinite,
+                  snap.recurringCount,
+                  snap.type,
+                  ts,
+                  snap.id,
+                ]);
+              }
+            });
+            if (user) void syncNow();
+            showToast({
+              message: interpolate(t('bills_smart.undone_toast'), { name: `${snaps.length}` }),
+            });
+          })();
+        },
+      });
+    } catch {
+      showToast({ message: t('bills_cal.error_toast') });
+    } finally {
+      busyRecurringRef.current = null;
+    }
+  }, [syncNow, t, unflaggedDetectedBills, user]);
+
+  const handleDismissRecurringBill = useCallback(
+    async (bill: DetectedRecurringBillSummary) => {
+      if (busyRecurringRef.current !== null) return;
+      busyRecurringRef.current = `dismiss:${bill.merchantKey}`;
+      try {
+        await db.withTransactionAsync(async () => {
+          const rows = await db.query<{ value: string }>(
+            'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
+            [DISMISSED_SUBSCRIPTIONS_CONFIG_KEY],
+          );
+          const nextSet = new Set(parseDismissedSubscriptionsConfig(rows[0]?.value));
+          nextSet.add(bill.merchantKey);
+          await setConfigValue(
+            DISMISSED_SUBSCRIPTIONS_CONFIG_KEY,
+            serializeDismissedSubscriptionsConfig(nextSet),
+            user?.id ?? null,
+          );
+        });
+        if (user) void syncNow();
+        showToast({
+          message: interpolate(t('bills_smart.dismissed_toast'), { name: bill.label }),
+          actionLabel: t('toast.undo'),
+          durationMs: 5000,
+          onAction: () => {
+            void (async () => {
+              await db.withTransactionAsync(async () => {
+                const rows = await db.query<{ value: string }>(
+                  'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
+                  [DISMISSED_SUBSCRIPTIONS_CONFIG_KEY],
+                );
+                const nextSet = new Set(parseDismissedSubscriptionsConfig(rows[0]?.value));
+                nextSet.delete(bill.merchantKey);
+                await setConfigValue(
+                  DISMISSED_SUBSCRIPTIONS_CONFIG_KEY,
+                  serializeDismissedSubscriptionsConfig(nextSet),
+                  user?.id ?? null,
+                );
+              });
+              if (user) void syncNow();
+              showToast({ message: interpolate(t('bills_smart.undone_toast'), { name: bill.label }) });
+            })();
+          },
+        });
+      } catch {
+        showToast({ message: t('bills_cal.error_toast') });
+      } finally {
+        busyRecurringRef.current = null;
+      }
+    },
+    [syncNow, t, user],
   );
 
   const handleToggleExpandFuture = useCallback((key: string, currentExpand: boolean) => {
@@ -1047,6 +1362,197 @@ export default function PluggyPassportScreen() {
         </View>
 
         {/* Deduplicated Balance Summary & 1-Tap Batch Sync */}
+        {/* Automatic Open Finance Sync Hub */}
+        <View style={[styles.card, { backgroundColor: colors.cardBg, borderColor: colors.border }]}>
+          <View style={styles.autoSyncHeader}>
+            <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+              <View style={styles.titleRow}>
+                <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
+                  {t('pluggy_auto.hub_title')}
+                </Text>
+                <View
+                  style={[
+                    styles.pill,
+                    {
+                      backgroundColor: autoSyncEnabled
+                        ? hexToRgba(okBase, 0.12)
+                        : colors.surface,
+                      borderColor: autoSyncEnabled
+                        ? hexToRgba(okBase, 0.35)
+                        : colors.border,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.pillText,
+                      { color: autoSyncEnabled ? okPillColor : colors.textSecondary },
+                    ]}
+                  >
+                    {autoSyncEnabled
+                      ? interpolate(t('pluggy_auto.status_active'), { hours: autoSyncInterval })
+                      : t('pluggy_auto.status_paused')}
+                  </Text>
+                </View>
+              </View>
+              <Text style={[styles.helperText, { color: colors.textSecondary }]}>
+                {t('pluggy_auto.hub_sub')}
+              </Text>
+            </View>
+            <Switch
+              value={autoSyncEnabled}
+              onValueChange={(next) => void handleToggleAutoSync(next)}
+              accessibilityLabel={t('pluggy_auto.toggle_label')}
+              trackColor={{ false: colors.border, true: colors.brand }}
+              thumbColor="#FFFFFF"
+            />
+          </View>
+
+          <View style={styles.quickRangeWrap}>
+            <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>
+              {t('pluggy_auto.interval_label')}
+            </Text>
+            <View style={styles.rangeRow}>
+              {PLUGGY_AUTO_SYNC_INTERVAL_OPTIONS.map((hours) => {
+                const active = autoSyncInterval === hours;
+                return (
+                  <Pressable
+                    key={hours}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected: active }}
+                    onPress={() => void handleSelectInterval(hours)}
+                    style={[
+                      styles.rangeChip,
+                      {
+                        backgroundColor: active ? colors.brandSoft : colors.surface,
+                        borderColor: active ? colors.brand : colors.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.rangeChipText,
+                        { color: active ? colors.brandText : colors.textSecondary },
+                      ]}
+                    >
+                      {interpolate(t('pluggy_auto.interval_option'), { hours })}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
+          <View style={styles.quickRangeWrap}>
+            <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>
+              {t('pluggy_auto.range_label')}
+            </Text>
+            <View style={styles.rangeRow}>
+              {PLUGGY_SYNC_RANGE_OPTIONS.map((days) => {
+                const active = rangeDays === days;
+                return (
+                  <Pressable
+                    key={days}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected: active }}
+                    onPress={() => setRangeDays(days)}
+                    style={[
+                      styles.rangeChip,
+                      {
+                        backgroundColor: active ? colors.brandSoft : colors.surface,
+                        borderColor: active ? colors.brand : colors.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.rangeChipText,
+                        { color: active ? colors.brandText : colors.textSecondary },
+                      ]}
+                    >
+                      {days}d
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
+          {autoSyncSummary ? (
+            <Text style={[styles.metaText, { color: colors.textMuted, marginTop: 10 }]}>
+              {autoSyncSummary.insertedCount > 0 || autoSyncSummary.updatedCount > 0
+                ? interpolate(t('pluggy_auto.last_summary'), {
+                    inserted: autoSyncSummary.insertedCount,
+                    updated: autoSyncSummary.updatedCount,
+                    accounts: autoSyncSummary.accountsChecked,
+                    days: autoSyncSummary.rangeDays,
+                  })
+                : interpolate(t('pluggy_auto.last_summary_none'), {
+                    accounts: autoSyncSummary.accountsChecked,
+                    days: autoSyncSummary.rangeDays,
+                  })}
+              {nextAutoSyncIso
+                ? ` · ${interpolate(t('pluggy_auto.next_sync'), {
+                    time: formatSyncTime(nextAutoSyncIso, language),
+                  })}`
+                : ''}
+            </Text>
+          ) : null}
+
+          <View style={styles.hubBtnRow}>
+            <Pressable
+              accessibilityRole="button"
+              disabled={
+                isSyncing ||
+                isBatchFetching ||
+                isFetchingTx ||
+                storedItems.length === 0 ||
+                serverConfigured === false
+              }
+              onPress={() => void handleSyncAll(undefined, { autoImportTransactions: true })}
+              style={[
+                styles.primaryBtn,
+                {
+                  backgroundColor: colors.brand,
+                  flex: 1,
+                  opacity:
+                    isSyncing ||
+                    isBatchFetching ||
+                    isFetchingTx ||
+                    storedItems.length === 0 ||
+                    serverConfigured === false
+                      ? 0.5
+                      : 1,
+                },
+              ]}
+            >
+              {isSyncing || isBatchFetching ? (
+                <ActivityIndicator size="small" color={colors.brandOn} />
+              ) : (
+                <RefreshCw size={15} color={colors.brandOn} />
+              )}
+              <Text style={[styles.primaryBtnText, { color: colors.brandOn }]}>
+                {isBatchFetching && batchProgress
+                  ? interpolate(t('pluggy_smart.batch_syncing'), {
+                      done: batchProgress.done,
+                      total: batchProgress.total,
+                    })
+                  : t('pluggy_auto.sync_now_cta')}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => router.push('/recurring')}
+              style={[styles.secondaryBtn, { borderColor: colors.border }]}
+            >
+              <Repeat size={15} color={colors.textPrimary} />
+              <Text style={[styles.secondaryBtnText, { color: colors.textPrimary }]}>
+                {t('pluggy_auto.open_recurring')}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+
         {activeTotals && accounts.length > 0 ? (
           <View style={[styles.card, { backgroundColor: colors.cardBg, borderColor: colors.border }]}>
             <View style={styles.rowBetween}>
@@ -1139,14 +1645,184 @@ export default function PluggyPassportScreen() {
           </View>
         ) : null}
 
-        {/* Connected Banks (Items) */}
+        {/* Smart Recurring & Utility Bills */}
+        {detectedRecurringBills.length > 0 ? (
+          <View style={[styles.card, { backgroundColor: colors.cardBg, borderColor: colors.border }]}>
+            <View style={styles.rowBetween}>
+              <Text style={[styles.cardTitle, { color: colors.textPrimary, flex: 1 }]}>
+                {t('bills_smart.section_title')}
+              </Text>
+              {unflaggedDetectedBills.length >= 2 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void handleActivateAllRecurringBills()}
+                  style={[
+                    styles.pill,
+                    {
+                      backgroundColor: colors.brandSoft,
+                      borderColor: hexToRgba(colors.brand, 0.35),
+                      minHeight: 32,
+                      paddingHorizontal: 10,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.pillText, { color: colors.brandText }]}>
+                    {interpolate(t('bills_smart.activate_all_cta'), {
+                      count: unflaggedDetectedBills.length,
+                    })}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+            <Text style={[styles.helperText, { color: colors.textSecondary, marginTop: 2 }]}>
+              {t('bills_smart.section_sub')}
+            </Text>
+
+            <View style={styles.recurringList}>
+              {detectedRecurringBills.map((bill) => {
+                const catLabel = t(BILL_CAT_KEY_MAP[bill.category]);
+                const avgDisplay = formatMoney(bill.averageAmount, language);
+                const metaParts = [
+                  interpolate(t('bills_smart.typical_day'), { day: bill.typicalDayOfMonth }),
+                ];
+                if (bill.distinctMonths >= 2) {
+                  metaParts.push(
+                    interpolate(t('bills_smart.months_count'), { count: bill.distinctMonths }),
+                  );
+                }
+                if (bill.isVariableAmount) {
+                  metaParts.push(t('bills_smart.variable_cue'));
+                }
+
+                return (
+                  <View
+                    key={bill.merchantKey}
+                    style={[
+                      styles.recurringRow,
+                      {
+                        backgroundColor: colors.surface,
+                        borderColor: colors.border,
+                      },
+                    ]}
+                  >
+                    <View style={{ flex: 1, minWidth: 160 }}>
+                      <Text
+                        style={[styles.recurringLabel, { color: colors.textPrimary }]}
+                        numberOfLines={1}
+                      >
+                        {bill.label}
+                      </Text>
+                      <View style={styles.recurringMetaRow}>
+                        <View
+                          style={[
+                            styles.pill,
+                            {
+                              backgroundColor: hexToRgba(okBase, 0.12),
+                              borderColor: hexToRgba(okBase, 0.32),
+                            },
+                          ]}
+                        >
+                          <Text style={[styles.pillText, { color: okPillColor }]}>
+                            {catLabel}
+                          </Text>
+                        </View>
+                        <Text
+                          style={[styles.metaText, { color: colors.textSecondary }]}
+                          accessibilityLabel={`${bill.label}, ${avgDisplay}`}
+                        >
+                          {avgDisplay} · {metaParts.join(' · ')}
+                        </Text>
+                      </View>
+                    </View>
+
+                    {bill.alreadyRecurring ? (
+                      <View
+                        style={[
+                          styles.pill,
+                          {
+                            backgroundColor: hexToRgba(okBase, 0.12),
+                            borderColor: hexToRgba(okBase, 0.35),
+                            paddingHorizontal: 9,
+                            paddingVertical: 4,
+                          },
+                        ]}
+                      >
+                        <Check size={11} color={okPillColor} />
+                        <Text style={[styles.pillText, { color: okPillColor }]}>
+                          {t('bills_smart.active_badge')}
+                        </Text>
+                      </View>
+                    ) : bill.latestTxId ? (
+                      <View style={styles.recurringActionGroup}>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`${t('bills_smart.activate_cta')}: ${bill.label}`}
+                          onPress={() => void handleActivateRecurringBill(bill)}
+                          style={[
+                            styles.recurringActionBtn,
+                            {
+                              backgroundColor: colors.brandSoft,
+                              borderColor: hexToRgba(colors.brand, 0.4),
+                            },
+                          ]}
+                        >
+                          <Repeat size={13} color={colors.brandText} />
+                          <Text style={[styles.recurringActionText, { color: colors.brandText }]}>
+                            {t('bills_smart.activate_cta')}
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={interpolate(t('bills_smart.dismiss_a11y'), {
+                            name: bill.label,
+                          })}
+                          onPress={() => void handleDismissRecurringBill(bill)}
+                          style={[
+                            styles.recurringActionBtn,
+                            {
+                              backgroundColor: colors.cardBg,
+                              borderColor: colors.border,
+                            },
+                          ]}
+                        >
+                          <Text style={[styles.recurringActionText, { color: colors.textSecondary }]}>
+                            {t('bills_smart.dismiss_cta')}
+                          </Text>
+                        </Pressable>
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
+
+        {/* Connected Banks (Collapsible UUID Setup) */}
         <View style={[styles.card, { backgroundColor: colors.cardBg, borderColor: colors.border }]}>
-          <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
-            {t('pluggy.items_title')}
-          </Text>
-          <Text style={[styles.helperText, { color: colors.textSecondary }]}>
-            {t('pluggy.items_hint')}
-          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: connectionsOpen }}
+            onPress={() => setConnectionsExpandedOverride(!connectionsOpen)}
+            style={styles.connectionsHeaderBtn}
+          >
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
+                {interpolate(t('pluggy_auto.manage_connections'), { count: storedItems.length })}
+              </Text>
+              <Text style={[styles.helperText, { color: colors.textSecondary, marginTop: 2 }]}>
+                {t('pluggy.items_hint')}
+              </Text>
+            </View>
+            {connectionsOpen ? (
+              <ChevronUp size={18} color={colors.textSecondary} />
+            ) : (
+              <ChevronDown size={18} color={colors.textSecondary} />
+            )}
+          </Pressable>
+
+          {connectionsOpen ? (
+            <>
 
           {serverDefaultItemIds.length > 0 &&
           serverDefaultItemIds.some((id) => !storedItems.some((item) => item.itemId === id)) ? (
@@ -1436,6 +2112,8 @@ export default function PluggyPassportScreen() {
               })}
             </View>
           )}
+            </>
+          ) : null}
         </View>
 
         {/* Transaction Import Preview (Single or Unified Batch) */}
@@ -1748,9 +2426,23 @@ export default function PluggyPassportScreen() {
                           total: item.totalInstallments as number,
                         })
                     : null;
+                  const recurringBadgeLabel = item.detectedBillCategory
+                    ? interpolate(t('pluggy_auto.recurring_badge'), {
+                        category: t(BILL_CAT_KEY_MAP[item.detectedBillCategory]),
+                      })
+                    : null;
+                  const canToggleRowRecurring =
+                    item.direction === 'outflow' &&
+                    !item.isBillPayment &&
+                    !item.isDuplicate &&
+                    !item.isShielded &&
+                    !hasInstallment &&
+                    Boolean(item.detectedBillMerchantKey);
                   const showOutflowSwitcher = item.direction === 'outflow' && !item.isBillPayment;
                   const hasAnyBadge = Boolean(
                     installmentBadgeLabel ||
+                      recurringBadgeLabel ||
+                      item.rolloverSourceId ||
                       isReconciling ||
                       item.classification.isSamePersonTransfer ||
                       item.isMirrorPair ||
@@ -1821,6 +2513,37 @@ export default function PluggyPassportScreen() {
                                   <CalendarClock size={11} color={colors.brandText} />
                                   <Text style={[styles.pillText, { color: colors.brandText }]}>
                                     {installmentBadgeLabel}
+                                  </Text>
+                                </View>
+                              ) : null}
+                              {recurringBadgeLabel ? (
+                                <View
+                                  style={[
+                                    styles.pill,
+                                    {
+                                      backgroundColor: hexToRgba(okBase, 0.12),
+                                      borderColor: hexToRgba(okBase, 0.35),
+                                    },
+                                  ]}
+                                >
+                                  <Repeat size={11} color={okPillColor} />
+                                  <Text style={[styles.pillText, { color: okPillColor }]}>
+                                    {recurringBadgeLabel}
+                                  </Text>
+                                </View>
+                              ) : null}
+                              {item.rolloverSourceId ? (
+                                <View
+                                  style={[
+                                    styles.pill,
+                                    {
+                                      backgroundColor: colors.brandSoft,
+                                      borderColor: hexToRgba(colors.brand, 0.35),
+                                    },
+                                  ]}
+                                >
+                                  <Text style={[styles.pillText, { color: colors.brandText }]}>
+                                    {t('pluggy_auto.rollover_badge')}
                                   </Text>
                                 </View>
                               ) : null}
@@ -1935,7 +2658,7 @@ export default function PluggyPassportScreen() {
                         </Text>
                       </Pressable>
 
-                      {showOutflowSwitcher || canProjectFuture ? (
+                      {showOutflowSwitcher || canProjectFuture || canToggleRowRecurring ? (
                         <View style={styles.rowControls}>
                           {showOutflowSwitcher
                             ? (
@@ -1976,6 +2699,49 @@ export default function PluggyPassportScreen() {
                                 );
                               })
                             : null}
+
+                          {canToggleRowRecurring ? (
+                            <Pressable
+                              accessibilityRole="checkbox"
+                              accessibilityState={{ checked: item.autoMarkRecurring }}
+                              accessibilityLabel={interpolate(t('pluggy_auto.row_recurring_a11y'), {
+                                name: item.description,
+                              })}
+                              onPress={() =>
+                                handleToggleRowRecurring(item.key, item.autoMarkRecurring)
+                              }
+                              style={[
+                                styles.rowControlChip,
+                                {
+                                  backgroundColor: item.autoMarkRecurring
+                                    ? hexToRgba(okBase, 0.12)
+                                    : colors.surface,
+                                  borderColor: item.autoMarkRecurring
+                                    ? hexToRgba(okBase, 0.4)
+                                    : colors.border,
+                                },
+                              ]}
+                            >
+                              <Repeat
+                                size={12}
+                                color={item.autoMarkRecurring ? okPillColor : colors.textSecondary}
+                              />
+                              <Text
+                                style={[
+                                  styles.rowControlChipText,
+                                  {
+                                    color: item.autoMarkRecurring
+                                      ? okPillColor
+                                      : colors.textSecondary,
+                                  },
+                                ]}
+                              >
+                                {item.autoMarkRecurring
+                                  ? t('pluggy_auto.row_recurring_on')
+                                  : t('pluggy_auto.row_recurring_off')}
+                              </Text>
+                            </Pressable>
+                          ) : null}
 
                           {canProjectFuture ? (
                             <Pressable
@@ -2292,4 +3058,92 @@ const styles = StyleSheet.create({
   },
   previewDesc: { fontSize: 14, fontWeight: '600', lineHeight: 19 },
   previewAmount: { fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'], flexShrink: 0 },
+  autoSyncHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  quickRangeWrap: {
+    marginTop: 12,
+    gap: 6,
+  },
+  rangeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  rangeChip: {
+    minHeight: 44,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rangeChipText: {
+    fontSize: 13,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  hubBtnRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 12,
+  },
+  recurringList: {
+    marginTop: 10,
+    gap: 8,
+  },
+  recurringRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
+    padding: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  recurringLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  recurringMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 4,
+  },
+  recurringActionGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  recurringActionBtn: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  recurringActionText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  connectionsHeaderBtn: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
 });

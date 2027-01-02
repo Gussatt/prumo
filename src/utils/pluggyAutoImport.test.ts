@@ -138,4 +138,158 @@ describe('pluggyAutoImport', () => {
     expect(preview.items[0]?.isDuplicate).toBe(true);
     expect(preview.items.filter((row) => row.selected)).toHaveLength(0);
   });
+
+  it('auto-promotes water/electricity bills to expense and flags only the newest occurrence as recurring', () => {
+    const preview = buildPluggyBatchPreview({
+      bundles: [
+        {
+          account: bankAccount,
+          bankName: 'Nubank',
+          cardId: null,
+          truncated: false,
+          transactions: [
+            {
+              id: 'sabesp-oct',
+              accountId: bankAccount.id,
+              description: 'DEB AUT SABESP 10/2026',
+              amount: -84.2,
+              date: '2026-10-15T12:00:00.000Z',
+              type: 'DEBIT',
+              status: 'POSTED',
+            },
+            {
+              id: 'sabesp-nov',
+              accountId: bankAccount.id,
+              description: 'PAGTO BOLETO SABESP 11/2026',
+              amount: -112.5,
+              date: '2026-11-15T12:00:00.000Z',
+              type: 'DEBIT',
+              status: 'POSTED',
+            },
+            {
+              id: 'gym-oct',
+              accountId: bankAccount.id,
+              description: 'Academia Bairro',
+              amount: -139.9,
+              date: '2026-10-05T12:00:00.000Z',
+              type: 'DEBIT',
+              status: 'POSTED',
+            },
+            {
+              id: 'gym-nov',
+              accountId: bankAccount.id,
+              description: 'Academia Bairro',
+              amount: -139.9,
+              date: '2026-11-05T12:00:00.000Z',
+              type: 'DEBIT',
+              status: 'POSTED',
+            },
+          ],
+        },
+      ],
+      existingTransactions: [],
+      tags: [],
+      tagKeywords: [],
+      creditCards: [],
+      knownRefs: {},
+      includePending: true,
+      defaultOutflowType: 'daily',
+    });
+
+    const sabespRows = preview.items.filter((r) => r.detectedBillMerchantKey === 'sabesp');
+    expect(sabespRows).toHaveLength(2);
+    expect(sabespRows.every((r) => r.type === 'expense')).toBe(true);
+    expect(sabespRows.every((r) => r.detectedBillCategory === 'water')).toBe(true);
+    // Only the newest row gets autoMarkRecurring = true
+    expect(sabespRows.find((r) => r.dateYmd === '2026-11-15')?.autoMarkRecurring).toBe(true);
+    expect(sabespRows.find((r) => r.dateYmd === '2026-10-15')?.autoMarkRecurring).toBe(false);
+
+    const gymRows = preview.items.filter((r) => r.detectedBillMerchantKey === 'academia bairro');
+    expect(gymRows.find((r) => r.dateYmd === '2026-11-05')?.autoMarkRecurring).toBe(true);
+    expect(gymRows.find((r) => r.dateYmd === '2026-10-05')?.autoMarkRecurring).toBe(false);
+
+    const payload = buildPluggyCommitPayload(preview.items.filter((r) => r.selected), []);
+    expect(payload.filter((r) => r.isRecurring)).toHaveLength(2);
+  });
+
+  it('sets rollover cap and inherits tagId when a newer real utility bill arrives', () => {
+    const preview = buildPluggyBatchPreview({
+      bundles: [
+        {
+          account: bankAccount,
+          bankName: 'Nubank',
+          cardId: null,
+          truncated: false,
+          transactions: [
+            {
+              id: 'enel-nov',
+              accountId: bankAccount.id,
+              description: 'DEB AUT ENEL SP 11/2026',
+              amount: -210.4,
+              date: '2026-11-12T12:00:00.000Z',
+              type: 'DEBIT',
+              status: 'POSTED',
+            },
+          ],
+        },
+      ],
+      existingTransactions: [
+        {
+          id: 'old-enel-rule',
+          userId: 'u1',
+          amount: 175.0,
+          type: 'expense',
+          date: '2026-09-12T12:00:00.000Z',
+          description: 'Enel Energia',
+          tagId: 'tag-utilities',
+          cardId: null,
+          isRecurring: true,
+          recurringFrequency: 'monthly',
+          recurringIndefinite: true,
+          updatedAt: '2026-09-12T12:00:00.000Z',
+          deletedAt: null,
+        },
+      ],
+      tags: [{ id: 'tag-utilities', name: 'Casa', color: '#0284C7' }],
+      tagKeywords: [],
+      creditCards: [],
+      knownRefs: {},
+      includePending: true,
+      defaultOutflowType: 'daily',
+    });
+
+    expect(preview.items).toHaveLength(1);
+    expect(preview.items[0]).toMatchObject({
+      detectedBillCategory: 'electricity',
+      autoMarkRecurring: true,
+      rolloverSourceId: 'old-enel-rule',
+      rolloverCapCount: 2,
+    });
+
+    const payload = buildPluggyCommitPayload(preview.items, [
+      {
+        id: 'old-enel-rule',
+        userId: 'u1',
+        amount: 175.0,
+        type: 'expense',
+        date: '2026-09-12T12:00:00.000Z',
+        description: 'Enel Energia',
+        tagId: 'tag-utilities',
+        cardId: null,
+        isRecurring: true,
+        recurringFrequency: 'monthly',
+        recurringIndefinite: true,
+        updatedAt: '2026-09-12T12:00:00.000Z',
+        deletedAt: null,
+      },
+    ]);
+    expect(payload[0]).toMatchObject({
+      isRecurring: true,
+      recurringFrequency: 'monthly',
+      recurringIndefinite: true,
+      tagId: 'tag-utilities',
+      rolloverRecurringSourceId: 'old-enel-rule',
+      rolloverRecurringCapCount: 2,
+    });
+  });
 });
