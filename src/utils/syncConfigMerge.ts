@@ -1,3 +1,9 @@
+import {
+  AI_CHAT_HISTORY_CONFIG_KEY,
+  pruneChatHistory,
+  type StoredChatConversation,
+} from './aiChatHistory';
+
 // Keys that are device-local and should never be uploaded to cloud user_config
 export const LOCAL_ONLY_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'cloud_migrated_user_id',
@@ -6,6 +12,7 @@ export const LOCAL_ONLY_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'onboarding_seen',
   'onboarding_nudge_dismissed',
   'imported_statement_refs',
+  'prumo_ai_chat_active_id_v1',
 ]);
 
 export const MERGEABLE_CONFIG_KEYS: ReadonlySet<string> = new Set([
@@ -16,6 +23,7 @@ export const MERGEABLE_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'quick_templates_v1',
   'ignored_duplicates_v1',
   'dismissed_subscriptions_v1',
+  AI_CHAT_HISTORY_CONFIG_KEY,
 ]);
 
 const OBJECT_MAP_KEYS: ReadonlySet<string> = new Set([
@@ -27,6 +35,7 @@ const OBJECT_MAP_KEYS: ReadonlySet<string> = new Set([
 const ID_OBJECT_ARRAY_KEYS: ReadonlySet<string> = new Set([
   'savings_goals_v1',
   'quick_templates_v1',
+  AI_CHAT_HISTORY_CONFIG_KEY,
 ]);
 
 const STRING_ARRAY_KEYS: ReadonlySet<string> = new Set([
@@ -44,9 +53,57 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+const ISO_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](\d{2}):(\d{2}))?)?$/i;
+
 function parseTimestamp(value: unknown): number {
-  if (typeof value !== 'string' || value.trim() === '') return Number.NaN;
-  return Date.parse(value);
+  if (typeof value !== 'string') return Number.NaN;
+  const trimmed = value.trim();
+  if (trimmed === '') return Number.NaN;
+  const match = ISO_TIMESTAMP_RE.exec(trimmed);
+  if (!match) return Number.NaN;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const check = new Date(0);
+  check.setUTCFullYear(year, month - 1, day);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return Number.NaN;
+  }
+
+  if (match[4] !== undefined) {
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = match[6] !== undefined ? Number(match[6]) : 0;
+    if (hour > 23 || minute > 59 || second > 59) return Number.NaN;
+  }
+  if (match[7] !== undefined) {
+    const tzHour = Number(match[7]);
+    const tzMinute = Number(match[8]);
+    if (tzHour > 23 || tzMinute > 59) return Number.NaN;
+  }
+
+  return Date.parse(trimmed);
+}
+
+function isTombstone(item: Record<string, unknown>): boolean {
+  return Number.isFinite(parseTimestamp(item.deletedAt));
+}
+
+function effectiveTimestamp(item: Record<string, unknown>): number {
+  const updatedTs = parseTimestamp(item.updatedAt);
+  const deletedTs = parseTimestamp(item.deletedAt);
+  if (Number.isFinite(updatedTs) && Number.isFinite(deletedTs)) {
+    return Math.max(updatedTs, deletedTs);
+  }
+  if (Number.isFinite(updatedTs)) return updatedTs;
+  if (Number.isFinite(deletedTs)) return deletedTs;
+  return Number.NaN;
 }
 
 function mergeObjectMap(
@@ -82,49 +139,77 @@ function mergeObjectMap(
 function isIdObjectArray(value: unknown): value is Array<Record<string, unknown> & { id: string }> {
   if (!Array.isArray(value)) return false;
   return value.every(
-    (item) => isPlainObject(item) && typeof item.id === 'string' && item.id.length > 0
+    (item) => isPlainObject(item) && typeof item.id === 'string' && item.id.trim().length > 0
   );
+}
+
+function pickPreferredIdItem(
+  localItem: Record<string, unknown>,
+  remoteItem: Record<string, unknown>,
+  preferRemoteOnConflict: boolean
+): Record<string, unknown> {
+  const localTs = effectiveTimestamp(localItem);
+  const remoteTs = effectiveTimestamp(remoteItem);
+
+  if (Number.isFinite(localTs) && Number.isFinite(remoteTs)) {
+    if (localTs > remoteTs) return localItem;
+    if (remoteTs > localTs) return remoteItem;
+    const localDeleted = isTombstone(localItem);
+    const remoteDeleted = isTombstone(remoteItem);
+    if (localDeleted !== remoteDeleted) {
+      return localDeleted ? localItem : remoteItem;
+    }
+    return preferRemoteOnConflict ? remoteItem : localItem;
+  }
+
+  return preferRemoteOnConflict ? remoteItem : localItem;
 }
 
 function mergeIdObjectArray(
   localParsed: unknown,
   remoteParsed: unknown,
   preferRemoteOnConflict: boolean
-): string | null {
+): Array<Record<string, unknown>> | null {
   if (!isIdObjectArray(localParsed) || !isIdObjectArray(remoteParsed)) {
     return null;
   }
 
-  const mergedById = new Map<string, Record<string, unknown>>();
-
+  const remoteById = new Map<string, Record<string, unknown>>();
   for (const remoteItem of remoteParsed) {
-    mergedById.set(remoteItem.id, remoteItem);
-  }
-
-  for (const localItem of localParsed) {
-    const existingRemote = mergedById.get(localItem.id);
-    if (!existingRemote) {
-      mergedById.set(localItem.id, localItem);
-      continue;
-    }
-
-    const localTs = parseTimestamp(localItem.updatedAt);
-    const remoteTs = parseTimestamp(existingRemote.updatedAt);
-
-    if (Number.isFinite(localTs) && Number.isFinite(remoteTs)) {
-      if (localTs > remoteTs) {
-        mergedById.set(localItem.id, localItem);
-      } else if (remoteTs > localTs) {
-        mergedById.set(localItem.id, existingRemote);
-      } else {
-        mergedById.set(localItem.id, preferRemoteOnConflict ? existingRemote : localItem);
-      }
+    if (UNSAFE_OBJECT_KEYS.has(remoteItem.id.trim())) continue;
+    const existing = remoteById.get(remoteItem.id);
+    if (!existing) {
+      remoteById.set(remoteItem.id, remoteItem);
     } else {
-      mergedById.set(localItem.id, preferRemoteOnConflict ? existingRemote : localItem);
+      remoteById.set(remoteItem.id, pickPreferredIdItem(existing, remoteItem, true));
     }
   }
 
-  return JSON.stringify(Array.from(mergedById.values()));
+  const localById = new Map<string, Record<string, unknown>>();
+  for (const localItem of localParsed) {
+    if (UNSAFE_OBJECT_KEYS.has(localItem.id.trim())) continue;
+    const existing = localById.get(localItem.id);
+    if (!existing) {
+      localById.set(localItem.id, localItem);
+    } else {
+      localById.set(localItem.id, pickPreferredIdItem(existing, localItem, true));
+    }
+  }
+
+  const mergedById = new Map<string, Record<string, unknown>>(remoteById);
+  for (const [id, localItem] of localById.entries()) {
+    const existingRemote = mergedById.get(id);
+    if (!existingRemote) {
+      mergedById.set(id, localItem);
+    } else {
+      mergedById.set(
+        id,
+        pickPreferredIdItem(localItem, existingRemote, preferRemoteOnConflict)
+      );
+    }
+  }
+
+  return Array.from(mergedById.values());
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -192,7 +277,14 @@ export function mergeConfigBlobValue(
     return mergeObjectMap(localParsed, remoteParsed, preferRemoteOnConflict);
   }
   if (ID_OBJECT_ARRAY_KEYS.has(key)) {
-    return mergeIdObjectArray(localParsed, remoteParsed, preferRemoteOnConflict);
+    const merged = mergeIdObjectArray(localParsed, remoteParsed, preferRemoteOnConflict);
+    if (merged === null) {
+      return null;
+    }
+    if (key === AI_CHAT_HISTORY_CONFIG_KEY) {
+      return JSON.stringify(pruneChatHistory(merged as unknown as StoredChatConversation[]));
+    }
+    return JSON.stringify(merged);
   }
   if (STRING_ARRAY_KEYS.has(key)) {
     return mergeStringArray(localParsed, remoteParsed);
