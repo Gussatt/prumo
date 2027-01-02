@@ -67,10 +67,11 @@ import {
   deriveConversationTitle,
   listActiveConversations,
   parseChatHistory,
+  pruneChatHistory,
   renameConversation,
   restoreSafeToSpendSummary,
-  serializeChatHistory,
   softDeleteConversation,
+  stripOwnerOnlyContent,
   toStoredSafeToSpendSummary,
   upsertConversation,
   type StoredAiReply,
@@ -557,9 +558,12 @@ export default function AiChatScreen() {
   const activeConversationIdRef = useRef<string | null>(activeConversationId);
   const historyHydratedRef = useRef(false);
   const historyScopeUserIdRef = useRef<string | null>(user?.id ?? null);
+  const historyScopeOwnerRef = useRef<boolean>(isOwner);
   const hydrationGenRef = useRef(0);
   const lastWrittenHistoryRawRef = useRef<string | null>(null);
   const recentWrittenHistoryRawsRef = useRef<string[]>([]);
+  const inFlightHistoryRawsRef = useRef<Map<string, number>>(new Map());
+  const foreignConfigRowRef = useRef(false);
   const lastWrittenActiveIdRef = useRef<string | null>(null);
   const historyWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
   const prevMsgCountRef = useRef(0);
@@ -986,29 +990,51 @@ export default function AiChatScreen() {
         return;
       }
       const allowBankSnapshot =
-        opts?.allowBankSnapshot !== undefined ? opts.allowBankSnapshot : isOwner;
-      const serialized = serializeChatHistory(nextConversations, { allowBankSnapshot });
+        (opts?.allowBankSnapshot !== undefined ? opts.allowBankSnapshot : isOwner) &&
+        historyScopeOwnerRef.current;
+      const pruned = pruneChatHistory(nextConversations, { allowBankSnapshot });
+      const serialized = JSON.stringify(pruned);
 
-      conversationsRef.current = nextConversations;
-      setConversations(nextConversations);
+      conversationsRef.current = pruned;
+      setConversations(pruned);
 
+      foreignConfigRowRef.current = false;
       lastWrittenHistoryRawRef.current = serialized;
       const recent = recentWrittenHistoryRawsRef.current;
       recent.push(serialized);
-      if (recent.length > 8) {
-        recent.splice(0, recent.length - 8);
+      if (recent.length > 24) {
+        recent.splice(0, recent.length - 24);
       }
+      const inFlight = inFlightHistoryRawsRef.current;
+      inFlight.set(serialized, (inFlight.get(serialized) ?? 0) + 1);
 
       const shouldSync = Boolean(opts?.sync && user);
       historyWriteQueueRef.current = historyWriteQueueRef.current
         .then(async () => {
-          if (historyScopeUserIdRef.current !== effectiveUserId) return;
+          if (
+            historyScopeUserIdRef.current !== effectiveUserId ||
+            (allowBankSnapshot && !historyScopeOwnerRef.current)
+          ) {
+            return;
+          }
           await setConfigValue(AI_CHAT_HISTORY_CONFIG_KEY, serialized, effectiveUserId);
-          if (shouldSync && historyScopeUserIdRef.current === effectiveUserId) {
+          if (
+            shouldSync &&
+            historyScopeUserIdRef.current === effectiveUserId &&
+            !(allowBankSnapshot && !historyScopeOwnerRef.current)
+          ) {
             void Promise.resolve(syncNow()).catch(() => {});
           }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          const remaining = (inFlight.get(serialized) ?? 1) - 1;
+          if (remaining <= 0) {
+            inFlight.delete(serialized);
+          } else {
+            inFlight.set(serialized, remaining);
+          }
+        });
     },
     [user, isOwner, syncNow],
   );
@@ -1036,7 +1062,8 @@ export default function AiChatScreen() {
         return;
       }
       const allowBankSnapshot =
-        opts?.allowBankSnapshot !== undefined ? opts.allowBankSnapshot : isOwner;
+        (opts?.allowBankSnapshot !== undefined ? opts.allowBankSnapshot : isOwner) &&
+        historyScopeOwnerRef.current;
       const liveMessages = opts?.messages ?? messagesRef.current;
       const liveCardStates = opts?.cardStates ?? saveStateByMsgIdRef.current;
       const liveSettingStates = opts?.settingStates ?? settingStateByMsgIdRef.current;
@@ -1094,6 +1121,10 @@ export default function AiChatScreen() {
     },
     [user?.id, isOwner, persistHistory],
   );
+  const persistConversationSnapshotRef = useRef(persistConversationSnapshot);
+  useEffect(() => {
+    persistConversationSnapshotRef.current = persistConversationSnapshot;
+  }, [persistConversationSnapshot]);
 
   const applyConversationToViewport = useCallback(
     (conv: StoredChatConversation, allowBankSnapshot: boolean) => {
@@ -1214,12 +1245,14 @@ export default function AiChatScreen() {
       setIsHistoryOpen(false);
       lastWrittenHistoryRawRef.current = null;
       recentWrittenHistoryRawsRef.current = [];
+      inFlightHistoryRawsRef.current.clear();
       lastWrittenActiveIdRef.current = null;
       if (userChanged) {
+        foreignConfigRowRef.current = false;
         conversationsRef.current = [];
         setConversations([]);
       } else if (ownerLost) {
-        const stripped = listActiveConversations(conversationsRef.current, {
+        const stripped = pruneChatHistory(conversationsRef.current, {
           allowBankSnapshot: false,
         });
         conversationsRef.current = stripped;
@@ -1230,13 +1263,14 @@ export default function AiChatScreen() {
     prevUserIdRef.current = nextUserId;
     prevIsOwnerRef.current = scopeIsOwner;
     historyScopeUserIdRef.current = nextUserId;
+    historyScopeOwnerRef.current = scopeIsOwner;
     historyHydratedRef.current = false;
     const gen = ++hydrationGenRef.current;
 
     void (async () => {
       try {
-        const rows = await db.query<{ key: string; value: string }>(
-          'SELECT key, value FROM config WHERE key IN (?, ?) AND deleted_at IS NULL',
+        const rows = await db.query<{ key: string; value: string; userId?: string | null }>(
+          'SELECT key, value, user_id FROM config WHERE key IN (?, ?) AND deleted_at IS NULL',
           [AI_CHAT_HISTORY_CONFIG_KEY, AI_CHAT_ACTIVE_ID_CONFIG_KEY],
         );
         if (
@@ -1249,25 +1283,43 @@ export default function AiChatScreen() {
 
         let historyRaw: string | null = null;
         let activeIdRaw: string | null = null;
+        let isForeignHistoryRow = false;
         for (const row of rows) {
+          const rowOwnerMismatch = Boolean(nextUserId && row.userId && row.userId !== nextUserId);
           if (row.key === AI_CHAT_HISTORY_CONFIG_KEY) {
-            historyRaw = row.value;
-          } else if (row.key === AI_CHAT_ACTIVE_ID_CONFIG_KEY) {
+            if (rowOwnerMismatch) {
+              isForeignHistoryRow = true;
+            } else {
+              historyRaw = row.value;
+            }
+          } else if (row.key === AI_CHAT_ACTIVE_ID_CONFIG_KEY && !rowOwnerMismatch) {
             activeIdRaw = row.value;
           }
         }
 
-        lastWrittenHistoryRawRef.current = historyRaw ?? '[]';
+        foreignConfigRowRef.current = isForeignHistoryRow;
+        lastWrittenHistoryRawRef.current = isForeignHistoryRow ? '[]' : (historyRaw ?? '[]');
         lastWrittenActiveIdRef.current = activeIdRaw ?? '';
 
-        const parsed = parseChatHistory(historyRaw, { allowBankSnapshot: scopeIsOwner });
-        const activeList = listActiveConversations(parsed, { allowBankSnapshot: scopeIsOwner });
+        const parsed = isForeignHistoryRow
+          ? []
+          : parseChatHistory(historyRaw, { allowBankSnapshot: scopeIsOwner });
+        const activeList = listActiveConversations(parsed, { allowBankSnapshot: scopeIsOwner }).filter(
+          (c) => c.messageCount > 0,
+        );
 
         conversationsRef.current = parsed;
         setConversations(parsed);
         historyHydratedRef.current = true;
 
-        if (messagesRef.current.length === 0 && !sendInFlightRef.current) {
+        if (messagesRef.current.length > 0 && activeConversationIdRef.current) {
+          // Flush any message sent before async hydration completed into the hydrated store.
+          persistConversationSnapshotRef.current(activeConversationIdRef.current, {
+            sync: !sendInFlightRef.current,
+            scopeUserId: nextUserId,
+            allowBankSnapshot: scopeIsOwner,
+          });
+        } else if (messagesRef.current.length === 0 && !sendInFlightRef.current) {
           const trimmedActiveId = (activeIdRaw ?? '').trim();
           const target =
             (trimmedActiveId ? activeList.find((c) => c.id === trimmedActiveId) : undefined) ??
@@ -1292,6 +1344,7 @@ export default function AiChatScreen() {
   // Apply external updates (e.g. cloud sync pull) while ignoring echoes of our own writes.
   useEffect(() => {
     if (!historyHydratedRef.current) return;
+    if (foreignConfigRowRef.current) return;
     const scopeUserId = user?.id ?? null;
     if (historyScopeUserIdRef.current !== scopeUserId) return;
     if (
@@ -1300,7 +1353,10 @@ export default function AiChatScreen() {
     ) {
       return;
     }
-    if (recentWrittenHistoryRawsRef.current.includes(rawChatHistory)) {
+    if (
+      inFlightHistoryRawsRef.current.has(rawChatHistory) ||
+      recentWrittenHistoryRawsRef.current.includes(rawChatHistory)
+    ) {
       return;
     }
 
@@ -1310,7 +1366,9 @@ export default function AiChatScreen() {
 
     const currentActiveId = activeConversationIdRef.current;
     if (currentActiveId) {
-      const activeList = listActiveConversations(parsed, { allowBankSnapshot: isOwner });
+      const activeList = listActiveConversations(parsed, { allowBankSnapshot: isOwner }).filter(
+        (c) => c.messageCount > 0,
+      );
       const matching = activeList.find((c) => c.id === currentActiveId);
       if (!matching) {
         // Active conversation was soft-deleted remotely; reset gracefully without writing a tombstone back.
@@ -1320,7 +1378,10 @@ export default function AiChatScreen() {
   }, [rawChatHistory, user?.id, isOwner, resetChatViewport]);
 
   const activeConversations = useMemo(
-    () => listActiveConversations(conversations, { allowBankSnapshot: isOwner }),
+    () =>
+      listActiveConversations(conversations, { allowBankSnapshot: isOwner }).filter(
+        (c) => c.messageCount > 0,
+      ),
     [conversations, isOwner],
   );
 
@@ -1343,9 +1404,12 @@ export default function AiChatScreen() {
       Keyboard.dismiss();
       const target = listActiveConversations(conversationsRef.current, {
         allowBankSnapshot: isOwner,
-      }).find((c) => c.id === id);
+      }).find((c) => c.id === id && c.messageCount > 0);
       setIsHistoryOpen(false);
       if (!target) return;
+      if (activeConversationIdRef.current === target.id && messagesRef.current.length > 0) {
+        return;
+      }
       applyConversationToViewport(target, isOwner);
       persistActiveId(target.id);
     },
@@ -1382,7 +1446,6 @@ export default function AiChatScreen() {
             Date.now(),
           )
         : Date.now();
-      const restoreIso = new Date(Math.max(tombstoneMs + 1, Date.now())).toISOString();
 
       // Close sheet so the Undo toast is visible immediately above the chat screen.
       setIsHistoryOpen(false);
@@ -1408,21 +1471,40 @@ export default function AiChatScreen() {
           ) {
             return;
           }
+          const effectiveAllowBankSnapshot = deleteIsOwner && historyScopeOwnerRef.current;
+          const baseConv = effectiveAllowBankSnapshot
+            ? snapshotConv
+            : stripOwnerOnlyContent(snapshotConv);
+          if (baseConv.messageCount === 0) {
+            return;
+          }
+          const liveEntry = conversationsRef.current.find((c) => c.id === id);
+          const liveEntryMs = liveEntry
+            ? Math.max(
+                Date.parse(liveEntry.updatedAt) || 0,
+                Date.parse(liveEntry.deletedAt ?? '') || 0,
+              )
+            : 0;
+          const restoreMs = Math.min(
+            Math.max(tombstoneMs + 1, liveEntryMs + 1, Date.now()),
+            8_640_000_000_000_000,
+          );
+          const restoreIso = new Date(restoreMs).toISOString();
           const restoredConv: StoredChatConversation = {
-            ...snapshotConv,
+            ...baseConv,
             deletedAt: undefined,
             updatedAt: restoreIso,
           };
           const restoredList = upsertConversation(conversationsRef.current, restoredConv, {
-            allowBankSnapshot: deleteIsOwner,
+            allowBankSnapshot: effectiveAllowBankSnapshot,
           });
           persistHistory(restoredList, {
             sync: true,
             scopeUserId: deleteScopeUserId,
-            allowBankSnapshot: deleteIsOwner,
+            allowBankSnapshot: effectiveAllowBankSnapshot,
           });
           if (wasActive) {
-            applyConversationToViewport(restoredConv, deleteIsOwner);
+            applyConversationToViewport(restoredConv, effectiveAllowBankSnapshot);
             persistActiveId(restoredConv.id, deleteScopeUserId);
           }
         },
