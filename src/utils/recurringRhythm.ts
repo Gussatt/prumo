@@ -5,11 +5,13 @@ export interface RecurringRhythmRuleInput {
   baseDateKey?: string | null;
   nextDueDateKey?: string | null;
   recurringFrequency?: RecurringFrequency | string | null;
+  deletedAt?: string | null;
 }
 
 export interface RecurringRhythmDetectedInput {
   typicalDayOfMonth?: number | null;
   nextExpectedDateYmd?: string | null;
+  deletedAt?: string | null;
 }
 
 export interface RecurringRhythmDay {
@@ -100,7 +102,7 @@ export function buildRecurringMonthRhythm(
 
   const safeRules = Array.isArray(input.rules) ? input.rules : [];
   for (const rule of safeRules) {
-    if (!rule) continue;
+    if (!rule || rule.deletedAt) continue;
     const freq = rule.recurringFrequency ?? 'monthly';
 
     if (freq === 'daily') {
@@ -117,6 +119,9 @@ export function buildRecurringMonthRhythm(
       const targetDow = anchor.getDay();
       for (let d = 1; d <= daysInMonth; d++) {
         const localNoon = new Date(year, month - 1, d, 12, 0, 0, 0);
+        if (year >= 0 && year < 100) {
+          localNoon.setFullYear(year, month - 1, d);
+        }
         if (localNoon.getDay() === targetDow) {
           days[d - 1].activeCount += 1;
         }
@@ -141,7 +146,7 @@ export function buildRecurringMonthRhythm(
 
   const safeDetected = Array.isArray(input.detectedBills) ? input.detectedBills : [];
   for (const bill of safeDetected) {
-    if (!bill) continue;
+    if (!bill || bill.deletedAt) continue;
     let dayNum: number | null = null;
     if (typeof bill.typicalDayOfMonth === 'number') {
       dayNum = clampDay(bill.typicalDayOfMonth, daysInMonth);

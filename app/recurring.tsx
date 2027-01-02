@@ -595,30 +595,22 @@ export default function RecurringBillsScreen() {
             <View style={styles.rhythmDotRow}>
               {rhythm.days.map((entry) => {
                 const isToday = entry.day === rhythm.todayDay;
+                const activeDotColor = isDark ? colors.brand : colors.brandText;
+                const isDetectedOnly = entry.activeCount === 0 && entry.detectedCount > 0;
                 const dotSize =
                   entry.totalCount >= 3
                     ? 7
                     : entry.totalCount === 2
-                      ? 5.5
+                      ? 6
                       : entry.totalCount === 1
-                        ? 4.5
+                        ? 5
                         : 3;
                 const dotColor =
-                  entry.activeCount > 0
-                    ? colors.brand
-                    : entry.detectedCount > 0
-                      ? colors.brandText
-                      : isToday
-                        ? colors.brand
-                        : colors.textGhost;
+                  entry.activeCount > 0 || isToday
+                    ? activeDotColor
+                    : colors.textGhost;
                 const dotOpacity =
-                  entry.activeCount > 0
-                    ? 1
-                    : entry.detectedCount > 0
-                      ? 0.55
-                      : isToday
-                        ? 1
-                        : 0.45;
+                  entry.activeCount > 0 || isDetectedOnly || isToday ? 1 : 0.45;
                 const todaySuffix = isToday ? ` · ${t('bills_cal.due_today')}` : '';
 
                 return (
@@ -634,18 +626,30 @@ export default function RecurringBillsScreen() {
                     })}
                   >
                     <View
-                      style={{
-                        width: dotSize,
-                        height: dotSize,
-                        borderRadius: dotSize / 2,
-                        backgroundColor: dotColor,
-                        opacity: dotOpacity,
-                      }}
+                      style={
+                        isDetectedOnly
+                          ? {
+                              width: dotSize,
+                              height: dotSize,
+                              borderRadius: dotSize / 2,
+                              backgroundColor: 'transparent',
+                              borderWidth: 1.5,
+                              borderColor: colors.brandText,
+                              opacity: 1,
+                            }
+                          : {
+                              width: dotSize,
+                              height: dotSize,
+                              borderRadius: dotSize / 2,
+                              backgroundColor: dotColor,
+                              opacity: dotOpacity,
+                            }
+                      }
                     />
                     <View
                       style={[
                         styles.rhythmTodayBar,
-                        { backgroundColor: isToday ? colors.brand : 'transparent' },
+                        { backgroundColor: isToday ? activeDotColor : 'transparent' },
                       ]}
                     />
                   </View>
@@ -653,7 +657,11 @@ export default function RecurringBillsScreen() {
               })}
             </View>
 
-            <View style={styles.rhythmTickRow} accessibilityElementsHidden>
+            <View
+              style={styles.rhythmTickRow}
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+            >
               <Text style={[styles.rhythmTick, { color: colors.textMuted }]}>1</Text>
               <Text style={[styles.rhythmTick, { color: colors.textMuted }]}>15</Text>
               <Text style={[styles.rhythmTick, { color: colors.textMuted }]}>
@@ -662,7 +670,12 @@ export default function RecurringBillsScreen() {
             </View>
 
             <View style={styles.rhythmTodayRow}>
-              <View style={[styles.rhythmLegendDot, { backgroundColor: colors.brand }]} />
+              <View
+                style={[
+                  styles.rhythmLegendDot,
+                  { backgroundColor: isDark ? colors.brand : colors.brandText },
+                ]}
+              />
               <Text style={[styles.rhythmTodayText, { color: colors.brandText }]}>
                 {interpolate(t('recCalm.today_label'), { day: rhythm.todayDay })}
               </Text>
@@ -1435,6 +1448,7 @@ const styles = StyleSheet.create({
   infoToggleBtn: {
     minWidth: 44,
     minHeight: 44,
+    flexShrink: 0,
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 10,
