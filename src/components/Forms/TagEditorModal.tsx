@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -31,6 +31,7 @@ import {
 import {
   TAG_ICONS_CONFIG_KEY,
   TAG_ICON_IDS,
+  isValidTagId,
   parseTagIconsConfig,
   resolveTagIconId,
   serializeTagIconsConfig,
@@ -166,6 +167,7 @@ export const TagEditorModal: React.FC<Props> = ({
     undefined
   );
   const selectedIconId = selectedIconDraft !== undefined ? selectedIconDraft : savedIconId;
+  const savingRef = useRef(false);
   const [prevSession, setPrevSession] = useState<{
     isOpen: boolean;
     tagId: string | undefined;
@@ -220,7 +222,7 @@ export const TagEditorModal: React.FC<Props> = ({
 
   const handleSave = async () => {
     const cleanName = name.trim();
-    if (!cleanName) return;
+    if (!cleanName || savingRef.current) return;
 
     const shouldUpdateCap = monthlyCapDraft !== null;
     let parsedCap: number | null = null;
@@ -235,6 +237,7 @@ export const TagEditorModal: React.FC<Props> = ({
       }
     }
 
+    savingRef.current = true;
     try {
       const targetTagId = tag?.id ?? Crypto.randomUUID();
       const now = nowIso();
@@ -322,7 +325,7 @@ export const TagEditorModal: React.FC<Props> = ({
           }
         }
 
-        if (selectedIconDraft !== undefined) {
+        if (selectedIconDraft !== undefined && isValidTagId(targetTagId)) {
           const iconRows = await db.query<{ value: string }>(
             'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
             [TAG_ICONS_CONFIG_KEY]
@@ -352,6 +355,8 @@ export const TagEditorModal: React.FC<Props> = ({
     } catch (error) {
       console.error('Failed to save tag:', error);
       appAlert(t('common.error'), t('tx.save_error'));
+    } finally {
+      savingRef.current = false;
     }
   };
 

@@ -37,8 +37,13 @@ const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 
-function isValidTagId(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0 && !UNSAFE_OBJECT_KEYS.has(value);
+export const MAX_TAG_ID_LENGTH = 256;
+
+export function isValidTagId(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  if (value.length === 0 || value.length > MAX_TAG_ID_LENGTH) return false;
+  const trimmed = value.trim();
+  return trimmed.length === value.length && !UNSAFE_OBJECT_KEYS.has(trimmed);
 }
 
 function isValidTagIconId(value: unknown): value is TagIconId {

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_TAG_ID_LENGTH,
   TAG_ICONS_CONFIG_KEY,
   TAG_ICON_IDS,
   TAG_ICON_ID_SET,
+  isValidTagId,
   parseTagIconsConfig,
   resolveTagIconId,
   serializeTagIconsConfig,
@@ -59,11 +61,15 @@ describe('tagIcons config helpers', () => {
 
     expect(serializeTagIconsConfig(null as unknown as Record<string, TagIconId>)).toBe('{}');
     expect(serializeTagIconsConfig([] as unknown as Record<string, TagIconId>)).toBe('{}');
+    expect(serializeTagIconsConfig(42 as unknown as Record<string, TagIconId>)).toBe('{}');
+    expect(serializeTagIconsConfig('coffee' as unknown as Record<string, TagIconId>)).toBe('{}');
+    expect(resolveTagIconId([] as unknown as Record<string, TagIconId>, '0')).toBeNull();
+    expect(resolveTagIconId('coffee' as unknown as Record<string, TagIconId>, '0')).toBeNull();
   });
 
   it('ignores prototype-polluting keys in parse, serialize, and resolveTagIconId', () => {
     const raw =
-      '{"__proto__":"coffee","constructor":"home","prototype":"car","tag-safe":"utensils"}';
+      '{"__proto__":"coffee"," __proto__ ":"home","constructor":"home","constructor ":"car","prototype":"car","tag-safe":"utensils"}';
     const parsed = parseTagIconsConfig(raw);
 
     expect(parsed).toEqual({ 'tag-safe': 'utensils' });
@@ -75,21 +81,54 @@ describe('tagIcons config helpers', () => {
 
     const unsafeMap: Record<string, TagIconId> = Object.create(null);
     unsafeMap['__proto__'] = 'coffee';
+    unsafeMap[' __proto__ '] = 'coffee';
     unsafeMap['constructor'] = 'home';
     unsafeMap['prototype'] = 'car';
     unsafeMap['tag-ok'] = 'gift';
 
     expect(serializeTagIconsConfig(unsafeMap)).toBe('{"tag-ok":"gift"}');
     expect(resolveTagIconId(unsafeMap, '__proto__')).toBeNull();
+    expect(resolveTagIconId(unsafeMap, ' __proto__ ')).toBeNull();
     expect(resolveTagIconId(unsafeMap, 'constructor')).toBeNull();
     expect(resolveTagIconId(unsafeMap, 'prototype')).toBeNull();
     expect(resolveTagIconId(unsafeMap, 'toString')).toBeNull();
+    expect(resolveTagIconId(unsafeMap, 'valueOf')).toBeNull();
+    expect(resolveTagIconId(unsafeMap, 'hasOwnProperty')).toBeNull();
     expect(resolveTagIconId(unsafeMap, 'tag-ok')).toBe('gift');
   });
 
-  it('filters invalid icon IDs and blank tag IDs strictly', () => {
+  it('enforces own-property lookup even when a tag ID matches an Object.prototype method name', () => {
+    expect(resolveTagIconId({}, 'toString')).toBeNull();
+    expect(resolveTagIconId({}, 'hasOwnProperty')).toBeNull();
+    expect(resolveTagIconId({ toString: 'coffee' }, 'toString')).toBe('coffee');
+    expect(parseTagIconsConfig('{"toString":"coffee"}')).toEqual({ toString: 'coffee' });
+    expect(serializeTagIconsConfig({ toString: 'coffee' })).toBe('{"toString":"coffee"}');
+  });
+
+  it('filters invalid icon IDs, whitespace-padded tag IDs, blank IDs, and oversized tag IDs', () => {
+    const maxLenId = 'a'.repeat(MAX_TAG_ID_LENGTH);
+    const tooLongId = 'b'.repeat(MAX_TAG_ID_LENGTH + 1);
+
+    expect(isValidTagId(maxLenId)).toBe(true);
+    expect(isValidTagId(tooLongId)).toBe(false);
+    expect(isValidTagId('')).toBe(false);
+    expect(isValidTagId('   ')).toBe(false);
+    expect(isValidTagId(' tag-1')).toBe(false);
+    expect(isValidTagId('tag-1 ')).toBe(false);
+    expect(isValidTagId('tag-1\n')).toBe(false);
+    expect(isValidTagId('\ttag-1')).toBe(false);
+    expect(isValidTagId(' __proto__ ')).toBe(false);
+    expect(isValidTagId(null)).toBe(false);
+    expect(isValidTagId(undefined)).toBe(false);
+    expect(isValidTagId(123)).toBe(false);
+
     const raw = JSON.stringify({
       'tag-valid': 'heart-pulse',
+      [maxLenId]: 'coffee',
+      [tooLongId]: 'home',
+      ' tag-leading': 'car',
+      'tag-trailing ': 'bus',
+      'tag-newline\n': 'zap',
       'tag-unknown': 'rocket',
       'tag-upper': 'Coffee',
       'tag-padded': ' coffee ',
@@ -103,23 +142,43 @@ describe('tagIcons config helpers', () => {
       '   ': 'home',
     });
 
-    expect(parseTagIconsConfig(raw)).toEqual({ 'tag-valid': 'heart-pulse' });
+    expect(parseTagIconsConfig(raw)).toEqual({
+      [maxLenId]: 'coffee',
+      'tag-valid': 'heart-pulse',
+    });
 
     const serialized = serializeTagIconsConfig({
       'tag-valid': 'paw-print',
+      [maxLenId]: 'wifi',
+      [tooLongId]: 'coffee',
+      ' tag-padded ': 'car',
       'tag-unknown': 'non-existent',
       'tag-null': null,
       'tag-undef': undefined,
       '   ': 'coffee',
       '': 'home',
     });
-    expect(serialized).toBe('{"tag-valid":"paw-print"}');
+    expect(serialized).toBe(JSON.stringify({ [maxLenId]: 'wifi', 'tag-valid': 'paw-print' }));
 
     expect(resolveTagIconId({ 'tag-bad': 'not-an-icon' }, 'tag-bad')).toBeNull();
+    expect(resolveTagIconId({ [tooLongId]: 'coffee' }, tooLongId)).toBeNull();
+    expect(resolveTagIconId({ ' tag-a ': 'coffee' }, ' tag-a ')).toBeNull();
     expect(resolveTagIconId({ 'tag-valid': 'coffee' }, '')).toBeNull();
     expect(resolveTagIconId({ 'tag-valid': 'coffee' }, '   ')).toBeNull();
     expect(resolveTagIconId({ 'tag-valid': 'coffee' }, null)).toBeNull();
     expect(resolveTagIconId(null, 'tag-valid')).toBeNull();
+  });
+
+  it('produces identical canonical JSON regardless of input key insertion order', () => {
+    const a = serializeTagIconsConfig({ z: 'gift', a: 'coffee', m: 'music' });
+    const b = serializeTagIconsConfig({ m: 'music', z: 'gift', a: 'coffee' });
+    expect(a).toBe('{"a":"coffee","m":"music","z":"gift"}');
+    expect(a).toBe(b);
+  });
+
+  it('handles duplicate JSON keys using the last valid value and omits invalid overrides', () => {
+    expect(parseTagIconsConfig('{"tag-1":"coffee","tag-1":"home"}')).toEqual({ 'tag-1': 'home' });
+    expect(parseTagIconsConfig('{"tag-1":"coffee","tag-1":"invalid"}')).toEqual({});
   });
 
   it('supports deleting and unsetting an entry cleanly', () => {
