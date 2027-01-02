@@ -600,15 +600,16 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           {query.length > 0 && (
             <Pressable
               onPress={() => handleQueryChange('')}
-              hitSlop={8}
               accessibilityRole="button"
               accessibilityLabel={t('search.clear')}
               style={({ pressed }) => [
                 styles.clearBtn,
-                { backgroundColor: colors.surface, opacity: pressed ? 0.7 : 1 },
+                { opacity: pressed ? 0.7 : 1 },
               ]}
             >
-              <X size={14} color={colors.textSecondary} />
+              <View style={[styles.clearBtnBadge, { backgroundColor: colors.surface }]}>
+                <X size={14} color={colors.textSecondary} />
+              </View>
             </Pressable>
           )}
         </View>
@@ -630,14 +631,13 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                   <Pressable
                     key={tag.id}
                     onPress={() => handleSelectTagSuggestion(tag)}
-                    hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+                    hitSlop={{ left: 2, right: 2 }}
                     accessibilityRole="button"
                     accessibilityLabel={interpolate(t('sd_v2.tag_autocomplete_a11y'), {
                       tag: tag.name,
                     })}
                     style={({ pressed }) => [
                       styles.filterChip,
-                      styles.tagSuggestionChip,
                       {
                         backgroundColor: colors.surface,
                         opacity: pressed ? 0.72 : 1,
@@ -670,12 +670,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 {parsedQuery.chips.map((chip, idx) => {
                   const invalidColor = isDark ? colors.redDark : colors.red;
                   const isInvalid = !chip.isValid;
-                  const validBorderColor = isDark ? colors.brand : colors.brandText;
                   return (
                     <Pressable
                       key={`${chip.kind}-${chip.start}-${chip.end}-${idx}`}
                       onPress={() => handleRemoveFilterChip(chip)}
-                      hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+                      hitSlop={{ left: 2, right: 2 }}
                       accessibilityRole="button"
                       accessibilityLabel={interpolate(
                         t(
@@ -691,7 +690,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                           backgroundColor: isInvalid
                             ? hexToRgba(invalidColor, isDark ? 0.16 : 0.1)
                             : colors.brandSoft,
-                          borderColor: isInvalid ? invalidColor : validBorderColor,
                           opacity: pressed ? 0.72 : 1,
                         },
                       ]}
@@ -714,7 +712,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                   <Pressable
                     key={hint.id}
                     onPress={() => handleInsertFilterHint(hint.snippet)}
-                    hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+                    hitSlop={{ left: 2, right: 2 }}
                     accessibilityRole="button"
                     accessibilityLabel={interpolate(t('search_filter.insert_a11y'), {
                       filter: hint.label,
@@ -723,7 +721,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                       styles.filterChip,
                       {
                         backgroundColor: colors.surface,
-                        borderColor: colors.border,
                         opacity: pressed ? 0.72 : 1,
                       },
                     ]}
@@ -778,7 +775,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                           : hovered
                             ? colors.surface
                             : 'transparent',
-                        borderColor: isSelected ? colors.brand : colors.border,
                         opacity: pressed ? 0.78 : 1,
                       },
                     ]}
@@ -939,7 +935,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                           : hovered
                             ? colors.surface
                             : 'transparent',
-                        borderColor: isSelected ? colors.brand : 'transparent',
                         opacity: pressed ? 0.78 : 1,
                       },
                     ]}
@@ -1032,7 +1027,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                           : hovered
                             ? colors.surface
                             : 'transparent',
-                        borderColor: isSelected ? colors.brand : 'transparent',
                         opacity: pressed ? 0.78 : 1,
                       },
                     ]}
@@ -1147,18 +1141,15 @@ const styles = StyleSheet.create({
   tagSuggestionsRow: {
     paddingBottom: 2,
   },
-  tagSuggestionChip: {
-    borderWidth: 0,
-  },
   filterChip: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 5,
-    minHeight: 32,
+    minHeight: 44,
     paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingVertical: 8,
     borderRadius: 8,
-    borderWidth: 1,
     maxWidth: 220,
   },
   filterChipText: {
@@ -1172,6 +1163,14 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   clearBtn: {
+    width: 44,
+    height: 44,
+    marginVertical: -10,
+    marginRight: -10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  clearBtnBadge: {
     width: 24,
     height: 24,
     borderRadius: 8,
@@ -1202,7 +1201,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 9,
     borderRadius: 10,
-    borderWidth: 1,
   },
   txLeft: {
     flex: 1,
@@ -1259,7 +1257,7 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 7,
     paddingVertical: 2,
-    borderRadius: 999,
+    borderRadius: 6,
     maxWidth: 140,
   },
   tagDot: {
