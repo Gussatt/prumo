@@ -814,7 +814,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                                 styles.tagPill,
                                 {
                                   backgroundColor: colors.surface,
-                                  borderColor: colors.border,
                                 },
                               ]}
                             >
@@ -849,7 +848,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                                 styles.tagPill,
                                 {
                                   backgroundColor: colors.surface,
-                                  borderColor: colors.border,
                                 },
                               ]}
                             >
@@ -883,7 +881,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                             styles.kbdBadge,
                             {
                               backgroundColor: isSelected ? colors.brand : colors.surface,
-                              borderColor: isSelected ? colors.brand : colors.border,
                             },
                           ]}
                         >
@@ -962,7 +959,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                                 styles.tagPill,
                                 {
                                   backgroundColor: colors.surface,
-                                  borderColor: colors.border,
                                 },
                               ]}
                             >
@@ -1037,7 +1033,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                           styles.actionIconBadge,
                           {
                             backgroundColor: isSelected ? colors.bg : colors.surface,
-                            borderColor: colors.border,
                           },
                         ]}
                       >
@@ -1059,7 +1054,6 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                           styles.kbdBadge,
                           {
                             backgroundColor: colors.surface,
-                            borderColor: colors.border,
                           },
                         ]}
                       >
@@ -1158,6 +1152,7 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
+    minWidth: 0,
     fontSize: 15,
     fontWeight: '500',
     paddingVertical: 2,
