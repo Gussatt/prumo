@@ -199,28 +199,36 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function normalizeFiniteNumber(value: unknown, fallback = 0): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  if (!Number.isSafeInteger(Math.round(value * 100))) return fallback;
   return value === 0 ? 0 : value;
 }
 
 function normalizeOptionalFiniteNumber(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  if (!Number.isSafeInteger(Math.round(value * 100))) return null;
   return value === 0 ? 0 : value;
 }
 
 function normalizeNonNegativeInt(value: unknown, fallback = 0): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
   const n = Math.max(0, Math.floor(value));
+  if (!Number.isSafeInteger(n)) return fallback;
   return n === 0 ? 0 : n;
 }
 
 function normalizeOptionalNonNegativeInt(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
   const n = Math.floor(value);
+  if (!Number.isSafeInteger(n)) return null;
   return n === 0 ? 0 : n;
 }
 
 function isHighSurrogate(code: number): boolean {
   return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
 }
 
 function clampChars(text: string, maxChars: number): string {
@@ -256,21 +264,59 @@ function sanitizeOptionalString(value: unknown, maxChars: number): string | null
   return clampChars(trimmed, maxChars);
 }
 
+const MAX_JS_TIMESTAMP_MS = 8640000000000000;
+const ISO_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](\d{2}):(\d{2}))?)?$/i;
+
+function parseStrictIsoTimestamp(value: unknown): number {
+  if (typeof value !== 'string') return Number.NaN;
+  const trimmed = value.trim();
+  if (!trimmed) return Number.NaN;
+  const match = ISO_TIMESTAMP_RE.exec(trimmed);
+  if (!match) return Number.NaN;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const check = new Date(0);
+  check.setUTCFullYear(year, month - 1, day);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return Number.NaN;
+  }
+
+  if (match[4] !== undefined) {
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = match[6] !== undefined ? Number(match[6]) : 0;
+    if (hour > 23 || minute > 59 || second > 59) return Number.NaN;
+  }
+  if (match[7] !== undefined) {
+    const tzHour = Number(match[7]);
+    const tzMinute = Number(match[8]);
+    if (tzHour > 23 || tzMinute > 59) return Number.NaN;
+  }
+
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? ms : Number.NaN;
+}
+
 function normalizeIsoTimestamp(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   if (!trimmed) return null;
-  const ms = Date.parse(trimmed);
-  return Number.isFinite(ms) ? trimmed : null;
+  return Number.isFinite(parseStrictIsoTimestamp(trimmed)) ? trimmed : null;
 }
 
 function parseTimestamp(value: string | undefined): number {
-  if (!value) return Number.NaN;
-  return Date.parse(value);
+  return parseStrictIsoTimestamp(value);
 }
 
 function isTombstone(conversation: StoredChatConversation): boolean {
-  return typeof conversation.deletedAt === 'string' && conversation.deletedAt.trim().length > 0;
+  return Number.isFinite(parseStrictIsoTimestamp(conversation.deletedAt));
 }
 
 function effectiveTimestamp(conversation: StoredChatConversation): number {
@@ -285,7 +331,7 @@ function effectiveTimestamp(conversation: StoredChatConversation): number {
 }
 
 function bumpIsoTimestamp(existingUpdatedAt: string | undefined, existingDeletedAt: string | undefined, nowIso: string): string {
-  const nowMs = Date.parse(nowIso);
+  const nowMs = parseStrictIsoTimestamp(nowIso);
   const updatedMs = parseTimestamp(existingUpdatedAt);
   const deletedMs = parseTimestamp(existingDeletedAt);
 
@@ -300,7 +346,7 @@ function bumpIsoTimestamp(existingUpdatedAt: string | undefined, existingDeleted
 
   const baseNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
   if (Number.isFinite(maxExistingMs) && maxExistingMs >= baseNowMs) {
-    return new Date(maxExistingMs + 1).toISOString();
+    return new Date(Math.min(maxExistingMs + 1, MAX_JS_TIMESTAMP_MS)).toISOString();
   }
   return Number.isFinite(nowMs) ? nowIso.trim() : new Date(baseNowMs).toISOString();
 }
@@ -316,7 +362,7 @@ function utf8ByteLength(text: string): number {
       bytes += 1;
     } else if (code < 0x800) {
       bytes += 2;
-    } else if (isHighSurrogate(code) && i + 1 < text.length) {
+    } else if (isHighSurrogate(code) && i + 1 < text.length && isLowSurrogate(text.charCodeAt(i + 1))) {
       bytes += 4;
       i += 1;
     } else {
@@ -1026,9 +1072,11 @@ export function stripOwnerOnlyContent(conversation: StoredChatConversation): Sto
   }
 
   const allowedIds = new Set(messages.map((m) => m.id));
-  const title = conversation.customTitle
-    ? clampChars(conversation.title.trim(), AI_CHAT_HISTORY_MAX_TITLE_CHARS)
-    : deriveConversationTitle(messages);
+  const cleanCustomTitle =
+    conversation.customTitle && typeof conversation.title === 'string'
+      ? clampChars(collapseWhitespace(conversation.title), AI_CHAT_HISTORY_MAX_TITLE_CHARS)
+      : '';
+  const title = cleanCustomTitle || deriveConversationTitle(messages);
 
   const result: StoredChatConversation = {
     id: conversation.id,
@@ -1040,7 +1088,7 @@ export function stripOwnerOnlyContent(conversation: StoredChatConversation): Sto
     messages,
   };
 
-  if (conversation.customTitle && title) {
+  if (cleanCustomTitle) {
     result.customTitle = true;
   }
 
@@ -1101,13 +1149,11 @@ export function sanitizeConversation(
       : sanitizedMessages;
 
   const allowedMessageIds = new Set(messages.map((m) => m.id));
-  const rawTitle = typeof raw.title === 'string' ? raw.title.trim() : '';
+  const rawTitle = typeof raw.title === 'string' ? collapseWhitespace(raw.title) : '';
   const hasCustomTitle = raw.customTitle === true && rawTitle.length > 0;
-  const title = hasCustomTitle
+  const title = rawTitle
     ? clampChars(rawTitle, AI_CHAT_HISTORY_MAX_TITLE_CHARS)
-    : rawTitle
-      ? clampChars(rawTitle, AI_CHAT_HISTORY_MAX_TITLE_CHARS)
-      : deriveConversationTitle(messages);
+    : deriveConversationTitle(messages);
 
   const allowBankSnapshot = options?.allowBankSnapshot !== false;
   const conversation: StoredChatConversation = {
@@ -1169,8 +1215,10 @@ function deduplicateConversations(
 }
 
 function compareNewestFirst(a: StoredChatConversation, b: StoredChatConversation): number {
-  const diff = effectiveTimestamp(b) - effectiveTimestamp(a);
-  if (diff !== 0) return diff;
+  const tsA = effectiveTimestamp(a);
+  const tsB = effectiveTimestamp(b);
+  if (tsB > tsA) return 1;
+  if (tsB < tsA) return -1;
   return a.id.localeCompare(b.id);
 }
 
@@ -1284,14 +1332,13 @@ export function upsertConversation(
   const next: StoredChatConversation[] = [];
   let replaced = false;
   for (const item of conversations) {
-    if (item.id === cleanIncoming.id) {
+    if (!isPlainObject(item)) continue;
+    const itemId =
+      typeof item.id === 'string' ? clampChars(item.id.trim(), MAX_SHORT_LABEL_CHARS) : '';
+    if (itemId === cleanIncoming.id) {
       replaced = true;
-      if (isTombstone(item) && !isTombstone(cleanIncoming)) {
-        if (effectiveTimestamp(cleanIncoming) > effectiveTimestamp(item)) {
-          next.push(cleanIncoming);
-        } else {
-          next.push(item);
-        }
+      if (isTombstone(cleanIncoming) || isTombstone(item)) {
+        next.push(pickNewerConversation(item, cleanIncoming));
       } else {
         next.push(cleanIncoming);
       }
@@ -1311,15 +1358,19 @@ export function renameConversation(
   title: string,
   nowIso: string
 ): StoredChatConversation[] {
-  const safeId = typeof id === 'string' ? id.trim() : '';
-  const safeTitle = typeof title === 'string' ? clampChars(collapseWhitespace(title), AI_CHAT_HISTORY_MAX_TITLE_CHARS) : '';
+  const trimmedId = typeof id === 'string' ? id.trim() : '';
+  const safeId = trimmedId ? clampChars(trimmedId, MAX_SHORT_LABEL_CHARS) : '';
+  const safeTitle =
+    typeof title === 'string'
+      ? clampChars(collapseWhitespace(title), AI_CHAT_HISTORY_MAX_TITLE_CHARS)
+      : '';
   if (!safeId || isUnsafeChatKey(safeId) || !safeTitle) {
     return [...conversations];
   }
 
   let changed = false;
   const next = conversations.map((item) => {
-    if (item.id !== safeId || isTombstone(item)) return item;
+    if (!isPlainObject(item) || item.id !== safeId || isTombstone(item)) return item;
     changed = true;
     return {
       ...item,
@@ -1337,33 +1388,60 @@ export function softDeleteConversation(
   id: string,
   nowIso: string
 ): StoredChatConversation[] {
-  const safeId = typeof id === 'string' ? id.trim() : '';
+  const trimmedId = typeof id === 'string' ? id.trim() : '';
+  const safeId = trimmedId ? clampChars(trimmedId, MAX_SHORT_LABEL_CHARS) : '';
   if (!safeId || isUnsafeChatKey(safeId)) {
     return [...conversations];
   }
 
-  let existing: StoredChatConversation | undefined;
+  let found = false;
+  let maxExistingMs = Number.NaN;
+  let earliestCreatedAt: string | null = null;
+  let earliestCreatedMs = Number.POSITIVE_INFINITY;
+
   for (const item of conversations) {
-    if (item.id === safeId) {
-      existing = item;
-      break;
+    if (!isPlainObject(item)) continue;
+    const itemId = typeof item.id === 'string' ? clampChars(item.id.trim(), MAX_SHORT_LABEL_CHARS) : '';
+    if (itemId !== safeId) continue;
+    found = true;
+
+    const eff = effectiveTimestamp(item);
+    if (Number.isFinite(eff) && (!Number.isFinite(maxExistingMs) || eff > maxExistingMs)) {
+      maxExistingMs = eff;
+    }
+
+    const created = normalizeIsoTimestamp(item.createdAt);
+    if (created) {
+      const createdMs = parseStrictIsoTimestamp(created);
+      if (Number.isFinite(createdMs) && createdMs < earliestCreatedMs) {
+        earliestCreatedMs = createdMs;
+        earliestCreatedAt = created;
+      }
     }
   }
 
-  const bumped = bumpIsoTimestamp(existing?.updatedAt, existing?.deletedAt, nowIso);
+  const maxExistingIso = Number.isFinite(maxExistingMs)
+    ? new Date(maxExistingMs).toISOString()
+    : undefined;
+  const bumped = bumpIsoTimestamp(maxExistingIso, undefined, nowIso);
   const tombstone: StoredChatConversation = {
-    id: clampChars(safeId, MAX_SHORT_LABEL_CHARS),
+    id: safeId,
     title: '',
     preview: '',
-    createdAt: existing?.createdAt ?? bumped,
+    createdAt: earliestCreatedAt ?? bumped,
     updatedAt: bumped,
     deletedAt: bumped,
     messageCount: 0,
     messages: [],
   };
 
-  const next = existing
-    ? conversations.map((item) => (item.id === safeId ? tombstone : item))
+  const next = found
+    ? conversations.map((item) => {
+        if (!isPlainObject(item)) return item;
+        const itemId =
+          typeof item.id === 'string' ? clampChars(item.id.trim(), MAX_SHORT_LABEL_CHARS) : '';
+        return itemId === safeId ? tombstone : item;
+      })
     : [...conversations, tombstone];
 
   return pruneChatHistory(next);

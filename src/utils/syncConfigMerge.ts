@@ -47,13 +47,46 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+const ISO_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](\d{2}):(\d{2}))?)?$/i;
+
 function parseTimestamp(value: unknown): number {
-  if (typeof value !== 'string' || value.trim() === '') return Number.NaN;
-  return Date.parse(value);
+  if (typeof value !== 'string') return Number.NaN;
+  const trimmed = value.trim();
+  if (trimmed === '') return Number.NaN;
+  const match = ISO_TIMESTAMP_RE.exec(trimmed);
+  if (!match) return Number.NaN;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const check = new Date(0);
+  check.setUTCFullYear(year, month - 1, day);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return Number.NaN;
+  }
+
+  if (match[4] !== undefined) {
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = match[6] !== undefined ? Number(match[6]) : 0;
+    if (hour > 23 || minute > 59 || second > 59) return Number.NaN;
+  }
+  if (match[7] !== undefined) {
+    const tzHour = Number(match[7]);
+    const tzMinute = Number(match[8]);
+    if (tzHour > 23 || tzMinute > 59) return Number.NaN;
+  }
+
+  return Date.parse(trimmed);
 }
 
 function isTombstone(item: Record<string, unknown>): boolean {
-  return typeof item.deletedAt === 'string' && item.deletedAt.trim().length > 0;
+  return Number.isFinite(parseTimestamp(item.deletedAt));
 }
 
 function effectiveTimestamp(item: Record<string, unknown>): number {
@@ -100,8 +133,30 @@ function mergeObjectMap(
 function isIdObjectArray(value: unknown): value is Array<Record<string, unknown> & { id: string }> {
   if (!Array.isArray(value)) return false;
   return value.every(
-    (item) => isPlainObject(item) && typeof item.id === 'string' && item.id.length > 0
+    (item) => isPlainObject(item) && typeof item.id === 'string' && item.id.trim().length > 0
   );
+}
+
+function pickPreferredIdItem(
+  localItem: Record<string, unknown>,
+  remoteItem: Record<string, unknown>,
+  preferRemoteOnConflict: boolean
+): Record<string, unknown> {
+  const localTs = effectiveTimestamp(localItem);
+  const remoteTs = effectiveTimestamp(remoteItem);
+
+  if (Number.isFinite(localTs) && Number.isFinite(remoteTs)) {
+    if (localTs > remoteTs) return localItem;
+    if (remoteTs > localTs) return remoteItem;
+    const localDeleted = isTombstone(localItem);
+    const remoteDeleted = isTombstone(remoteItem);
+    if (localDeleted !== remoteDeleted) {
+      return localDeleted ? localItem : remoteItem;
+    }
+    return preferRemoteOnConflict ? remoteItem : localItem;
+  }
+
+  return preferRemoteOnConflict ? remoteItem : localItem;
 }
 
 function mergeIdObjectArray(
@@ -113,40 +168,38 @@ function mergeIdObjectArray(
     return null;
   }
 
-  const mergedById = new Map<string, Record<string, unknown>>();
-
+  const remoteById = new Map<string, Record<string, unknown>>();
   for (const remoteItem of remoteParsed) {
-    if (UNSAFE_OBJECT_KEYS.has(remoteItem.id)) continue;
-    mergedById.set(remoteItem.id, remoteItem);
+    if (UNSAFE_OBJECT_KEYS.has(remoteItem.id.trim())) continue;
+    const existing = remoteById.get(remoteItem.id);
+    if (!existing) {
+      remoteById.set(remoteItem.id, remoteItem);
+    } else {
+      remoteById.set(remoteItem.id, pickPreferredIdItem(existing, remoteItem, true));
+    }
   }
 
+  const localById = new Map<string, Record<string, unknown>>();
   for (const localItem of localParsed) {
-    if (UNSAFE_OBJECT_KEYS.has(localItem.id)) continue;
-    const existingRemote = mergedById.get(localItem.id);
-    if (!existingRemote) {
-      mergedById.set(localItem.id, localItem);
-      continue;
-    }
-
-    const localTs = effectiveTimestamp(localItem);
-    const remoteTs = effectiveTimestamp(existingRemote);
-
-    if (Number.isFinite(localTs) && Number.isFinite(remoteTs)) {
-      if (localTs > remoteTs) {
-        mergedById.set(localItem.id, localItem);
-      } else if (remoteTs > localTs) {
-        mergedById.set(localItem.id, existingRemote);
-      } else {
-        const localDeleted = isTombstone(localItem);
-        const remoteDeleted = isTombstone(existingRemote);
-        if (localDeleted !== remoteDeleted) {
-          mergedById.set(localItem.id, localDeleted ? localItem : existingRemote);
-        } else {
-          mergedById.set(localItem.id, preferRemoteOnConflict ? existingRemote : localItem);
-        }
-      }
+    if (UNSAFE_OBJECT_KEYS.has(localItem.id.trim())) continue;
+    const existing = localById.get(localItem.id);
+    if (!existing) {
+      localById.set(localItem.id, localItem);
     } else {
-      mergedById.set(localItem.id, preferRemoteOnConflict ? existingRemote : localItem);
+      localById.set(localItem.id, pickPreferredIdItem(existing, localItem, true));
+    }
+  }
+
+  const mergedById = new Map<string, Record<string, unknown>>(remoteById);
+  for (const [id, localItem] of localById.entries()) {
+    const existingRemote = mergedById.get(id);
+    if (!existingRemote) {
+      mergedById.set(id, localItem);
+    } else {
+      mergedById.set(
+        id,
+        pickPreferredIdItem(localItem, existingRemote, preferRemoteOnConflict)
+      );
     }
   }
 

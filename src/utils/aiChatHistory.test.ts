@@ -557,3 +557,360 @@ describe('pruneChatHistory, serializeChatHistory, upsert, rename, and softDelete
     );
   });
 });
+
+describe('Stage C edge-case audit: numerics, dates, surrogates, UTF-8 bytes, owner-only, and sync safety', () => {
+  it('sanitizes 1e16, 1e308, MAX_SAFE_INTEGER, NaN, Infinity, and -0 across numeric fields', () => {
+    const hugeValues = [1e16, 1e308, Number.MAX_SAFE_INTEGER, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -0];
+    for (const val of hugeValues) {
+      const stored = toStoredSafeToSpendSummary({
+        dailyTarget: val,
+        spentToday: val,
+        safeToSpendToday: val,
+        daysRemainingInMonth: val,
+        daysRemainingAfterToday: val,
+        projectedMonthEndBalance: val,
+        todayYmd: '2026-06-15',
+        monthKey: '2026-06',
+        upcomingBillsRemainingTotal: val,
+        upcomingBillsCount: val,
+        currentMonthIncome: val,
+        currentMonthOutflow: val,
+        safeToSpendTomorrow: val,
+        status: 'comfortable',
+        simulateTomorrowAfterSpend: () => ({ spendToday: 0, remainingToday: 0, tomorrowAllowance: 0 }),
+      });
+      const isMaxSafeInt = val === Number.MAX_SAFE_INTEGER;
+      expect(stored!.dailyTarget).toBe(0);
+      expect(Object.is(stored!.dailyTarget, 0)).toBe(true);
+      expect(stored!.spentToday).toBe(0);
+      expect(stored!.safeToSpendToday).toBe(0);
+      expect(stored!.daysRemainingInMonth).toBe(isMaxSafeInt ? 31 : 1);
+      expect(stored!.daysRemainingAfterToday).toBe(isMaxSafeInt ? 30 : 0);
+      expect(stored!.projectedMonthEndBalance).toBe(0);
+      expect(stored!.upcomingBillsCount).toBe(isMaxSafeInt ? Number.MAX_SAFE_INTEGER : 0);
+
+      const reply = sanitizeStoredReply({
+        intent: 'add_purchase',
+        message: 'ok',
+        drafts: [
+          {
+            ...makeDraft(1),
+            amount: val,
+            installments: val,
+          },
+        ],
+        simulation: { spendToday: val, remainingToday: val, tomorrowAllowance: val },
+        settingChanges: [{ key: 'tagBudget', tagId: 't1', tagName: 'Food', limit: val }],
+        bankSnapshot: { ...SAMPLE_BANK_SNAPSHOT, totalBankBalance: val, loanCount: val },
+        requiresConfirmation: true,
+      });
+      expect(reply!.drafts[0].amount).toBe(0);
+      expect(reply!.drafts[0].installments).toBe(isMaxSafeInt ? Number.MAX_SAFE_INTEGER : null);
+      expect(reply!.simulation).toEqual({ spendToday: 0, remainingToday: 0, tomorrowAllowance: 0 });
+      expect(reply!.bankSnapshot!.totalBankBalance).toBe(0);
+      expect(reply!.bankSnapshot!.loanCount).toBe(isMaxSafeInt ? Number.MAX_SAFE_INTEGER : 0);
+      if (Object.is(val, -0)) {
+        expect(reply!.settingChanges).toEqual([{ key: 'tagBudget', tagId: 't1', tagName: 'Food', limit: 0 }]);
+      } else {
+        expect(reply!.settingChanges).toBeUndefined();
+      }
+    }
+
+    const conv = sanitizeConversation({
+      id: 'c-sim-huge',
+      createdAt: '2026-06-01T10:00:00.000Z',
+      updatedAt: '2026-06-01T10:00:00.000Z',
+      messages: [{ id: 'm1', role: 'assistant', text: 'sim' }],
+      simPresets: { m1: { key: 'custom', amount: 1e308 } },
+    });
+    expect(conv!.simPresets!.m1).toEqual({ key: 'custom', amount: 0 });
+  });
+
+  it('does not split UTF-16 surrogate pairs when clamping titles, previews, and message texts', () => {
+    const hasLoneSurrogate = (s: string) => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+
+    const emojiAtTitleBoundary = `${'a'.repeat(AI_CHAT_HISTORY_MAX_TITLE_CHARS - 2)}💸rest`;
+    const title = deriveConversationTitle([{ id: 'm1', role: 'user', text: emojiAtTitleBoundary }]);
+    expect(title.length).toBeLessThanOrEqual(AI_CHAT_HISTORY_MAX_TITLE_CHARS);
+    expect(hasLoneSurrogate(title)).toBe(false);
+
+    const emojiAtPreviewBoundary = `${'b'.repeat(AI_CHAT_HISTORY_MAX_PREVIEW_CHARS - 2)}🚀rest`;
+    const preview = deriveConversationPreview([{ id: 'm1', role: 'assistant', text: emojiAtPreviewBoundary }]);
+    expect(preview.length).toBeLessThanOrEqual(AI_CHAT_HISTORY_MAX_PREVIEW_CHARS);
+    expect(hasLoneSurrogate(preview)).toBe(false);
+
+    const emojiAtMsgBoundary = `${'c'.repeat(AI_CHAT_HISTORY_MAX_MESSAGE_TEXT_CHARS - 1)}😀tail`;
+    const conv = sanitizeConversation(
+      makeConversation('c-emoji', '2026-06-01T12:00:00.000Z', [
+        { id: 'm1', role: 'user', text: emojiAtMsgBoundary },
+      ])
+    );
+    expect(conv!.messages[0].text.length).toBe(AI_CHAT_HISTORY_MAX_MESSAGE_TEXT_CHARS - 1);
+    expect(hasLoneSurrogate(conv!.messages[0].text)).toBe(false);
+  });
+
+  it('enforces maxBytes using UTF-8 byte length (PT-BR accents & emojis) and drops old active threads before tombstones', () => {
+    const multiByteText = 'ação coração café 💸'.repeat(40);
+    expect(new TextEncoder().encode(multiByteText).length).toBeGreaterThan(multiByteText.length);
+
+    const oldActive = makeConversation('a-old', '2026-06-01T08:00:00.000Z', [
+      { id: 'o1', role: 'user', text: multiByteText },
+    ]);
+    const newActive = makeConversation('a-new', '2026-06-02T08:00:00.000Z', [
+      { id: 'n1', role: 'user', text: 'oi' },
+    ]);
+    const tombstone = makeConversation('t-keep', '2026-06-01T07:00:00.000Z', [], {
+      deletedAt: '2026-06-01T07:00:00.000Z',
+    });
+
+    const budget = 420;
+    const serialized = serializeChatHistory([oldActive, newActive, tombstone], { maxBytes: budget });
+    expect(new TextEncoder().encode(serialized).length).toBeLessThanOrEqual(budget);
+
+    const parsed = parseChatHistory(serialized);
+    expect(parsed.some((c) => c.id === 'a-old')).toBe(false);
+    expect(parsed.some((c) => c.id === 'a-new')).toBe(true);
+    expect(parsed.some((c) => c.id === 't-keep' && Boolean(c.deletedAt))).toBe(true);
+
+    // Also verify fallback utf8ByteLength when TextEncoder is unavailable
+    const originalTextEncoder = globalThis.TextEncoder;
+    try {
+      (globalThis as { TextEncoder?: typeof TextEncoder }).TextEncoder = undefined;
+      const fallbackSerialized = serializeChatHistory([oldActive, newActive, tombstone], {
+        maxBytes: budget,
+      });
+      expect(new originalTextEncoder().encode(fallbackSerialized).length).toBeLessThanOrEqual(budget);
+    } finally {
+      globalThis.TextEncoder = originalTextEncoder;
+    }
+
+    // Lone high surrogate in fallback must not swallow next char
+    const loneHigh = `abc\uD800é`;
+    try {
+      (globalThis as { TextEncoder?: typeof TextEncoder }).TextEncoder = undefined;
+      const out = serializeChatHistory(
+        [makeConversation('lone', '2026-06-02T08:00:00.000Z', [{ id: 'm1', role: 'user', text: loneHigh }])],
+        { maxBytes: 400 }
+      );
+      expect(new originalTextEncoder().encode(out).length).toBeLessThanOrEqual(400);
+    } finally {
+      globalThis.TextEncoder = originalTextEncoder;
+    }
+  });
+
+  it('rejects non-ISO and rolled-over dates while accepting leap-year and Sao Paulo offset month-end dates', () => {
+    const invalidDates = [
+      '1',
+      '123',
+      'foo 2026',
+      '2026-02-29T12:00:00.000Z',
+      '2026-04-31T12:00:00.000Z',
+      '2026-06-01T24:00:00.000Z',
+      '2026-06-01T12:00:00+25:00',
+    ];
+    for (const bad of invalidDates) {
+      expect(
+        sanitizeConversation({
+          id: 'bad-date',
+          createdAt: bad,
+          updatedAt: bad,
+          messages: [],
+        })
+      ).toBeNull();
+    }
+
+    const leap = sanitizeConversation({
+      id: 'leap-2024',
+      createdAt: '2024-02-29T23:59:59.000Z',
+      updatedAt: '2024-02-29T23:59:59.000Z',
+      messages: [],
+    });
+    expect(leap?.createdAt).toBe('2024-02-29T23:59:59.000Z');
+
+    const monthEndSp = sanitizeConversation({
+      id: 'sp-month-end',
+      createdAt: '2026-01-31T23:30:00-03:00',
+      updatedAt: '2026-01-31T23:30:00-03:00',
+      messages: [],
+    });
+    expect(monthEndSp?.updatedAt).toBe('2026-01-31T23:30:00-03:00');
+
+    // Unparseable deletedAt in unsanitized input must not turn thread into a tombstone
+    const unsanitized = {
+      ...makeConversation('c-active', '2026-06-01T12:00:00.000Z'),
+      deletedAt: 'not-a-date',
+    };
+    const renamed = renameConversation([unsanitized], 'c-active', 'Renamed', '2026-06-02T12:00:00.000Z');
+    expect(renamed[0].title).toBe('Renamed');
+    expect(renamed[0].customTitle).toBe(true);
+  });
+
+  it('recomputes title/preview/messageCount and cleans cardStates, settingStates, and simPresets on allowBankSnapshot: false', () => {
+    const conv = makeConversation(
+      'c-owner-only',
+      '2026-06-01T12:00:00.000Z',
+      [
+        {
+          id: 'm-bank',
+          role: 'assistant',
+          text: 'Saldo Nubank R$ 5.000',
+          reply: {
+            intent: 'bank_snapshot',
+            message: 'Saldo Nubank R$ 5.000',
+            drafts: [],
+            bankSnapshot: SAMPLE_BANK_SNAPSHOT,
+            bankSnapshotFocus: 'banks',
+            requiresConfirmation: false,
+          },
+        },
+        { id: 'm-user', role: 'user', text: 'Gastei 30 no café' },
+      ],
+      {
+        title: 'Saldo Nubank R$ 5.000',
+        cardStates: {
+          'm-bank': { status: 'saved', savedIds: ['s1'] },
+          'm-user': { status: 'idle', savedIds: [] },
+        },
+        settingStates: {
+          'm-bank': { status: 'applied' },
+          'm-user': { status: 'undone' },
+        },
+        simPresets: {
+          'm-bank': { key: '50', amount: 50 },
+          'm-user': { key: '100', amount: 100 },
+        },
+      }
+    );
+
+    const stripped = stripOwnerOnlyContent(conv);
+    expect(stripped.title).toBe('Gastei 30 no café');
+    expect(stripped.preview).toBe('Gastei 30 no café');
+    expect(stripped.messageCount).toBe(1);
+    expect(Object.keys(stripped.cardStates!)).toEqual(['m-user']);
+    expect(Object.keys(stripped.settingStates!)).toEqual(['m-user']);
+    expect(Object.keys(stripped.simPresets!)).toEqual(['m-user']);
+
+    // Whitespace-only customTitle falls back to derived title
+    const blankCustom = stripOwnerOnlyContent({
+      ...conv,
+      customTitle: true,
+      title: '   ',
+    });
+    expect(blankCustom.title).toBe('Gastei 30 no café');
+    expect(blankCustom.customTitle).toBeUndefined();
+  });
+
+  it('handles softDeleteConversation, upsertConversation, nested unsafe keys, and month-end/leap-day simulation parity', () => {
+    // Unsafe / empty IDs are no-ops
+    const base = [makeConversation('c1', '2026-06-01T10:00:00.000Z')];
+    expect(softDeleteConversation(base, '', '2026-06-02T00:00:00.000Z')).toEqual(base);
+    expect(softDeleteConversation(base, '   ', '2026-06-02T00:00:00.000Z')).toEqual(base);
+    expect(softDeleteConversation(base, '__proto__', '2026-06-02T00:00:00.000Z')).toEqual(base);
+    expect(softDeleteConversation(base, 'constructor', '2026-06-02T00:00:00.000Z')).toEqual(base);
+
+    // Future updatedAt + invalid nowIso still produces valid monotonic tombstone
+    const future = [makeConversation('c-future', '2099-01-01T00:00:00.000Z')];
+    const delFuture = softDeleteConversation(future, 'c-future', 'not-a-date');
+    expect(delFuture[0].deletedAt).toBe('2099-01-01T00:00:00.001Z');
+
+    // Duplicate unsanitized entries: tombstone must beat the newest duplicate
+    const dupes = [
+      makeConversation('c-dup', '2026-06-01T00:00:00.000Z'),
+      makeConversation('c-dup', '2026-06-10T00:00:00.000Z'),
+    ];
+    const delDup = softDeleteConversation(dupes, 'c-dup', '2026-06-02T00:00:00.000Z');
+    expect(delDup).toHaveLength(1);
+    expect(delDup[0].deletedAt).toBe('2026-06-10T00:00:00.001Z');
+    expect(delDup[0].createdAt).toBe('2026-06-01T00:00:00.000Z');
+
+    // Already-deleted tombstone gets cleared and bumped
+    const alreadyDel = softDeleteConversation(delDup, 'c-dup', '2026-06-02T00:00:00.000Z');
+    expect(alreadyDel[0].deletedAt).toBe('2026-06-10T00:00:00.002Z');
+    expect(alreadyDel[0].messages).toEqual([]);
+
+    // MAX_JS_TIMESTAMP_MS does not throw RangeError
+    const maxDate = [makeConversation('c-max', '+275760-09-13T00:00:00.000Z')];
+    // Not matched by 4-digit ISO regex so falls back to valid nowIso cleanly
+    const delMax = softDeleteConversation(maxDate, 'c-max', '2026-06-02T00:00:00.000Z');
+    expect(delMax[0].deletedAt).toBe('2026-06-02T00:00:00.000Z');
+
+    // upsertConversation: deletedAt: null treated as active, older tombstone cannot overwrite newer tombstone
+    const activeWithNullDeleted = {
+      ...makeConversation('c-dup', '2026-06-05T00:00:00.000Z'),
+      deletedAt: null as unknown as string,
+    };
+    const afterNullUpsert = upsertConversation(alreadyDel, activeWithNullDeleted);
+    expect(afterNullUpsert[0].deletedAt).toBe('2026-06-10T00:00:00.002Z');
+
+    const olderTombstone = makeConversation('c-dup', '2026-06-03T00:00:00.000Z', [], {
+      deletedAt: '2026-06-03T00:00:00.000Z',
+    });
+    const afterOlderTombstone = upsertConversation(alreadyDel, olderTombstone);
+    expect(afterOlderTombstone[0].deletedAt).toBe('2026-06-10T00:00:00.002Z');
+
+    // Malformed null item in array does not throw
+    const withNull = upsertConversation(
+      [null as unknown as StoredChatConversation, ...base],
+      makeConversation('c2', '2026-06-02T00:00:00.000Z')
+    );
+    expect(withNull.map((c) => c.id)).toEqual(['c2', 'c1']);
+
+    // Nested unsafe IDs stripped in drafts, billMatch, settingStates, simPresets
+    const replyWithUnsafe = sanitizeStoredReply({
+      intent: 'confirm_bill_paid',
+      message: 'ok',
+      drafts: [{ ...makeDraft(1), id: '__proto__' }, makeDraft(2)],
+      billMatch: {
+        matched: true,
+        query: 'luz',
+        bestMatch: {
+          id: 'constructor',
+          sourceBillId: 's',
+          kind: 'recurring',
+          title: 'Luz',
+          amount: 100,
+          dueDateKey: '2026-06-10',
+          daysUntil: 1,
+          overdue: false,
+          score: 0.9,
+          draft: makeDraft(3),
+        },
+        candidates: [],
+      },
+      requiresConfirmation: true,
+    });
+    expect(replyWithUnsafe!.drafts.map((d) => d.id)).toEqual(['draft-2']);
+    expect(replyWithUnsafe!.billMatch!.bestMatch).toBeNull();
+
+    // restoreSafeToSpendSummary parity on month-end (daysRemainingAfterToday = 0) and leap-day
+    for (const todayYmd of ['2026-01-31', '2024-02-29']) {
+      const live = computeSafeToSpendToday({
+        transactions: [
+          {
+            id: 'tx-sal',
+            description: 'Salário',
+            amount: 4000,
+            type: 'income',
+            date: todayYmd.slice(0, 8) + '01',
+            tagId: '',
+            isRecurring: false,
+          },
+        ],
+        tags: [],
+        tagKeywords: [],
+        creditCards: [],
+        dailyTarget: 120,
+        startingBalance: 200,
+        todayYmd,
+        language: 'pt',
+      });
+      const restored = restoreSafeToSpendSummary(JSON.parse(JSON.stringify(toStoredSafeToSpendSummary(live))));
+      expect(restored!.simulateTomorrowAfterSpend(45.67)).toEqual(
+        live.simulateTomorrowAfterSpend(45.67)
+      );
+      expect(restored!.simulateTomorrowAfterSpend(300)).toEqual(
+        live.simulateTomorrowAfterSpend(300)
+      );
+    }
+  });
+});

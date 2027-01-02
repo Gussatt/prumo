@@ -243,4 +243,71 @@ describe('mergeConfigBlobValue', () => {
     const parsed = JSON.parse(merged!) as Array<{ id: string }>;
     expect(parsed.map((item) => item.id).sort()).toEqual(['safe-local', 'safe-remote']);
   });
+
+  it('ignores non-string, empty, whitespace, and unparseable deletedAt when breaking ties', () => {
+    const localRaw = JSON.stringify([
+      { id: 'c-false', updatedAt: '2026-06-02T12:00:00.000Z', deletedAt: false, title: 'active' },
+      { id: 'c-empty', updatedAt: '2026-06-02T12:00:00.000Z', deletedAt: '', title: 'active' },
+      { id: 'c-space', updatedAt: '2026-06-02T12:00:00.000Z', deletedAt: '   ', title: 'active' },
+      { id: 'c-num', updatedAt: '2026-06-02T12:00:00.000Z', deletedAt: 123, title: 'active' },
+      { id: 'c-bad', updatedAt: '2026-06-02T12:00:00.000Z', deletedAt: 'not-a-date', title: 'bad' },
+    ]);
+    const remoteRaw = JSON.stringify([
+      { id: 'c-false', updatedAt: '2026-06-02T12:00:00.000Z', title: 'remote-active' },
+      { id: 'c-empty', updatedAt: '2026-06-02T12:00:00.000Z', title: 'remote-active' },
+      { id: 'c-space', updatedAt: '2026-06-02T12:00:00.000Z', title: 'remote-active' },
+      { id: 'c-num', updatedAt: '2026-06-02T12:00:00.000Z', title: 'remote-active' },
+      { id: 'c-bad', updatedAt: '2026-06-02T12:00:00.000Z', title: 'remote-active' },
+    ]);
+
+    const mergedPreferRemote = JSON.parse(
+      mergeConfigBlobValue('prumo_ai_chat_history_v1', localRaw, remoteRaw, true)!
+    ) as Array<{ id: string; title: string }>;
+    for (const item of mergedPreferRemote) {
+      expect(item.title).toBe('remote-active');
+    }
+  });
+
+  it('rejects whitespace-only ids, strips padded unsafe ids, rejects rolled-over dates, and resolves intra-array duplicates', () => {
+    expect(
+      mergeConfigBlobValue(
+        'prumo_ai_chat_history_v1',
+        JSON.stringify([{ id: '   ', updatedAt: '2026-06-02T12:00:00.000Z' }]),
+        JSON.stringify([{ id: 'ok', updatedAt: '2026-06-02T12:00:00.000Z' }]),
+        true
+      )
+    ).toBeNull();
+
+    const paddedUnsafe = mergeConfigBlobValue(
+      'prumo_ai_chat_history_v1',
+      JSON.stringify([
+        { id: ' __proto__ ', updatedAt: '2026-06-02T12:00:00.000Z' },
+        { id: 'c-dup', updatedAt: '2026-06-02T12:00:00.000Z', deletedAt: '2026-06-02T12:00:00.000Z' },
+        { id: 'c-dup', updatedAt: '2026-06-02T12:00:00.000Z', title: 'stale-active' },
+      ]),
+      JSON.stringify([
+        { id: 'c-rollover', updatedAt: '2026-02-29T12:00:00.000Z', title: 'invalid-non-leap' },
+        { id: 'c-leap', updatedAt: '2024-02-29T12:00:00.000Z', title: 'valid-leap' },
+      ]),
+      false
+    );
+    const parsed = JSON.parse(paddedUnsafe!) as Array<{ id: string; deletedAt?: string; title?: string }>;
+    expect(parsed.some((i) => i.id.trim() === '__proto__')).toBe(false);
+    expect(parsed.find((i) => i.id === 'c-dup')?.deletedAt).toBe('2026-06-02T12:00:00.000Z');
+    expect(parsed.find((i) => i.id === 'c-leap')?.title).toBe('valid-leap');
+  });
+
+  it('rejects invalid non-leap deletedAt so an active valid entry wins on preferRemoteOnConflict', () => {
+    const localRaw = JSON.stringify([
+      { id: 'c1', updatedAt: '2026-03-01T12:00:00.000Z', deletedAt: '2026-02-29T12:00:00.000Z' },
+    ]);
+    const remoteRaw = JSON.stringify([
+      { id: 'c1', updatedAt: '2026-03-01T12:00:00.000Z', title: 'active' },
+    ]);
+    const merged = JSON.parse(
+      mergeConfigBlobValue('prumo_ai_chat_history_v1', localRaw, remoteRaw, true)!
+    ) as Array<{ id: string; title?: string; deletedAt?: string }>;
+    expect(merged[0].title).toBe('active');
+    expect(merged[0].deletedAt).toBeUndefined();
+  });
 });
