@@ -41,6 +41,7 @@ import { CalendarPicker } from './CalendarPicker';
 import { QuickTemplatesManagePanel, QuickTemplatesStrip } from './QuickTemplatesStrip';
 import { BillSplitSection, getSplitErrorMessage, useBillSplit } from './BillSplitSection';
 import { ReceiptImageUploadButton } from './ReceiptImageUploadButton';
+import { ReceiptBatchPicker } from './ReceiptBatchPicker';
 import { getContrastOnHex } from '../../utils/color';
 import { formatAmountDigits } from '../../utils/format';
 import { toDateKey, toLocalNoonDate } from '../../utils/dateKey';
@@ -57,7 +58,10 @@ import {
 } from '../../utils/quickTemplates';
 import { parsePastedReceiptText } from '../../utils/receiptTextParser';
 import { type ReceiptVisionSuccess } from '../../services/receiptVision';
-import { resolveTagAndCard } from '../../utils/telegramReceipt';
+import {
+  resolveTagAndCard,
+  type ExtractedPurchaseItem,
+} from '../../utils/telegramReceipt';
 import { useTransaction } from '../../hooks/useTransaction';
 import {
   useTransactionFormState,
@@ -227,6 +231,9 @@ export const MovementModal: React.FC<MovementModalProps> = ({
   const [newCardName, setNewCardName] = useState('');
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
+  const [visionItems, setVisionItems] = useState<ExtractedPurchaseItem[]>([]);
+  const [selectedVisionIdx, setSelectedVisionIdx] = useState(0);
+  const [descFocused, setDescFocused] = useState(false);
   const [manageTemplatesOpen, setManageTemplatesOpen] = useState(false);
   const [focusedTemplateId, setFocusedTemplateId] = useState<string | null>(null);
   const busyRef = useRef(false);
@@ -268,48 +275,63 @@ export const MovementModal: React.FC<MovementModalProps> = ({
       setRepeatKind('installment');
       setInstallmentCount(parsedReceipt.installments);
     }
+    setVisionItems([]);
+    setSelectedVisionIdx(0);
     setPasteText('');
     setPasteOpen(false);
   };
 
-  const handleApplyVisionReceipt = useCallback(
-    (result: ReceiptVisionSuccess) => {
-      const first = result.items[0];
-      if (!first) return;
-      const resolved = resolveTagAndCard(first, {
+  const applyVisionItem = useCallback(
+    (item: ExtractedPurchaseItem, index: number) => {
+      const resolved = resolveTagAndCard(item, {
         tags,
         tagKeywords,
         creditCards: cards,
       });
       applyPreset({
-        key: 'vision-receipt',
-        description: first.description,
-        amount: first.amount,
+        key: `vision-receipt-${index}`,
+        description: item.description,
+        amount: item.amount,
         type: resolved.resolvedType,
         tagId: resolved.tagId ?? '',
         cardId: resolved.cardId ?? null,
         count: 1,
-        lastDate: first.date,
+        lastDate: item.date,
       });
-      setPickerDate(toLocalNoonDate(first.date));
-      if (first.installments && first.installments >= 2) {
+      setPickerDate(toLocalNoonDate(item.date));
+      if (item.installments && item.installments >= 2) {
         setRepeatKind('installment');
-        setInstallmentCount(first.installments);
+        setInstallmentCount(item.installments);
+      } else {
+        if (repeatKind === 'installment') {
+          setRepeatKind('none');
+        }
+        setInstallmentCount(2);
       }
-      setPasteText('');
-      setPasteOpen(false);
+      setSelectedVisionIdx(index);
     },
     [
       applyPreset,
       cards,
+      repeatKind,
       setInstallmentCount,
-      setPasteOpen,
-      setPasteText,
       setPickerDate,
       setRepeatKind,
       tagKeywords,
       tags,
     ],
+  );
+
+  const handleApplyVisionReceipt = useCallback(
+    (result: ReceiptVisionSuccess) => {
+      const first = result.items[0];
+      if (!first) return;
+      applyVisionItem(first, 0);
+      setVisionItems(result.items.length >= 2 ? result.items : []);
+      setPasteText('');
+      setPasteOpen(false);
+    },
+    [applyVisionItem],
   );
 
   useEffect(() => {
@@ -330,6 +352,9 @@ export const MovementModal: React.FC<MovementModalProps> = ({
       setNewCardName('');
       setManageTemplatesOpen(false);
       setFocusedTemplateId(null);
+      setVisionItems([]);
+      setSelectedVisionIdx(0);
+      setDescFocused(false);
       split.reset();
     }
   }
@@ -716,7 +741,6 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                     key={k}
                     accessibilityRole="button"
                     accessibilityState={{ selected: active }}
-                    hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
                     onPress={() => {
                       setType(k);
                       if (openSection === 'card' && k !== 'credit') {
@@ -727,7 +751,6 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                       styles.typePill,
                       {
                         backgroundColor: active ? pillColor : colors.surface,
-                        borderColor: active ? pillColor : colors.border,
                         opacity: pressed ? 0.8 : 1,
                       },
                     ]}
@@ -773,13 +796,11 @@ export const MovementModal: React.FC<MovementModalProps> = ({
               {recentPresets.map((preset) => (
                 <Pressable
                   key={preset.key}
-                  hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
                   onPress={() => applyPreset(preset)}
                   style={({ pressed }) => [
                     styles.presetChip,
                     {
                       backgroundColor: colors.surface,
-                      borderColor: colors.border,
                       opacity: pressed ? 0.78 : 1,
                     },
                   ]}
@@ -806,6 +827,8 @@ export const MovementModal: React.FC<MovementModalProps> = ({
           onChangeText={setDescription}
           maxLength={80}
           returnKeyType="done"
+          onFocus={() => setDescFocused(true)}
+          onBlur={() => setDescFocused(false)}
           onSubmitEditing={() => {
             if (amount > 0) handleSubmit();
           }}
@@ -813,7 +836,14 @@ export const MovementModal: React.FC<MovementModalProps> = ({
           placeholderTextColor={colors.textMuted}
           style={[
             styles.descInput,
-            { color: colors.textPrimary, borderColor: colors.border, backgroundColor: colors.surface },
+            {
+              color: colors.textPrimary,
+              backgroundColor: colors.surface,
+              borderColor: descFocused ? colors.brandText : 'transparent',
+            },
+            Platform.OS === 'web'
+              ? ({ outlineStyle: 'none' } as unknown as Record<string, unknown>)
+              : null,
           ]}
         />
 
@@ -843,6 +873,17 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                 onExtracted={handleApplyVisionReceipt}
               />
             </View>
+            {visionItems.length >= 2 && (
+              <ReceiptBatchPicker
+                items={visionItems}
+                selectedIndex={selectedVisionIdx}
+                onSelect={applyVisionItem}
+                onClose={() => {
+                  setVisionItems([]);
+                  setSelectedVisionIdx(0);
+                }}
+              />
+            )}
             {pasteOpen && (
               <View style={[styles.pasteBox, { borderColor: colors.border, backgroundColor: colors.surface }]}>
                 <TextInput
@@ -877,7 +918,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
           <>
             <Pressable
               onPress={() => toggleSection('card')}
-              style={[styles.fieldRow, { borderColor: colors.border, backgroundColor: colors.surface }]}
+              style={[styles.fieldRow, { backgroundColor: colors.surface }]}
             >
               <View style={[styles.fieldLeft, styles.fieldLeftFlex]}>
                 <CardIcon
@@ -965,7 +1006,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
         {/* Date Selector + Inline Calendar */}
         <Pressable
           onPress={() => toggleSection('date')}
-          style={[styles.fieldRow, { borderColor: colors.border, backgroundColor: colors.surface }]}
+          style={[styles.fieldRow, { backgroundColor: colors.surface }]}
         >
           <View style={styles.fieldLeft}>
             <Calendar size={16} color={colors.textSecondary} />
@@ -991,7 +1032,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
           <View
             style={[
               styles.fieldRow,
-              { borderColor: colors.border, backgroundColor: colors.surface, opacity: 0.9 },
+              { backgroundColor: colors.surface, opacity: 0.9 },
             ]}
           >
             <View style={[styles.fieldLeft, styles.fieldLeftFlex]}>
@@ -1007,7 +1048,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
         ) : (
           <Pressable
             onPress={() => toggleSection('repeat')}
-            style={[styles.fieldRow, { borderColor: colors.border, backgroundColor: colors.surface }]}
+            style={[styles.fieldRow, { backgroundColor: colors.surface }]}
           >
             <View style={[styles.fieldLeft, styles.fieldLeftFlex]}>
               {repeatKind === 'installment' ? (
@@ -1127,7 +1168,6 @@ export const MovementModal: React.FC<MovementModalProps> = ({
             <View style={styles.stepperRow}>
               <Pressable
                 onPress={() => setInstallmentCount((c) => Math.max(2, c - 1))}
-                hitSlop={8}
                 style={[styles.stepBtn, { borderColor: colors.border }]}
               >
                 <Minus size={14} color={colors.textPrimary} />
@@ -1138,7 +1178,6 @@ export const MovementModal: React.FC<MovementModalProps> = ({
               </Text>
               <Pressable
                 onPress={() => setInstallmentCount((c) => Math.min(60, c + 1))}
-                hitSlop={8}
                 style={[styles.stepBtn, { borderColor: colors.border }]}
               >
                 <Plus size={14} color={colors.textPrimary} />
@@ -1184,7 +1223,6 @@ export const MovementModal: React.FC<MovementModalProps> = ({
               <View style={styles.stepperRow}>
                 <Pressable
                   onPress={() => setRepeatCount((c) => Math.max(2, c - 1))}
-                  hitSlop={8}
                   style={[styles.stepBtn, { borderColor: colors.border }]}
                 >
                   <Minus size={14} color={colors.textPrimary} />
@@ -1194,7 +1232,6 @@ export const MovementModal: React.FC<MovementModalProps> = ({
                 </Text>
                 <Pressable
                   onPress={() => setRepeatCount((c) => Math.min(120, c + 1))}
-                  hitSlop={8}
                   style={[styles.stepBtn, { borderColor: colors.border }]}
                 >
                   <Plus size={14} color={colors.textPrimary} />
@@ -1207,7 +1244,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
         {/* Tags Selector */}
         <Pressable
           onPress={() => toggleSection('tags')}
-          style={[styles.fieldRow, { borderColor: colors.border, backgroundColor: colors.surface }]}
+          style={[styles.fieldRow, { backgroundColor: colors.surface }]}
         >
           <View style={[styles.fieldLeft, styles.fieldLeftFlex]}>
             {selectedTag ? (
@@ -1388,12 +1425,11 @@ const styles = StyleSheet.create({
   typePill: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 36,
+    minHeight: 44,
     gap: 4,
     paddingHorizontal: 9,
     paddingVertical: 7,
     borderRadius: 8,
-    borderWidth: 1,
   },
   typePillText: {
     fontSize: 12,
@@ -1414,12 +1450,11 @@ const styles = StyleSheet.create({
   presetChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 36,
+    minHeight: 44,
     gap: 5,
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 8,
-    borderWidth: 1,
     maxWidth: 210,
   },
   presetDesc: {
@@ -1449,7 +1484,6 @@ const styles = StyleSheet.create({
   fieldRow: {
     height: 44,
     borderRadius: 10,
-    borderWidth: 1,
     paddingHorizontal: 12,
     flexDirection: 'row',
     alignItems: 'center',
@@ -1463,7 +1497,7 @@ const styles = StyleSheet.create({
   descInput: {
     height: 44,
     borderRadius: 10,
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     fontSize: 14,
   },
@@ -1534,8 +1568,8 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   stepBtn: {
-    width: 30,
-    height: 30,
+    width: 44,
+    height: 44,
     borderRadius: 8,
     borderWidth: 1,
     alignItems: 'center',
