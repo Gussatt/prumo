@@ -6,6 +6,7 @@ export const LOCAL_ONLY_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'onboarding_seen',
   'onboarding_nudge_dismissed',
   'imported_statement_refs',
+  'pluggy_auto_sync_last_at_v1',
 ]);
 
 export const MERGEABLE_CONFIG_KEYS: ReadonlySet<string> = new Set([
