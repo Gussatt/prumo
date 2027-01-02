@@ -11,7 +11,7 @@ import {
 } from './syncConfigMerge';
 
 describe('mergeConfigBlobValue', () => {
-  it('exposes the 8 mergeable config keys and keeps prumo_ai_chat_active_id_v1 local-only', () => {
+  it('exposes the 9 mergeable config keys and keeps prumo_ai_chat_active_id_v1 local-only', () => {
     expect(Array.from(MERGEABLE_CONFIG_KEYS).sort()).toEqual([
       'confirmed_bills_v1',
       'credit_card_limits_v1',
@@ -21,6 +21,7 @@ describe('mergeConfigBlobValue', () => {
       'quick_templates_v1',
       'savings_goals_v1',
       'tag_budgets_v1',
+      'tag_icons_v1',
     ]);
     expect(LOCAL_ONLY_CONFIG_KEYS.has('prumo_ai_chat_active_id_v1')).toBe(true);
     expect(LOCAL_ONLY_CONFIG_KEYS.has('pluggy_auto_sync_last_at_v1')).toBe(true);
@@ -82,6 +83,47 @@ describe('mergeConfigBlobValue', () => {
     expect(parsed).toEqual({ safeRemote: 20, safeLocal: 10 });
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
     expect(({} as Record<string, unknown>).evil).toBeUndefined();
+  });
+
+  it('unions tag_icons_v1 object maps and strips prototype-polluting keys', () => {
+    const localRaw =
+      '{"__proto__":"coffee","constructor":"home","prototype":"car","food":"utensils","shared":"car"}';
+    const remoteRaw = '{"__proto__":"gift","health":"pill","shared":"bus"}';
+
+    const preferRemote = mergeConfigBlobValue('tag_icons_v1', localRaw, remoteRaw, true);
+    expect(preferRemote).not.toBeNull();
+    expect(JSON.parse(preferRemote!)).toEqual({
+      food: 'utensils',
+      health: 'pill',
+      shared: 'bus',
+    });
+
+    const preferLocal = mergeConfigBlobValue('tag_icons_v1', localRaw, remoteRaw, false);
+    expect(preferLocal).not.toBeNull();
+    expect(JSON.parse(preferLocal!)).toEqual({
+      food: 'utensils',
+      health: 'pill',
+      shared: 'car',
+    });
+
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it('falls back to null (LWW) for non-object or malformed tag_icons_v1 JSON', () => {
+    expect(mergeConfigBlobValue('tag_icons_v1', '[]', '{"food":"utensils"}', true)).toBeNull();
+    expect(mergeConfigBlobValue('tag_icons_v1', '{"food":"utensils"}', 'null', false)).toBeNull();
+    expect(mergeConfigBlobValue('tag_icons_v1', '123', '{"food":"utensils"}', true)).toBeNull();
+    expect(mergeConfigBlobValue('tag_icons_v1', '"coffee"', '{"food":"utensils"}', true)).toBeNull();
+    expect(mergeConfigBlobValue('tag_icons_v1', '{bad', '{"food":"utensils"}', true)).toBeNull();
+    expect(mergeConfigBlobValue('tag_icons_v1', '', '{"food":"utensils"}', true)).toBeNull();
+  });
+
+  it('documents pure key-union behavior: an icon cleared on one device resurrects if still present on the other', () => {
+    const localAfterClear = '{}';
+    const remoteStillHasIcon = '{"food":"utensils"}';
+    expect(mergeConfigBlobValue('tag_icons_v1', localAfterClear, remoteStillHasIcon, false)).toBe(
+      '{"food":"utensils"}',
+    );
   });
 
   it('unions arrays of objects by id (savings_goals_v1, quick_templates_v1) using updatedAt or preferRemoteOnConflict', () => {
