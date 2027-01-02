@@ -40,13 +40,14 @@ export function resolveAgentCardTone(
   const confirmBg = accentWarn;
   const confirmText = getContrastOnHex(confirmBg);
 
-  // Light palettes set cardBg === bg (#FFFFFF), so use surface for a visible borderless card.
-  const cardSurface = isDark ? colors.cardBg : colors.surface;
+  // ai-chat.tsx renders the chat canvas as colors.surface in light mode and colors.bg in dark mode,
+  // with assistantBubble and every sibling card on colors.cardBg.
+  const cardSurface = colors.cardBg;
   const confirmSurface = compositeHex(accentWarn, cardSurface, isDark ? 0.14 : 0.08);
   const cancelSurface = isDark
     ? compositeHex(colors.textPrimary, confirmSurface, 0.1)
     : colors.cardBg;
-  const secondaryBtnSurface = isDark ? colors.surface : colors.cardBg;
+  const secondaryBtnSurface = colors.surface;
   const headerPressedBg = hexToRgba(colors.textPrimary, isDark ? 0.06 : 0.04);
 
   const dotColor = state.isUndone

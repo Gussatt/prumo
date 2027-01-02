@@ -96,12 +96,20 @@ export function AgentActionsCard({
     [summary?.receipts, isOwner],
   );
 
+  const visibleConfirmations = useMemo(
+    () =>
+      pendingConfirmations.filter(
+        (c) => isOwner || !OWNER_ONLY_AGENT_TOOLS.has(c.tool),
+      ),
+    [pendingConfirmations, isOwner],
+  );
+
   const safeRoute =
     summary?.navigateRoute && isValidAgentNavRoute(summary.navigateRoute, isOwner)
       ? summary.navigateRoute
       : undefined;
 
-  if (visibleReceipts.length === 0 && pendingConfirmations.length === 0 && !safeRoute) {
+  if (visibleReceipts.length === 0 && visibleConfirmations.length === 0 && !safeRoute) {
     return null;
   }
 
@@ -109,7 +117,7 @@ export function AgentActionsCard({
   const hasError = visibleReceipts.some((r) => r.status === 'error');
   const tone = resolveAgentCardTone(colors, isDark, {
     isUndone,
-    hasPendingConfirmations: pendingConfirmations.length > 0,
+    hasPendingConfirmations: visibleConfirmations.length > 0,
     hasError,
   });
 
@@ -134,7 +142,7 @@ export function AgentActionsCard({
 
   const headerTitle = isUndone
     ? t('aiAgent.status_undone')
-    : pendingConfirmations.length > 0
+    : visibleConfirmations.length > 0
       ? t('aiAgent.confirm_required')
       : interpolate(
           visibleReceipts.length === 1
@@ -207,7 +215,7 @@ export function AgentActionsCard({
         </View>
       ) : null}
 
-      {pendingConfirmations.map((conf) => (
+      {visibleConfirmations.map((conf) => (
         <View
           key={conf.id}
           style={[styles.confirmBox, { backgroundColor: confirmSurface }]}
