@@ -6,6 +6,7 @@ export const LOCAL_ONLY_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'onboarding_seen',
   'onboarding_nudge_dismissed',
   'imported_statement_refs',
+  'prumo_ai_chat_active_id_v1',
 ]);
 
 export const MERGEABLE_CONFIG_KEYS: ReadonlySet<string> = new Set([
@@ -16,6 +17,7 @@ export const MERGEABLE_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'quick_templates_v1',
   'ignored_duplicates_v1',
   'dismissed_subscriptions_v1',
+  'prumo_ai_chat_history_v1',
 ]);
 
 const OBJECT_MAP_KEYS: ReadonlySet<string> = new Set([
@@ -27,6 +29,7 @@ const OBJECT_MAP_KEYS: ReadonlySet<string> = new Set([
 const ID_OBJECT_ARRAY_KEYS: ReadonlySet<string> = new Set([
   'savings_goals_v1',
   'quick_templates_v1',
+  'prumo_ai_chat_history_v1',
 ]);
 
 const STRING_ARRAY_KEYS: ReadonlySet<string> = new Set([
@@ -47,6 +50,21 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function parseTimestamp(value: unknown): number {
   if (typeof value !== 'string' || value.trim() === '') return Number.NaN;
   return Date.parse(value);
+}
+
+function isTombstone(item: Record<string, unknown>): boolean {
+  return typeof item.deletedAt === 'string' && item.deletedAt.trim().length > 0;
+}
+
+function effectiveTimestamp(item: Record<string, unknown>): number {
+  const updatedTs = parseTimestamp(item.updatedAt);
+  const deletedTs = parseTimestamp(item.deletedAt);
+  if (Number.isFinite(updatedTs) && Number.isFinite(deletedTs)) {
+    return Math.max(updatedTs, deletedTs);
+  }
+  if (Number.isFinite(updatedTs)) return updatedTs;
+  if (Number.isFinite(deletedTs)) return deletedTs;
+  return Number.NaN;
 }
 
 function mergeObjectMap(
@@ -98,18 +116,20 @@ function mergeIdObjectArray(
   const mergedById = new Map<string, Record<string, unknown>>();
 
   for (const remoteItem of remoteParsed) {
+    if (UNSAFE_OBJECT_KEYS.has(remoteItem.id)) continue;
     mergedById.set(remoteItem.id, remoteItem);
   }
 
   for (const localItem of localParsed) {
+    if (UNSAFE_OBJECT_KEYS.has(localItem.id)) continue;
     const existingRemote = mergedById.get(localItem.id);
     if (!existingRemote) {
       mergedById.set(localItem.id, localItem);
       continue;
     }
 
-    const localTs = parseTimestamp(localItem.updatedAt);
-    const remoteTs = parseTimestamp(existingRemote.updatedAt);
+    const localTs = effectiveTimestamp(localItem);
+    const remoteTs = effectiveTimestamp(existingRemote);
 
     if (Number.isFinite(localTs) && Number.isFinite(remoteTs)) {
       if (localTs > remoteTs) {
@@ -117,7 +137,13 @@ function mergeIdObjectArray(
       } else if (remoteTs > localTs) {
         mergedById.set(localItem.id, existingRemote);
       } else {
-        mergedById.set(localItem.id, preferRemoteOnConflict ? existingRemote : localItem);
+        const localDeleted = isTombstone(localItem);
+        const remoteDeleted = isTombstone(existingRemote);
+        if (localDeleted !== remoteDeleted) {
+          mergedById.set(localItem.id, localDeleted ? localItem : existingRemote);
+        } else {
+          mergedById.set(localItem.id, preferRemoteOnConflict ? existingRemote : localItem);
+        }
       }
     } else {
       mergedById.set(localItem.id, preferRemoteOnConflict ? existingRemote : localItem);

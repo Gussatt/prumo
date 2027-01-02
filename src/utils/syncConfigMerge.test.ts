@@ -1,17 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { MERGEABLE_CONFIG_KEYS, mergeConfigBlobValue } from './syncConfigMerge';
+import {
+  LOCAL_ONLY_CONFIG_KEYS,
+  MERGEABLE_CONFIG_KEYS,
+  mergeConfigBlobValue,
+} from './syncConfigMerge';
 
 describe('mergeConfigBlobValue', () => {
-  it('exposes the 7 mergeable config keys', () => {
+  it('exposes the 8 mergeable config keys and keeps prumo_ai_chat_active_id_v1 local-only', () => {
     expect(Array.from(MERGEABLE_CONFIG_KEYS).sort()).toEqual([
       'confirmed_bills_v1',
       'credit_card_limits_v1',
       'dismissed_subscriptions_v1',
       'ignored_duplicates_v1',
+      'prumo_ai_chat_history_v1',
       'quick_templates_v1',
       'savings_goals_v1',
       'tag_budgets_v1',
     ]);
+    expect(LOCAL_ONLY_CONFIG_KEYS.has('prumo_ai_chat_active_id_v1')).toBe(true);
+    expect(MERGEABLE_CONFIG_KEYS.has('prumo_ai_chat_active_id_v1')).toBe(false);
+    expect(LOCAL_ONLY_CONFIG_KEYS.has('prumo_ai_chat_history_v1')).toBe(false);
   });
 
   it('returns null for non-mergeable keys, empty strings, null/undefined, or malformed JSON', () => {
@@ -145,5 +153,94 @@ describe('mergeConfigBlobValue', () => {
     expect(mergeConfigBlobValue('tag_budgets_v1', '"string"', '{"a":1}', true)).toBeNull();
     expect(mergeConfigBlobValue('savings_goals_v1', '123', '[]', true)).toBeNull();
     expect(mergeConfigBlobValue('dismissed_subscriptions_v1', '{}', '["a"]', true)).toBeNull();
+  });
+
+  it('prefers tombstones on exact timestamp ties and compares effectiveTimestamp using deletedAt', () => {
+    const localHistory = JSON.stringify([
+      {
+        id: 'c-tie-local-del',
+        title: '',
+        updatedAt: '2026-06-02T12:00:00.000Z',
+        deletedAt: '2026-06-02T12:00:00.000Z',
+        messages: [],
+      },
+      {
+        id: 'c-tie-remote-del',
+        title: 'Still active locally',
+        updatedAt: '2026-06-02T12:00:00.000Z',
+        messages: [{ id: 'm1' }],
+      },
+      {
+        id: 'c-del-newer',
+        title: 'Edited earlier',
+        updatedAt: '2026-06-02T10:00:00.000Z',
+        messages: [{ id: 'm1' }],
+      },
+    ]);
+    const remoteHistory = JSON.stringify([
+      {
+        id: 'c-tie-local-del',
+        title: 'Still active remotely',
+        updatedAt: '2026-06-02T12:00:00.000Z',
+        messages: [{ id: 'm1' }],
+      },
+      {
+        id: 'c-tie-remote-del',
+        title: '',
+        updatedAt: '2026-06-02T12:00:00.000Z',
+        deletedAt: '2026-06-02T12:00:00.000Z',
+        messages: [],
+      },
+      {
+        id: 'c-del-newer',
+        title: '',
+        updatedAt: '2026-06-02T09:00:00.000Z',
+        deletedAt: '2026-06-02T11:00:00.000Z',
+        messages: [],
+      },
+    ]);
+
+    const preferRemote = JSON.parse(
+      mergeConfigBlobValue('prumo_ai_chat_history_v1', localHistory, remoteHistory, true)!
+    ) as Array<{ id: string; deletedAt?: string }>;
+    expect(preferRemote.find((x) => x.id === 'c-tie-local-del')?.deletedAt).toBe(
+      '2026-06-02T12:00:00.000Z'
+    );
+    expect(preferRemote.find((x) => x.id === 'c-tie-remote-del')?.deletedAt).toBe(
+      '2026-06-02T12:00:00.000Z'
+    );
+    expect(preferRemote.find((x) => x.id === 'c-del-newer')?.deletedAt).toBe(
+      '2026-06-02T11:00:00.000Z'
+    );
+
+    const preferLocal = JSON.parse(
+      mergeConfigBlobValue('prumo_ai_chat_history_v1', localHistory, remoteHistory, false)!
+    ) as Array<{ id: string; deletedAt?: string }>;
+    expect(preferLocal.find((x) => x.id === 'c-tie-local-del')?.deletedAt).toBe(
+      '2026-06-02T12:00:00.000Z'
+    );
+    expect(preferLocal.find((x) => x.id === 'c-tie-remote-del')?.deletedAt).toBe(
+      '2026-06-02T12:00:00.000Z'
+    );
+    expect(preferLocal.find((x) => x.id === 'c-del-newer')?.deletedAt).toBe(
+      '2026-06-02T11:00:00.000Z'
+    );
+  });
+
+  it('filters prototype-polluting ids from id-object arrays', () => {
+    const localRaw = JSON.stringify([
+      { id: '__proto__', updatedAt: '2026-06-02T12:00:00.000Z' },
+      { id: 'constructor', updatedAt: '2026-06-02T12:00:00.000Z' },
+      { id: 'safe-local', updatedAt: '2026-06-02T12:00:00.000Z' },
+    ]);
+    const remoteRaw = JSON.stringify([
+      { id: 'prototype', updatedAt: '2026-06-02T12:00:00.000Z' },
+      { id: 'safe-remote', updatedAt: '2026-06-02T12:00:00.000Z' },
+    ]);
+
+    const merged = mergeConfigBlobValue('prumo_ai_chat_history_v1', localRaw, remoteRaw, true);
+    expect(merged).not.toBeNull();
+    const parsed = JSON.parse(merged!) as Array<{ id: string }>;
+    expect(parsed.map((item) => item.id).sort()).toEqual(['safe-local', 'safe-remote']);
   });
 });
