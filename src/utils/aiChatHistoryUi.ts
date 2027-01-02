@@ -31,16 +31,54 @@ const MS_PER_DAY = 86_400_000;
 const DATE_KEY_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const BUCKET_ORDER: readonly ChatRecencyBucket[] = ['today', 'yesterday', 'last7d', 'older'];
 
-// Exact regex pattern from app/ai-chat.tsx (lines 164-165)
+// Based on app/ai-chat.tsx (lines 164-165), hardened for lowercase r$/us$, Unicode minus, and 3+ decimals.
 const MASK_CURRENCY_IN_TEXT_RE =
-  /-?(?:R\$|US\$|\$|€|£)\s*-?(?:\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d+)?)/g;
+  /[-−]?(?:R\$|US\$|\$|€|£)\s*[-−]?(?:\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)/gi;
 
 /**
- * Mask monetary values (R$, US$, $, €, £) in chat text when Privacy Mode is enabled.
+ * Mask monetary values (R$, US$, $, EUR, GBP) in chat text when Privacy Mode is enabled.
  */
 export function maskChatMoneyText(text: string, hideBalances: boolean): string {
   if (!hideBalances || !text) return text;
   return text.replace(MASK_CURRENCY_IN_TEXT_RE, MASKED_CURRENCY);
+}
+
+export type RenameResolution =
+  | { kind: 'save'; title: string }
+  | { kind: 'cancel' }
+  | { kind: 'ignore' };
+
+/**
+ * Resolve an inline rename submission without leaking or persisting masked currency placeholders.
+ */
+export function resolveChatHistoryRename(params: {
+  draft: string;
+  originalTitle: string;
+  fallbackTitle: string;
+  hideBalances: boolean;
+  startedMasked: boolean;
+}): RenameResolution {
+  const trimmed = params.draft.trim();
+  if (!trimmed) return { kind: 'ignore' };
+
+  const originalDisplay = params.originalTitle.trim() || params.fallbackTitle.trim();
+  const maskedOriginal = maskChatMoneyText(originalDisplay, true);
+  const originalHadMaskedMoney = maskedOriginal !== originalDisplay;
+
+  if (
+    (params.hideBalances || params.startedMasked) &&
+    originalHadMaskedMoney &&
+    (trimmed === maskedOriginal ||
+      (trimmed.includes(MASKED_CURRENCY) && !originalDisplay.includes(MASKED_CURRENCY)))
+  ) {
+    return { kind: 'cancel' };
+  }
+
+  if (trimmed === originalDisplay) {
+    return { kind: 'cancel' };
+  }
+
+  return { kind: 'save', title: trimmed };
 }
 
 function resolveLocalCalendarNoon(value: string | Date): Date | null {
@@ -166,8 +204,9 @@ export function groupChatHistoryByRecency(
     const items = grouped[bucket];
     if (items.length === 0) continue;
     items.sort((a, b) => {
-      const diff = parseSortableTimestamp(b.updatedAt) - parseSortableTimestamp(a.updatedAt);
-      if (diff !== 0) return diff;
+      const aTs = parseSortableTimestamp(a.updatedAt);
+      const bTs = parseSortableTimestamp(b.updatedAt);
+      if (aTs !== bTs) return bTs - aTs;
       return b.updatedAt.localeCompare(a.updatedAt);
     });
     sections.push({ bucket, items });

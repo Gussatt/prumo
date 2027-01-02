@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Platform,
   Pressable,
@@ -16,12 +16,13 @@ import { useAppTheme } from '../../styles/theme';
 import { usePrivacy } from '../../context/PrivacyContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { interpolate } from '../../utils/interpolate';
-import { compositeHex, ensureBadgeTextTone } from '../../utils/color';
+import { compositeHex, ensureBadgeTextTone, getContrastRatio } from '../../utils/color';
 import {
   buildChatHistoryRowSummary,
   filterChatHistoryRows,
   groupChatHistoryByRecency,
   maskChatMoneyText,
+  resolveChatHistoryRename,
   type ChatConversationSummaryInput,
   type ChatRecencyBucket,
 } from '../../utils/aiChatHistoryUi';
@@ -59,10 +60,14 @@ export const AiChatHistorySheet: React.FC<AiChatHistorySheetProps> = ({
   const { t } = useLanguage();
 
   const [prevVisible, setPrevVisible] = useState(visible);
+  const [prevHideBalances, setPrevHideBalances] = useState(hideBalances);
   const [searchQuery, setSearchQuery] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const [renameStartedMasked, setRenameStartedMasked] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const renameSubmittedIdRef = useRef<string | null>(null);
+  const deleteSubmittedIdRef = useRef<string | null>(null);
 
   if (visible !== prevVisible) {
     setPrevVisible(visible);
@@ -70,7 +75,17 @@ export const AiChatHistorySheet: React.FC<AiChatHistorySheetProps> = ({
       setSearchQuery('');
       setRenamingId(null);
       setRenameDraft('');
+      setRenameStartedMasked(false);
       setConfirmDeleteId(null);
+    }
+  }
+
+  if (hideBalances !== prevHideBalances) {
+    setPrevHideBalances(hideBalances);
+    if (renamingId !== null) {
+      setRenamingId(null);
+      setRenameDraft('');
+      setRenameStartedMasked(false);
     }
   }
 
@@ -85,6 +100,53 @@ export const AiChatHistorySheet: React.FC<AiChatHistorySheetProps> = ({
     }
     return map;
   }, [conversations]);
+
+  if (renamingId !== null && !rawById.has(renamingId)) {
+    setRenamingId(null);
+    setRenameDraft('');
+    setRenameStartedMasked(false);
+  }
+
+  if (confirmDeleteId !== null && !rawById.has(confirmDeleteId)) {
+    setConfirmDeleteId(null);
+  }
+
+  useEffect(() => {
+    if (!visible || renamingId === null) {
+      renameSubmittedIdRef.current = null;
+    }
+  }, [visible, renamingId]);
+
+  useEffect(() => {
+    if (!visible || confirmDeleteId === null) {
+      deleteSubmittedIdRef.current = null;
+    }
+  }, [visible, confirmDeleteId]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || !visible) return;
+    if (renamingId === null && confirmDeleteId === null) return;
+    if (typeof window === 'undefined') return;
+
+    const onCaptureKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      if (renamingId !== null) {
+        setRenamingId(null);
+        setRenameDraft('');
+        setRenameStartedMasked(false);
+      } else if (confirmDeleteId !== null) {
+        setConfirmDeleteId(null);
+      }
+    };
+
+    window.addEventListener('keydown', onCaptureKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', onCaptureKeyDown, true);
+    };
+  }, [visible, renamingId, confirmDeleteId]);
 
   const allRows = useMemo(() => {
     const activeConvs = conversations.filter((conv) => !conv.deletedAt);
@@ -107,8 +169,16 @@ export const AiChatHistorySheet: React.FC<AiChatHistorySheetProps> = ({
     const dangerBase = isDark ? colors.redDark : colors.red;
     const dangerBg = compositeHex(dangerBase, colors.bg, isDark ? 0.18 : 0.09);
     const dangerFill = dangerBase;
-    const dangerOnFill = ensureBadgeTextTone(isDark ? '#181012' : '#FFFFFF', dangerFill, !isDark);
-    const saveOnFill = ensureBadgeTextTone(colors.brandOn, colors.brand, !isDark);
+    const dangerOnFillLighten =
+      getContrastRatio('#000000', dangerFill) < getContrastRatio('#FFFFFF', dangerFill);
+    const dangerOnFill = ensureBadgeTextTone(
+      dangerOnFillLighten ? '#FFFFFF' : '#181012',
+      dangerFill,
+      dangerOnFillLighten,
+    );
+    const saveOnFillLighten =
+      getContrastRatio('#000000', colors.brand) < getContrastRatio('#FFFFFF', colors.brand);
+    const saveOnFill = ensureBadgeTextTone(colors.brandOn, colors.brand, saveOnFillLighten);
 
     return {
       newChatBg,
@@ -126,29 +196,47 @@ export const AiChatHistorySheet: React.FC<AiChatHistorySheetProps> = ({
 
   const handleStartRename = (id: string, displayTitle: string) => {
     setConfirmDeleteId(null);
+    deleteSubmittedIdRef.current = null;
+    renameSubmittedIdRef.current = null;
     setRenamingId(id);
     // Keep rename input masked when Privacy Mode is active so hidden values never leak.
-    setRenameDraft(maskChatMoneyText(displayTitle, hideBalances));
+    const maskedDraft = maskChatMoneyText(displayTitle, hideBalances);
+    setRenameDraft(maskedDraft);
+    const original = rawById.get(id);
+    const originalDisplay = original ? original.title.trim() || fallbackTitle : displayTitle;
+    setRenameStartedMasked(hideBalances && maskChatMoneyText(originalDisplay, true) !== originalDisplay);
   };
 
   const handleCancelRename = () => {
     setRenamingId(null);
     setRenameDraft('');
+    setRenameStartedMasked(false);
   };
 
   const handleSaveRename = (id: string) => {
-    const trimmed = renameDraft.trim();
-    if (!trimmed) return;
+    if (renamingId !== id || renameSubmittedIdRef.current === id) return;
     const original = rawById.get(id);
-    const originalDisplay = original ? original.title.trim() || fallbackTitle : '';
-    const maskedOriginal = maskChatMoneyText(originalDisplay, hideBalances);
-    // Avoid overwriting a real title with masked bullets if the user submitted unchanged masked text.
-    if (hideBalances && original && trimmed === maskedOriginal && maskedOriginal !== originalDisplay) {
+    if (!original) {
       handleCancelRename();
       return;
     }
-    onRenameConversation(id, trimmed);
-    handleCancelRename();
+    const resolution = resolveChatHistoryRename({
+      draft: renameDraft,
+      originalTitle: original.title,
+      fallbackTitle,
+      hideBalances,
+      startedMasked: renameStartedMasked,
+    });
+    if (resolution.kind === 'ignore') return;
+    if (resolution.kind === 'cancel') {
+      handleCancelRename();
+      return;
+    }
+    renameSubmittedIdRef.current = id;
+    setRenamingId(null);
+    setRenameDraft('');
+    setRenameStartedMasked(false);
+    onRenameConversation(id, resolution.title);
   };
 
   const handleRenameKeyPress = (
@@ -170,6 +258,8 @@ export const AiChatHistorySheet: React.FC<AiChatHistorySheetProps> = ({
   const handleRequestDelete = (id: string) => {
     setRenamingId(null);
     setRenameDraft('');
+    setRenameStartedMasked(false);
+    deleteSubmittedIdRef.current = null;
     setConfirmDeleteId(id);
   };
 
@@ -178,6 +268,8 @@ export const AiChatHistorySheet: React.FC<AiChatHistorySheetProps> = ({
   };
 
   const handleConfirmDelete = (id: string) => {
+    if (confirmDeleteId !== id || deleteSubmittedIdRef.current === id) return;
+    deleteSubmittedIdRef.current = id;
     setConfirmDeleteId(null);
     onDeleteConversation(id);
   };
@@ -185,6 +277,7 @@ export const AiChatHistorySheet: React.FC<AiChatHistorySheetProps> = ({
   const handleNewChat = () => {
     setRenamingId(null);
     setRenameDraft('');
+    setRenameStartedMasked(false);
     setConfirmDeleteId(null);
     onNewConversation();
   };
@@ -259,7 +352,7 @@ export const AiChatHistorySheet: React.FC<AiChatHistorySheetProps> = ({
               <Pressable
                 onPress={() => setSearchQuery('')}
                 accessibilityRole="button"
-                accessibilityLabel={t('aiChatHist.rename_cancel')}
+                accessibilityLabel={t('search.clear')}
                 style={({ pressed }) => [
                   styles.clearSearchButton,
                   { opacity: pressed ? 0.65 : 1 },
@@ -315,11 +408,17 @@ export const AiChatHistorySheet: React.FC<AiChatHistorySheetProps> = ({
                     const isLast = index === section.items.length - 1;
                     const safeTitle = maskChatMoneyText(row.title || fallbackTitle, hideBalances);
                     const safePreview = maskChatMoneyText(row.preview, hideBalances);
-                    const rowA11yLabel = interpolate(t('aiChatHist.a11y_row'), {
-                      title: safeTitle,
-                      bucket: bucketLabel,
-                      count: row.messageCount,
-                    });
+                    const rowA11yLabel =
+                      row.messageCount === 1
+                        ? interpolate(t('aiChatHist.a11y_row_one'), {
+                            title: safeTitle,
+                            bucket: bucketLabel,
+                          })
+                        : interpolate(t('aiChatHist.a11y_row'), {
+                            title: safeTitle,
+                            bucket: bucketLabel,
+                            count: row.messageCount,
+                          });
 
                     return (
                       <View
@@ -628,6 +727,7 @@ const styles = StyleSheet.create({
   },
   sectionList: {
     borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
   rowWrap: {

@@ -1810,6 +1810,7 @@ export const translations = {
     'aiChatHist.undo': 'Desfazer',
     'aiChatHist.history_a11y': 'Abrir histórico de conversas',
     'aiChatHist.a11y_row': '{title}, {bucket}, {count} mensagens',
+    'aiChatHist.a11y_row_one': '{title}, {bucket}, 1 mensagem',
   },
   en: {
     // Tabs
@@ -3618,6 +3619,7 @@ export const translations = {
     'aiChatHist.undo': 'Undo',
     'aiChatHist.history_a11y': 'Open chat history',
     'aiChatHist.a11y_row': '{title}, {bucket}, {count} messages',
+    'aiChatHist.a11y_row_one': '{title}, {bucket}, 1 message',
   },
 } as const;
 
