@@ -33,7 +33,10 @@ export const ReceiptBatchPicker: React.FC<ReceiptBatchPickerProps> = ({
   return (
     <View style={[styles.container, { backgroundColor: colors.surface }]}>
       <View style={styles.header}>
-        <Text style={[styles.title, { color: colors.textPrimary }]}>
+        <Text
+          accessibilityRole="header"
+          style={[styles.title, { color: colors.textPrimary }]}
+        >
           {interpolate(t('menu_ia.receipt_items_title'), { count: items.length })}
         </Text>
         <Pressable
@@ -52,18 +55,31 @@ export const ReceiptBatchPicker: React.FC<ReceiptBatchPickerProps> = ({
       <View style={styles.list}>
         {items.map((item, idx) => {
           const isSelected = idx === selectedIndex;
-          const formattedAmount = formatMoney(item.amount, language);
+          const safeDescription =
+            typeof item.description === 'string' && item.description.trim().length > 0
+              ? item.description.trim()
+              : '—';
+          const safeAmount = Number.isFinite(item.amount) ? item.amount : 0;
+          const installmentCount =
+            typeof item.installments === 'number' && Number.isFinite(item.installments)
+              ? Math.floor(item.installments)
+              : 0;
+          const hasInstallments = installmentCount >= 2;
+          const formattedAmount = formatMoney(safeAmount, language);
+          const rowA11yLabel = hasInstallments
+            ? `${safeDescription}, ${installmentCount}x, ${formattedAmount}`
+            : `${safeDescription}, ${formattedAmount}`;
           return (
             <Pressable
-              key={`${item.description}-${item.amount}-${idx}`}
+              key={`${safeDescription}-${safeAmount}-${idx}`}
               onPress={() => onSelect(item, idx)}
               accessibilityRole="button"
               accessibilityState={{ selected: isSelected }}
-              accessibilityLabel={`${item.description}, ${formattedAmount}`}
+              accessibilityLabel={rowA11yLabel}
               style={({ pressed }) => [
                 styles.row,
                 {
-                  backgroundColor: isSelected ? colors.cardBg : 'transparent',
+                  backgroundColor: isSelected ? colors.brandSoft : 'transparent',
                   opacity: pressed ? 0.78 : 1,
                 },
               ]}
@@ -73,11 +89,11 @@ export const ReceiptBatchPicker: React.FC<ReceiptBatchPickerProps> = ({
                   numberOfLines={1}
                   style={[styles.rowDesc, { color: colors.textPrimary }]}
                 >
-                  {item.description}
+                  {safeDescription}
                 </Text>
-                {item.installments && item.installments >= 2 ? (
+                {hasInstallments ? (
                   <Text style={[styles.rowMeta, { color: colors.textSecondary }]}>
-                    {item.installments}x
+                    {installmentCount}x
                   </Text>
                 ) : null}
               </View>

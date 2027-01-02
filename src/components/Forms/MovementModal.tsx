@@ -203,6 +203,7 @@ export const MovementModal: React.FC<MovementModalProps> = ({
     setRecurringIndefinite: setRepeatIndefinite,
     recurringCount: repeatCount,
     setRecurringCount: setRepeatCount,
+    setIsInstallment,
     installmentCount,
     setInstallmentCount,
     installmentMode,
@@ -271,9 +272,16 @@ export const MovementModal: React.FC<MovementModalProps> = ({
       lastDate: parsedReceipt.dateYmd,
     });
     setPickerDate(toLocalNoonDate(parsedReceipt.dateYmd));
-    if (parsedReceipt.installments && parsedReceipt.installments >= 2) {
+    const rawPastedInstallments =
+      typeof parsedReceipt.installments === 'number' && Number.isFinite(parsedReceipt.installments)
+        ? Math.floor(parsedReceipt.installments)
+        : 0;
+    if (rawPastedInstallments >= 2) {
       setRepeatKind('installment');
-      setInstallmentCount(parsedReceipt.installments);
+      setInstallmentCount(Math.min(60, rawPastedInstallments));
+    } else {
+      setIsInstallment(false);
+      setInstallmentCount(2);
     }
     setVisionItems([]);
     setSelectedVisionIdx(0);
@@ -288,24 +296,38 @@ export const MovementModal: React.FC<MovementModalProps> = ({
         tagKeywords,
         creditCards: cards,
       });
+      const safeDescription =
+        typeof item.description === 'string' ? item.description : '';
+      const safeAmount =
+        typeof item.amount === 'number' && Number.isFinite(item.amount) && item.amount >= 0
+          ? item.amount
+          : 0;
       applyPreset({
         key: `vision-receipt-${index}`,
-        description: item.description,
-        amount: item.amount,
+        description: safeDescription,
+        amount: safeAmount,
         type: resolved.resolvedType,
         tagId: resolved.tagId ?? '',
         cardId: resolved.cardId ?? null,
         count: 1,
         lastDate: item.date,
       });
-      setPickerDate(toLocalNoonDate(item.date));
-      if (item.installments && item.installments >= 2) {
+      if (resolved.resolvedType !== 'credit') {
+        setOpenSection((prev) => (prev === 'card' ? null : prev));
+      }
+      const nextDate = toLocalNoonDate(item.date);
+      if (!Number.isNaN(nextDate.getTime())) {
+        setPickerDate(nextDate);
+      }
+      const rawInstallments =
+        typeof item.installments === 'number' && Number.isFinite(item.installments)
+          ? Math.floor(item.installments)
+          : 0;
+      if (rawInstallments >= 2) {
         setRepeatKind('installment');
-        setInstallmentCount(item.installments);
+        setInstallmentCount(Math.min(60, rawInstallments));
       } else {
-        if (repeatKind === 'installment') {
-          setRepeatKind('none');
-        }
+        setIsInstallment(false);
         setInstallmentCount(2);
       }
       setSelectedVisionIdx(index);
@@ -313,8 +335,8 @@ export const MovementModal: React.FC<MovementModalProps> = ({
     [
       applyPreset,
       cards,
-      repeatKind,
       setInstallmentCount,
+      setIsInstallment,
       setPickerDate,
       setRepeatKind,
       tagKeywords,
