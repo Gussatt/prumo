@@ -20,12 +20,15 @@ import { useRouter } from 'expo-router';
 import {
   ArrowLeft,
   Check,
+  History,
   RotateCcw,
   Send,
   SlidersHorizontal,
+  SquarePen,
   X,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AiChatHistorySheet } from '../src/components/AiChat/AiChatHistorySheet';
 import { PrumoAiAvatar } from '../src/components/ui/PrumoAiAvatar';
 import { ResponsiveModal } from '../src/components/ui/ResponsiveModal';
 import { showToast } from '../src/components/ui/ToastHost';
@@ -57,15 +60,42 @@ import {
   type AiProviderId,
 } from '../src/services/aiProvider';
 import { COLOR_SCHEMES, useAppTheme, type AppColors } from '../src/styles/theme';
-import type {
-  AiAssistantContext,
-  AiAssistantReply,
-  AiSettingChange,
-  AiTransactionDraft,
-  AiTransactionType,
-  BillPaymentCandidate,
-  SafeToSpendSummary,
-  SpendingBreakdownSummary,
+import {
+  AI_CHAT_ACTIVE_ID_CONFIG_KEY,
+  AI_CHAT_HISTORY_CONFIG_KEY,
+  deriveConversationPreview,
+  deriveConversationTitle,
+  listActiveConversations,
+  parseChatHistory,
+  pruneChatHistory,
+  renameConversation,
+  restoreSafeToSpendSummary,
+  softDeleteConversation,
+  stripOwnerOnlyContent,
+  toStoredSafeToSpendSummary,
+  upsertConversation,
+  type StoredAiReply,
+  type StoredChatCardState,
+  type StoredChatConversation,
+  type StoredChatMessage,
+  type StoredChatSettingState,
+  type StoredSimPresetSelection,
+} from '../src/utils/aiChatHistory';
+import {
+  buildChatHistoryRowSummary,
+  maskChatMoneyText,
+  type ChatRecencyBucket,
+} from '../src/utils/aiChatHistoryUi';
+import {
+  simulateTomorrowAfterSpend,
+  type AiAssistantContext,
+  type AiAssistantReply,
+  type AiSettingChange,
+  type AiTransactionDraft,
+  type AiTransactionType,
+  type BillPaymentCandidate,
+  type SafeToSpendSummary,
+  type SpendingBreakdownSummary,
 } from '../src/utils/aiFinanceAssistant';
 import {
   compositeHex,
@@ -76,7 +106,7 @@ import {
   setCompactDaysPreference,
 } from '../src/utils/compactDaysBus';
 import { parseDateKey, toDateKey, toLocalNoonIso } from '../src/utils/dateKey';
-import { formatMonthShort, getDateLocale, MASKED_CURRENCY } from '../src/utils/format';
+import { formatMonthShort, getDateLocale } from '../src/utils/format';
 import { interpolate } from '../src/utils/interpolate';
 import { isPluggyPassportOwner } from '../src/utils/pluggyAccess';
 import {
@@ -132,7 +162,7 @@ interface SettingApplySnapshot {
 
 interface SettingCardState {
   status: 'applied' | 'undone';
-  snapshot: SettingApplySnapshot;
+  snapshot?: SettingApplySnapshot;
 }
 
 function getBillCandidateConfirmationKey(candidate: BillPaymentCandidate): string {
@@ -159,10 +189,17 @@ interface ChatMessage {
   reply?: AiAssistantReply;
   fallbackNotice?: string;
   fallbackReason?: string;
+  createdAt?: string;
 }
 
-const MASK_CURRENCY_IN_TEXT_RE =
-  /-?(?:R\$|US\$|\$|€|£)\s*-?(?:\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d+)?)/g;
+const RECENCY_BUCKET_LABEL_KEYS: Record<ChatRecencyBucket, string> = {
+  today: 'aiChatHist.bucket_today',
+  yesterday: 'aiChatHist.bucket_yesterday',
+  last7d: 'aiChatHist.bucket_last7d',
+  older: 'aiChatHist.bucket_older',
+};
+
+const NEW_CHAT_ACTIVE_ID_SENTINEL = '__new__';
 
 const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
@@ -171,8 +208,157 @@ function isValidHexColor(value: string | null | undefined): value is string {
 }
 
 function maskMoneyInProse(text: string, hideBalances: boolean): string {
-  if (!hideBalances) return text;
-  return text.replace(MASK_CURRENCY_IN_TEXT_RE, MASKED_CURRENCY);
+  return maskChatMoneyText(text, hideBalances);
+}
+
+function toStoredReply(
+  reply: AiAssistantReply,
+  allowBankSnapshot: boolean,
+): StoredAiReply | undefined {
+  if (!allowBankSnapshot && reply.intent === 'bank_snapshot') {
+    return undefined;
+  }
+  const stored: StoredAiReply = {
+    intent: reply.intent,
+    message: reply.message,
+    drafts: reply.drafts,
+    requiresConfirmation: reply.requiresConfirmation,
+  };
+  const safeToSpend = toStoredSafeToSpendSummary(reply.safeToSpend);
+  if (safeToSpend) stored.safeToSpend = safeToSpend;
+  if (reply.spendingBreakdown) stored.spendingBreakdown = reply.spendingBreakdown;
+  if (reply.billMatch) stored.billMatch = reply.billMatch;
+  if (reply.simulation) stored.simulation = reply.simulation;
+  if (reply.settingChanges && reply.settingChanges.length > 0) {
+    stored.settingChanges = reply.settingChanges;
+  }
+  if (allowBankSnapshot) {
+    if (reply.bankSnapshot) stored.bankSnapshot = reply.bankSnapshot;
+    if (reply.bankSnapshotFocus) stored.bankSnapshotFocus = reply.bankSnapshotFocus;
+  }
+  return stored;
+}
+
+function toStoredMessage(
+  msg: ChatMessage,
+  allowBankSnapshot: boolean,
+): StoredChatMessage | null {
+  if (!allowBankSnapshot && msg.reply?.intent === 'bank_snapshot') {
+    return null;
+  }
+  const stored: StoredChatMessage = {
+    id: msg.id,
+    role: msg.role,
+    text: msg.text,
+  };
+  if (msg.reply) {
+    const storedReply = toStoredReply(msg.reply, allowBankSnapshot);
+    if (storedReply) stored.reply = storedReply;
+  }
+  if (msg.fallbackNotice) stored.fallbackNotice = msg.fallbackNotice;
+  if (msg.fallbackReason) stored.fallbackReason = msg.fallbackReason;
+  if (msg.createdAt) stored.createdAt = msg.createdAt;
+  return stored;
+}
+
+function fromStoredReply(
+  stored: StoredAiReply,
+  allowBankSnapshot: boolean,
+): AiAssistantReply {
+  const reply: AiAssistantReply = {
+    intent: stored.intent,
+    message: stored.message,
+    drafts: stored.drafts,
+    requiresConfirmation: stored.requiresConfirmation,
+  };
+  const safeToSpend = restoreSafeToSpendSummary(stored.safeToSpend);
+  if (safeToSpend) reply.safeToSpend = safeToSpend;
+  if (stored.spendingBreakdown) reply.spendingBreakdown = stored.spendingBreakdown;
+  if (stored.billMatch) reply.billMatch = stored.billMatch;
+  if (stored.simulation) reply.simulation = stored.simulation;
+  if (stored.settingChanges && stored.settingChanges.length > 0) {
+    reply.settingChanges = stored.settingChanges;
+  }
+  if (allowBankSnapshot) {
+    if (stored.bankSnapshot) reply.bankSnapshot = stored.bankSnapshot;
+    if (stored.bankSnapshotFocus) reply.bankSnapshotFocus = stored.bankSnapshotFocus;
+  }
+  return reply;
+}
+
+function fromStoredMessage(
+  stored: StoredChatMessage,
+  allowBankSnapshot: boolean,
+): ChatMessage | null {
+  if (!allowBankSnapshot && stored.reply?.intent === 'bank_snapshot') {
+    return null;
+  }
+  const msg: ChatMessage = {
+    id: stored.id,
+    role: stored.role,
+    text: stored.text,
+  };
+  if (stored.reply) {
+    msg.reply = fromStoredReply(stored.reply, allowBankSnapshot);
+  }
+  if (stored.fallbackNotice) msg.fallbackNotice = stored.fallbackNotice;
+  if (stored.fallbackReason) msg.fallbackReason = stored.fallbackReason;
+  if (stored.createdAt) msg.createdAt = stored.createdAt;
+  return msg;
+}
+
+function toStoredCardStates(
+  map: Record<string, CardSaveState>,
+  allowedIds: ReadonlySet<string>,
+): Record<string, StoredChatCardState> | undefined {
+  const out: Record<string, StoredChatCardState> = {};
+  let count = 0;
+  for (const key of Object.keys(map)) {
+    if (!allowedIds.has(key)) continue;
+    const entry = map[key];
+    if (!entry) continue;
+    const stored: StoredChatCardState = {
+      status: entry.status,
+      savedIds: entry.savedIds.slice(),
+    };
+    if (entry.alreadyConfirmed) {
+      stored.alreadyConfirmed = true;
+    }
+    out[key] = stored;
+    count += 1;
+  }
+  return count > 0 ? out : undefined;
+}
+
+function toStoredSettingStates(
+  map: Record<string, SettingCardState>,
+  allowedIds: ReadonlySet<string>,
+): Record<string, StoredChatSettingState> | undefined {
+  const out: Record<string, StoredChatSettingState> = {};
+  let count = 0;
+  for (const key of Object.keys(map)) {
+    if (!allowedIds.has(key)) continue;
+    const entry = map[key];
+    if (!entry) continue;
+    out[key] = { status: entry.status };
+    count += 1;
+  }
+  return count > 0 ? out : undefined;
+}
+
+function filterRecordByIds<T>(
+  map: Record<string, T> | undefined,
+  allowedIds: ReadonlySet<string>,
+): Record<string, T> | undefined {
+  if (!map) return undefined;
+  const out: Record<string, T> = {};
+  let count = 0;
+  for (const key of Object.keys(map)) {
+    if (!allowedIds.has(key)) continue;
+    out[key] = map[key];
+    count += 1;
+  }
+  return count > 0 ? out : undefined;
 }
 
 function formatDraftDate(dateYmd: string, language: Language): string {
@@ -328,6 +514,8 @@ export default function AiChatScreen() {
     }
   }, [rawConfirmedBills, confirmedBills]);
 
+  const rawChatHistory = useConfigValue(AI_CHAT_HISTORY_CONFIG_KEY, '[]');
+
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputText, setInputText] = useState('');
   const [isSending, setIsSending] = useState(false);
@@ -339,6 +527,10 @@ export default function AiChatScreen() {
   >({});
   const [selectedBillIdByMsgId, setSelectedBillIdByMsgId] = useState<Record<string, string>>({});
   const [saveToastClearance, setSaveToastClearance] = useState(false);
+
+  const [conversations, setConversations] = useState<StoredChatConversation[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
 
   const [providerConfig, setProviderConfig] = useState<AiProviderConfig>(
     DEFAULT_AI_PROVIDER_CONFIG,
@@ -360,6 +552,22 @@ export default function AiChatScreen() {
   const actionBusyRef = useRef<Set<string>>(new Set());
   const listRef = useRef<FlatList<ChatMessage>>(null);
   const messagesRef = useRef<ChatMessage[]>(messages);
+  const saveStateByMsgIdRef = useRef<Record<string, CardSaveState>>(saveStateByMsgId);
+  const settingStateByMsgIdRef = useRef<Record<string, SettingCardState>>(settingStateByMsgId);
+  const simSelectionByMsgIdRef = useRef<Record<string, SimPresetSelection>>(simSelectionByMsgId);
+  const selectedBillIdByMsgIdRef = useRef<Record<string, string>>(selectedBillIdByMsgId);
+  const conversationsRef = useRef<StoredChatConversation[]>(conversations);
+  const activeConversationIdRef = useRef<string | null>(activeConversationId);
+  const historyHydratedRef = useRef(false);
+  const historyScopeUserIdRef = useRef<string | null>(user?.id ?? null);
+  const historyScopeOwnerRef = useRef<boolean>(isOwner);
+  const hydrationGenRef = useRef(0);
+  const lastWrittenHistoryRawRef = useRef<string | null>(null);
+  const recentWrittenHistoryRawsRef = useRef<string[]>([]);
+  const inFlightHistoryRawsRef = useRef<Map<string, number>>(new Map());
+  const foreignConfigRowRef = useRef(false);
+  const lastWrittenActiveIdRef = useRef<string | null>(null);
+  const historyWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
   const prevMsgCountRef = useRef(0);
   const pendingToastScrollRef = useRef(false);
   const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -369,6 +577,30 @@ export default function AiChatScreen() {
   useEffect(() => {
     messagesRef.current = messages;
   }, [messages]);
+
+  useEffect(() => {
+    saveStateByMsgIdRef.current = saveStateByMsgId;
+  }, [saveStateByMsgId]);
+
+  useEffect(() => {
+    settingStateByMsgIdRef.current = settingStateByMsgId;
+  }, [settingStateByMsgId]);
+
+  useEffect(() => {
+    simSelectionByMsgIdRef.current = simSelectionByMsgId;
+  }, [simSelectionByMsgId]);
+
+  useEffect(() => {
+    selectedBillIdByMsgIdRef.current = selectedBillIdByMsgId;
+  }, [selectedBillIdByMsgId]);
+
+  useEffect(() => {
+    conversationsRef.current = conversations;
+  }, [conversations]);
+
+  useEffect(() => {
+    activeConversationIdRef.current = activeConversationId;
+  }, [activeConversationId]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -492,8 +724,15 @@ export default function AiChatScreen() {
     }
   }, [router]);
 
+  const openHistorySheet = useCallback(() => {
+    Keyboard.dismiss();
+    setIsSettingsOpen(false);
+    setIsHistoryOpen(true);
+  }, []);
+
   const openSettingsModal = useCallback(() => {
     Keyboard.dismiss();
+    setIsHistoryOpen(false);
     setDraftMode(providerConfig.mode);
     setDraftProvider(providerConfig.provider);
     setDraftModel(providerConfig.model);
@@ -695,16 +934,23 @@ export default function AiChatScreen() {
     }
   }, [saveToastClearance, scrollListToBottom]);
 
-  const handleClearChat = useCallback(() => {
+  const resetChatViewport = useCallback(() => {
     chatEpochRef.current += 1;
     sendInFlightRef.current = false;
     setIsSending(false);
     setMessages([]);
+    messagesRef.current = [];
     setSaveStateByMsgId({});
+    saveStateByMsgIdRef.current = {};
     setSettingStateByMsgId({});
+    settingStateByMsgIdRef.current = {};
     setBusyMsgIds({});
     setSimSelectionByMsgId({});
+    simSelectionByMsgIdRef.current = {};
     setSelectedBillIdByMsgId({});
+    selectedBillIdByMsgIdRef.current = {};
+    setActiveConversationId(null);
+    activeConversationIdRef.current = null;
     setSaveToastClearance(false);
     pendingToastScrollRef.current = false;
     if (scrollTimerRef.current !== null) {
@@ -722,19 +968,605 @@ export default function AiChatScreen() {
     prevMsgCountRef.current = 0;
   }, []);
 
+  const persistActiveId = useCallback(
+    (nextId: string, scopeUserId?: string | null) => {
+      const effectiveUserId = scopeUserId !== undefined ? scopeUserId : (user?.id ?? null);
+      if (historyScopeUserIdRef.current !== effectiveUserId) return;
+      lastWrittenActiveIdRef.current = nextId;
+      void setConfigValue(AI_CHAT_ACTIVE_ID_CONFIG_KEY, nextId, effectiveUserId).catch(() => {});
+    },
+    [user?.id],
+  );
+
+  const persistHistory = useCallback(
+    (
+      nextConversations: StoredChatConversation[],
+      opts?: { sync?: boolean; scopeUserId?: string | null; allowBankSnapshot?: boolean },
+    ): Promise<void> => {
+      const effectiveUserId =
+        opts?.scopeUserId !== undefined ? opts.scopeUserId : (user?.id ?? null);
+      if (
+        !historyHydratedRef.current ||
+        historyScopeUserIdRef.current !== effectiveUserId
+      ) {
+        return Promise.resolve();
+      }
+      const allowBankSnapshot =
+        (opts?.allowBankSnapshot !== undefined ? opts.allowBankSnapshot : isOwner) &&
+        historyScopeOwnerRef.current;
+      const pruned = pruneChatHistory(nextConversations, { allowBankSnapshot });
+      const serialized = JSON.stringify(pruned);
+
+      conversationsRef.current = pruned;
+      setConversations(pruned);
+
+      foreignConfigRowRef.current = false;
+      lastWrittenHistoryRawRef.current = serialized;
+      const recent = recentWrittenHistoryRawsRef.current;
+      recent.push(serialized);
+      if (recent.length > 24) {
+        recent.splice(0, recent.length - 24);
+      }
+      const inFlight = inFlightHistoryRawsRef.current;
+      inFlight.set(serialized, (inFlight.get(serialized) ?? 0) + 1);
+
+      const shouldSync = Boolean(opts?.sync && user);
+      const writePromise = historyWriteQueueRef.current
+        .then(async () => {
+          if (
+            historyScopeUserIdRef.current !== effectiveUserId ||
+            (allowBankSnapshot && !historyScopeOwnerRef.current)
+          ) {
+            return;
+          }
+          await setConfigValue(AI_CHAT_HISTORY_CONFIG_KEY, serialized, effectiveUserId);
+          if (
+            shouldSync &&
+            historyScopeUserIdRef.current === effectiveUserId &&
+            !(allowBankSnapshot && !historyScopeOwnerRef.current)
+          ) {
+            void Promise.resolve(syncNow()).catch(() => {});
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          const remaining = (inFlight.get(serialized) ?? 1) - 1;
+          if (remaining <= 0) {
+            inFlight.delete(serialized);
+          } else {
+            inFlight.set(serialized, remaining);
+          }
+        });
+      historyWriteQueueRef.current = writePromise;
+      return writePromise;
+    },
+    [user, isOwner, syncNow],
+  );
+
+  const persistConversationSnapshot = useCallback(
+    (
+      targetConvId: string,
+      opts?: {
+        messages?: readonly ChatMessage[];
+        cardStates?: Record<string, CardSaveState>;
+        settingStates?: Record<string, SettingCardState>;
+        simPresets?: Record<string, SimPresetSelection>;
+        selectedBillIds?: Record<string, string>;
+        sync?: boolean;
+        scopeUserId?: string | null;
+        allowBankSnapshot?: boolean;
+      },
+    ): Promise<void> => {
+      const effectiveUserId =
+        opts?.scopeUserId !== undefined ? opts.scopeUserId : (user?.id ?? null);
+      if (
+        !historyHydratedRef.current ||
+        historyScopeUserIdRef.current !== effectiveUserId
+      ) {
+        return Promise.resolve();
+      }
+      const allowBankSnapshot =
+        (opts?.allowBankSnapshot !== undefined ? opts.allowBankSnapshot : isOwner) &&
+        historyScopeOwnerRef.current;
+      const liveMessages = opts?.messages ?? messagesRef.current;
+      const liveCardStates = opts?.cardStates ?? saveStateByMsgIdRef.current;
+      const liveSettingStates = opts?.settingStates ?? settingStateByMsgIdRef.current;
+      const liveSimPresets = opts?.simPresets ?? simSelectionByMsgIdRef.current;
+      const liveSelectedBillIds = opts?.selectedBillIds ?? selectedBillIdByMsgIdRef.current;
+
+      const storedMessages: StoredChatMessage[] = [];
+      for (const msg of liveMessages) {
+        const converted = toStoredMessage(msg, allowBankSnapshot);
+        if (converted) storedMessages.push(converted);
+      }
+
+      const allowedIds = new Set(storedMessages.map((m) => m.id));
+      const existing = conversationsRef.current.find(
+        (c) => c.id === targetConvId && !c.deletedAt,
+      );
+      const now = nowIso();
+      const preserveCustomTitle =
+        existing?.customTitle === true && existing.title.trim().length > 0;
+      const title = preserveCustomTitle
+        ? existing.title
+        : deriveConversationTitle(storedMessages) || existing?.title || '';
+
+      const storedCardStates = toStoredCardStates(liveCardStates, allowedIds);
+      const storedSettingStates = toStoredSettingStates(liveSettingStates, allowedIds);
+      const storedSimPresets = filterRecordByIds(
+        liveSimPresets as Record<string, StoredSimPresetSelection>,
+        allowedIds,
+      );
+      const storedSelectedBillIds = filterRecordByIds(liveSelectedBillIds, allowedIds);
+
+      const record: StoredChatConversation = {
+        id: targetConvId,
+        title,
+        preview: deriveConversationPreview(storedMessages),
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+        messageCount: storedMessages.length,
+        messages: storedMessages,
+      };
+      if (preserveCustomTitle) {
+        record.customTitle = true;
+      }
+      if (storedCardStates) record.cardStates = storedCardStates;
+      if (storedSettingStates) record.settingStates = storedSettingStates;
+      if (storedSimPresets) record.simPresets = storedSimPresets;
+      if (storedSelectedBillIds) record.selectedBillIdByMsgId = storedSelectedBillIds;
+
+      const next = upsertConversation(conversationsRef.current, record, { allowBankSnapshot });
+      return persistHistory(next, {
+        sync: opts?.sync ?? false,
+        scopeUserId: effectiveUserId,
+        allowBankSnapshot,
+      });
+    },
+    [user?.id, isOwner, persistHistory],
+  );
+  const persistConversationSnapshotRef = useRef(persistConversationSnapshot);
+  useEffect(() => {
+    persistConversationSnapshotRef.current = persistConversationSnapshot;
+  }, [persistConversationSnapshot]);
+
+  const applyConversationToViewport = useCallback(
+    (conv: StoredChatConversation, allowBankSnapshot: boolean) => {
+      chatEpochRef.current += 1;
+      sendInFlightRef.current = false;
+      setIsSending(false);
+      setBusyMsgIds({});
+      setSaveToastClearance(false);
+      pendingToastScrollRef.current = false;
+      if (scrollTimerRef.current !== null) {
+        clearTimeout(scrollTimerRef.current);
+        scrollTimerRef.current = null;
+      }
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+      if (saveToastTimerRef.current !== null) {
+        clearTimeout(saveToastTimerRef.current);
+        saveToastTimerRef.current = null;
+      }
+
+      const nextMessages: ChatMessage[] = [];
+      for (const storedMsg of conv.messages) {
+        const liveMsg = fromStoredMessage(storedMsg, allowBankSnapshot);
+        if (liveMsg) nextMessages.push(liveMsg);
+      }
+      const allowedIds = new Set(nextMessages.map((m) => m.id));
+
+      const nextCardStates: Record<string, CardSaveState> = {};
+      if (conv.cardStates) {
+        for (const msgId of Object.keys(conv.cardStates)) {
+          if (!allowedIds.has(msgId)) continue;
+          const entry = conv.cardStates[msgId];
+          if (!entry) continue;
+          nextCardStates[msgId] = {
+            status: entry.status,
+            savedIds: entry.savedIds.slice(),
+            ...(entry.alreadyConfirmed ? { alreadyConfirmed: true } : {}),
+          };
+        }
+      }
+
+      const nextSettingStates: Record<string, SettingCardState> = {};
+      if (conv.settingStates) {
+        for (const msgId of Object.keys(conv.settingStates)) {
+          if (!allowedIds.has(msgId)) continue;
+          const entry = conv.settingStates[msgId];
+          if (!entry) continue;
+          // Intentionally omit snapshot on reload; Undo button only shows when live snapshot exists.
+          nextSettingStates[msgId] = { status: entry.status };
+        }
+      }
+
+      const nextSimPresets: Record<string, SimPresetSelection> = {};
+      if (conv.simPresets) {
+        for (const msgId of Object.keys(conv.simPresets)) {
+          if (!allowedIds.has(msgId)) continue;
+          const entry = conv.simPresets[msgId];
+          if (!entry) continue;
+          nextSimPresets[msgId] = { key: entry.key, amount: entry.amount };
+        }
+      }
+
+      const nextSelectedBillIds: Record<string, string> = {};
+      if (conv.selectedBillIdByMsgId) {
+        for (const msgId of Object.keys(conv.selectedBillIdByMsgId)) {
+          if (!allowedIds.has(msgId)) continue;
+          const billId = conv.selectedBillIdByMsgId[msgId];
+          if (typeof billId === 'string' && billId) {
+            nextSelectedBillIds[msgId] = billId;
+          }
+        }
+      }
+
+      messagesRef.current = nextMessages;
+      prevMsgCountRef.current = nextMessages.length;
+      setMessages(nextMessages);
+
+      saveStateByMsgIdRef.current = nextCardStates;
+      setSaveStateByMsgId(nextCardStates);
+
+      settingStateByMsgIdRef.current = nextSettingStates;
+      setSettingStateByMsgId(nextSettingStates);
+
+      simSelectionByMsgIdRef.current = nextSimPresets;
+      setSimSelectionByMsgId(nextSimPresets);
+
+      selectedBillIdByMsgIdRef.current = nextSelectedBillIds;
+      setSelectedBillIdByMsgId(nextSelectedBillIds);
+
+      activeConversationIdRef.current = conv.id;
+      setActiveConversationId(conv.id);
+
+      scrollTimerRef.current = setTimeout(() => {
+        scrollTimerRef.current = null;
+        if (mountedRef.current) {
+          scrollListToBottom(false);
+        }
+      }, 80);
+    },
+    [scrollListToBottom],
+  );
+
   const prevUserIdRef = useRef<string | null>(user?.id ?? null);
   const prevIsOwnerRef = useRef<boolean>(isOwner);
+
+  // Explicit async hydration on mount, user switch, or owner-role transition.
+  // Never writes before hydration completes to avoid clobbering synced history.
   useEffect(() => {
     const nextUserId = user?.id ?? null;
-    if (prevUserIdRef.current !== nextUserId || (prevIsOwnerRef.current && !isOwner)) {
-      handleClearChat();
+    const scopeIsOwner = isOwner;
+    const userChanged = prevUserIdRef.current !== nextUserId;
+    const ownerLost = prevIsOwnerRef.current && !scopeIsOwner;
+
+    if (userChanged || ownerLost) {
+      resetChatViewport();
+      setIsHistoryOpen(false);
+      lastWrittenHistoryRawRef.current = null;
+      recentWrittenHistoryRawsRef.current = [];
+      inFlightHistoryRawsRef.current.clear();
+      lastWrittenActiveIdRef.current = null;
+      if (userChanged) {
+        foreignConfigRowRef.current = false;
+        conversationsRef.current = [];
+        setConversations([]);
+      } else if (ownerLost) {
+        const stripped = pruneChatHistory(conversationsRef.current, {
+          allowBankSnapshot: false,
+        });
+        conversationsRef.current = stripped;
+        setConversations(stripped);
+      }
     }
+
     prevUserIdRef.current = nextUserId;
-    prevIsOwnerRef.current = isOwner;
-  }, [user?.id, isOwner, handleClearChat]);
+    prevIsOwnerRef.current = scopeIsOwner;
+    historyScopeUserIdRef.current = nextUserId;
+    historyScopeOwnerRef.current = scopeIsOwner;
+    historyHydratedRef.current = false;
+    const gen = ++hydrationGenRef.current;
+
+    void (async () => {
+      try {
+        const rows = await db.query<{ key: string; value: string; userId?: string | null }>(
+          'SELECT key, value, user_id FROM config WHERE key IN (?, ?) AND deleted_at IS NULL',
+          [AI_CHAT_HISTORY_CONFIG_KEY, AI_CHAT_ACTIVE_ID_CONFIG_KEY],
+        );
+        if (
+          !mountedRef.current ||
+          gen !== hydrationGenRef.current ||
+          historyScopeUserIdRef.current !== nextUserId
+        ) {
+          return;
+        }
+
+        let historyRaw: string | null = null;
+        let activeIdRaw: string | null = null;
+        let isForeignHistoryRow = false;
+        for (const row of rows) {
+          const rowOwnerMismatch = Boolean(nextUserId && row.userId && row.userId !== nextUserId);
+          if (row.key === AI_CHAT_HISTORY_CONFIG_KEY) {
+            if (rowOwnerMismatch) {
+              isForeignHistoryRow = true;
+            } else {
+              historyRaw = row.value;
+            }
+          } else if (row.key === AI_CHAT_ACTIVE_ID_CONFIG_KEY && !rowOwnerMismatch) {
+            activeIdRaw = row.value;
+          }
+        }
+
+        foreignConfigRowRef.current = isForeignHistoryRow;
+        lastWrittenHistoryRawRef.current = isForeignHistoryRow ? '[]' : (historyRaw ?? '[]');
+        lastWrittenActiveIdRef.current = activeIdRaw ?? '';
+
+        const parsed = isForeignHistoryRow
+          ? []
+          : parseChatHistory(historyRaw, { allowBankSnapshot: scopeIsOwner });
+        const activeList = listActiveConversations(parsed, { allowBankSnapshot: scopeIsOwner }).filter(
+          (c) => c.messageCount > 0,
+        );
+
+        conversationsRef.current = parsed;
+        setConversations(parsed);
+        historyHydratedRef.current = true;
+
+        if (messagesRef.current.length > 0 && activeConversationIdRef.current) {
+          // Flush any message sent before async hydration completed into the hydrated store.
+          persistConversationSnapshotRef.current(activeConversationIdRef.current, {
+            sync: !sendInFlightRef.current,
+            scopeUserId: nextUserId,
+            allowBankSnapshot: scopeIsOwner,
+          });
+        } else if (messagesRef.current.length === 0 && !sendInFlightRef.current) {
+          const trimmedActiveId = (activeIdRaw ?? '').trim();
+          if (trimmedActiveId !== NEW_CHAT_ACTIVE_ID_SENTINEL) {
+            const target =
+              (trimmedActiveId ? activeList.find((c) => c.id === trimmedActiveId) : undefined) ??
+              activeList[0] ??
+              null;
+            if (target) {
+              applyConversationToViewport(target, scopeIsOwner);
+            }
+          }
+        }
+      } catch {
+        if (
+          mountedRef.current &&
+          gen === hydrationGenRef.current &&
+          historyScopeUserIdRef.current === nextUserId
+        ) {
+          historyHydratedRef.current = true;
+        }
+      }
+    })();
+  }, [user?.id, isOwner, resetChatViewport, applyConversationToViewport]);
+
+  // Apply external updates (e.g. cloud sync pull) while ignoring echoes of our own writes.
+  useEffect(() => {
+    if (!historyHydratedRef.current) return;
+    if (foreignConfigRowRef.current) return;
+    const scopeUserId = user?.id ?? null;
+    if (historyScopeUserIdRef.current !== scopeUserId) return;
+    if (
+      lastWrittenHistoryRawRef.current !== null &&
+      rawChatHistory === lastWrittenHistoryRawRef.current
+    ) {
+      return;
+    }
+    if (
+      inFlightHistoryRawsRef.current.has(rawChatHistory) ||
+      recentWrittenHistoryRawsRef.current.includes(rawChatHistory)
+    ) {
+      return;
+    }
+
+    const parsed = parseChatHistory(rawChatHistory, { allowBankSnapshot: isOwner });
+    conversationsRef.current = parsed;
+    setConversations(parsed);
+
+    const currentActiveId = activeConversationIdRef.current;
+    if (currentActiveId) {
+      const activeList = listActiveConversations(parsed, { allowBankSnapshot: isOwner }).filter(
+        (c) => c.messageCount > 0,
+      );
+      const matching = activeList.find((c) => c.id === currentActiveId);
+      if (!matching) {
+        // Active conversation was soft-deleted remotely; reset gracefully without writing a tombstone back.
+        resetChatViewport();
+      }
+    }
+  }, [rawChatHistory, user?.id, isOwner, resetChatViewport]);
+
+  const activeConversations = useMemo(
+    () =>
+      listActiveConversations(conversations, { allowBankSnapshot: isOwner }).filter(
+        (c) => c.messageCount > 0,
+      ),
+    [conversations, isOwner],
+  );
+
+  const recentConversationRows = useMemo(() => {
+    const fallbackTitle = t('aiChatHist.untitled');
+    return activeConversations.slice(0, 3).map((conv) =>
+      buildChatHistoryRowSummary(conv, { hideBalances, fallbackTitle }),
+    );
+  }, [activeConversations, hideBalances, t]);
+
+  const handleStartNewChat = useCallback(() => {
+    Keyboard.dismiss();
+    setIsHistoryOpen(false);
+    resetChatViewport();
+    persistActiveId(NEW_CHAT_ACTIVE_ID_SENTINEL);
+  }, [resetChatViewport, persistActiveId]);
+
+  const handleSelectConversation = useCallback(
+    (id: string) => {
+      Keyboard.dismiss();
+      const target = listActiveConversations(conversationsRef.current, {
+        allowBankSnapshot: isOwner,
+      }).find((c) => c.id === id && c.messageCount > 0);
+      setIsHistoryOpen(false);
+      if (!target) return;
+      if (activeConversationIdRef.current === target.id && messagesRef.current.length > 0) {
+        return;
+      }
+      applyConversationToViewport(target, isOwner);
+      persistActiveId(target.id);
+    },
+    [isOwner, applyConversationToViewport, persistActiveId],
+  );
+
+  const handleRenameConversation = useCallback(
+    (id: string, nextTitle: string) => {
+      const updated = renameConversation(conversationsRef.current, id, nextTitle, nowIso());
+      persistHistory(updated, { sync: true });
+    },
+    [persistHistory],
+  );
+
+  const handleDeleteConversation = useCallback(
+    (id: string) => {
+      const deleteScopeUserId = user?.id ?? null;
+      const deleteIsOwner = isOwner;
+      const snapshotConv = conversationsRef.current.find((c) => c.id === id && !c.deletedAt);
+      if (!snapshotConv) return;
+
+      const wasActive = activeConversationIdRef.current === id;
+      const safeTitle = maskChatMoneyText(
+        snapshotConv.title.trim() || t('aiChatHist.untitled'),
+        hideBalances,
+      );
+      const deleteNow = nowIso();
+      const afterDelete = softDeleteConversation(conversationsRef.current, id, deleteNow);
+      const tombstone = afterDelete.find((c) => c.id === id);
+      const tombstoneMs = tombstone
+        ? Math.max(
+            Date.parse(tombstone.updatedAt) || 0,
+            Date.parse(tombstone.deletedAt ?? '') || 0,
+            Date.now(),
+          )
+        : Date.now();
+
+      // Close sheet so the Undo toast is visible immediately above the chat screen.
+      setIsHistoryOpen(false);
+      persistHistory(afterDelete, {
+        sync: true,
+        scopeUserId: deleteScopeUserId,
+        allowBankSnapshot: deleteIsOwner,
+      });
+      if (wasActive) {
+        resetChatViewport();
+        persistActiveId('', deleteScopeUserId);
+      }
+
+      showToast({
+        message: interpolate(t('aiChatHist.deleted_toast'), { title: safeTitle }),
+        durationMs: 6000,
+        actionLabel: t('aiChatHist.undo'),
+        onAction: () => {
+          if (
+            !mountedRef.current ||
+            !historyHydratedRef.current ||
+            historyScopeUserIdRef.current !== deleteScopeUserId
+          ) {
+            return;
+          }
+          const effectiveAllowBankSnapshot = deleteIsOwner && historyScopeOwnerRef.current;
+          const baseConv = effectiveAllowBankSnapshot
+            ? snapshotConv
+            : stripOwnerOnlyContent(snapshotConv);
+          if (baseConv.messageCount === 0) {
+            return;
+          }
+          const liveEntry = conversationsRef.current.find((c) => c.id === id);
+          const liveEntryMs = liveEntry
+            ? Math.max(
+                Date.parse(liveEntry.updatedAt) || 0,
+                Date.parse(liveEntry.deletedAt ?? '') || 0,
+              )
+            : 0;
+          const restoreMs = Math.min(
+            Math.max(tombstoneMs + 1, liveEntryMs + 1, Date.now()),
+            8_640_000_000_000_000,
+          );
+          const restoreIso = new Date(restoreMs).toISOString();
+          const restoredConv: StoredChatConversation = {
+            ...baseConv,
+            deletedAt: undefined,
+            updatedAt: restoreIso,
+          };
+          const restoredList = upsertConversation(conversationsRef.current, restoredConv, {
+            allowBankSnapshot: effectiveAllowBankSnapshot,
+          });
+          persistHistory(restoredList, {
+            sync: true,
+            scopeUserId: deleteScopeUserId,
+            allowBankSnapshot: effectiveAllowBankSnapshot,
+          });
+          if (wasActive) {
+            applyConversationToViewport(restoredConv, effectiveAllowBankSnapshot);
+            persistActiveId(restoredConv.id, deleteScopeUserId);
+          }
+        },
+      });
+    },
+    [
+      user?.id,
+      isOwner,
+      hideBalances,
+      persistHistory,
+      persistActiveId,
+      resetChatViewport,
+      applyConversationToViewport,
+      t,
+    ],
+  );
+
+  const handleSelectSimPreset = useCallback(
+    (msgId: string, selection: SimPresetSelection) => {
+      const next = {
+        ...simSelectionByMsgIdRef.current,
+        [msgId]: selection,
+      };
+      simSelectionByMsgIdRef.current = next;
+      setSimSelectionByMsgId(next);
+      const targetConvId = activeConversationIdRef.current;
+      if (targetConvId) {
+        persistConversationSnapshot(targetConvId, { simPresets: next, sync: false });
+      }
+    },
+    [persistConversationSnapshot],
+  );
+
+  const handleSelectBillCandidate = useCallback(
+    (msgId: string, candidateId: string) => {
+      const next = {
+        ...selectedBillIdByMsgIdRef.current,
+        [msgId]: candidateId,
+      };
+      selectedBillIdByMsgIdRef.current = next;
+      setSelectedBillIdByMsgId(next);
+      const targetConvId = activeConversationIdRef.current;
+      if (targetConvId) {
+        persistConversationSnapshot(targetConvId, { selectedBillIds: next, sync: false });
+      }
+    },
+    [persistConversationSnapshot],
+  );
 
   const applySettingChanges = useCallback(
-    async (msgId: string, changes: readonly AiSettingChange[]) => {
+    async (
+      msgId: string,
+      changes: readonly AiSettingChange[],
+      targetConvId: string | null,
+      requestEpoch: number,
+    ) => {
       if (changes.length === 0) return;
       const snapshot: SettingApplySnapshot = {};
       let needsDbSync = false;
@@ -795,16 +1627,25 @@ export default function AiChatScreen() {
         );
       }
 
+      if (mountedRef.current && chatEpochRef.current === requestEpoch) {
+        const nextSettingStates: Record<string, SettingCardState> = {
+          ...settingStateByMsgIdRef.current,
+          [msgId]: { status: 'applied', snapshot },
+        };
+        settingStateByMsgIdRef.current = nextSettingStates;
+        setSettingStateByMsgId(nextSettingStates);
+        if (targetConvId && activeConversationIdRef.current === targetConvId) {
+          await persistConversationSnapshot(targetConvId, {
+            settingStates: nextSettingStates,
+            sync: false,
+          });
+        }
+      }
+
       if (needsDbSync && user) {
         void syncNow();
       }
 
-      if (mountedRef.current) {
-        setSettingStateByMsgId((prev) => ({
-          ...prev,
-          [msgId]: { status: 'applied', snapshot },
-        }));
-      }
       showToast({ message: t('aiChat.setting_applied_toast') });
     },
     [
@@ -821,15 +1662,18 @@ export default function AiChatScreen() {
       setColorScheme,
       setLanguage,
       setHideBalances,
+      persistConversationSnapshot,
       t,
     ],
   );
 
   const handleUndoSettings = useCallback(
     async (msgId: string) => {
-      const entry = settingStateByMsgId[msgId];
-      if (!entry || entry.status !== 'applied') return;
+      const entry = settingStateByMsgIdRef.current[msgId];
+      if (!entry || entry.status !== 'applied' || !entry.snapshot) return;
       const snap = entry.snapshot;
+      const requestEpoch = chatEpochRef.current;
+      const targetConvId = activeConversationIdRef.current;
       let needsDbSync = false;
 
       if (snap.prevTheme !== undefined) setTheme(snap.prevTheme);
@@ -849,25 +1693,33 @@ export default function AiChatScreen() {
         await setConfigValue(TAG_BUDGETS_CONFIG_KEY, snap.prevTagBudgetsRaw, user?.id ?? null);
         needsDbSync = true;
       }
+      if (mountedRef.current && chatEpochRef.current === requestEpoch) {
+        const nextSettingStates: Record<string, SettingCardState> = {
+          ...settingStateByMsgIdRef.current,
+          [msgId]: { ...entry, status: 'undone' },
+        };
+        settingStateByMsgIdRef.current = nextSettingStates;
+        setSettingStateByMsgId(nextSettingStates);
+        if (targetConvId && activeConversationIdRef.current === targetConvId) {
+          await persistConversationSnapshot(targetConvId, {
+            settingStates: nextSettingStates,
+            sync: false,
+          });
+        }
+      }
       if (needsDbSync && user) {
         void syncNow();
-      }
-      if (mountedRef.current) {
-        setSettingStateByMsgId((prev) => ({
-          ...prev,
-          [msgId]: { ...entry, status: 'undone' },
-        }));
       }
       showToast({ message: t('aiChat.setting_undone_toast') });
     },
     [
-      settingStateByMsgId,
       setTheme,
       setColorScheme,
       setLanguage,
       setHideBalances,
       user,
       syncNow,
+      persistConversationSnapshot,
       t,
     ],
   );
@@ -879,6 +1731,16 @@ export default function AiChatScreen() {
       if (!trimmed || sendInFlightRef.current) return;
 
       const requestEpoch = chatEpochRef.current;
+      const scopeUserId = user?.id ?? null;
+      const scopeIsOwner = isOwner;
+      let targetConvId = activeConversationIdRef.current;
+      if (!targetConvId) {
+        targetConvId = Crypto.randomUUID();
+        activeConversationIdRef.current = targetConvId;
+        setActiveConversationId(targetConvId);
+        persistActiveId(targetConvId, scopeUserId);
+      }
+
       sendInFlightRef.current = true;
       setIsSending(true);
       if (overrideText === undefined) {
@@ -889,17 +1751,29 @@ export default function AiChatScreen() {
         id: `user-${Crypto.randomUUID()}`,
         role: 'user',
         text: trimmed,
+        createdAt: nowIso(),
       };
 
-      const historySnapshot: AiChatHistoryItem[] = messages
-        .filter((m) => isOwner || (m.reply?.intent !== 'bank_snapshot' && !m.reply?.bankSnapshot))
+      const prevMessages = messagesRef.current;
+      const historySnapshot: AiChatHistoryItem[] = prevMessages
+        .filter(
+          (m) => scopeIsOwner || (m.reply?.intent !== 'bank_snapshot' && !m.reply?.bankSnapshot),
+        )
         .slice(-10)
         .map((m) => ({
           role: m.role,
           content: m.text,
         }));
 
-      setMessages((prev) => [...prev, userMsg]);
+      const withUserMessages = [...prevMessages, userMsg];
+      messagesRef.current = withUserMessages;
+      setMessages(withUserMessages);
+      persistConversationSnapshot(targetConvId, {
+        messages: withUserMessages,
+        sync: false,
+        scopeUserId,
+        allowBankSnapshot: scopeIsOwner,
+      });
 
       try {
         const result = await sendAiChatMessage({
@@ -917,15 +1791,29 @@ export default function AiChatScreen() {
           reply: result.reply,
           fallbackNotice: result.usedFallback ? result.fallbackNotice : undefined,
           fallbackReason: result.usedFallback ? result.fallbackReason : undefined,
+          createdAt: nowIso(),
         };
-        setMessages((prev) => [...prev, assistantMsg]);
+        const withAssistantMessages = [...messagesRef.current, assistantMsg];
+        messagesRef.current = withAssistantMessages;
+        setMessages(withAssistantMessages);
+        persistConversationSnapshot(targetConvId, {
+          messages: withAssistantMessages,
+          sync: true,
+          scopeUserId,
+          allowBankSnapshot: scopeIsOwner,
+        });
 
         if (
           result.reply.intent === 'change_setting' &&
           result.reply.settingChanges &&
           result.reply.settingChanges.length > 0
         ) {
-          void applySettingChanges(assistantId, result.reply.settingChanges);
+          void applySettingChanges(
+            assistantId,
+            result.reply.settingChanges,
+            targetConvId,
+            requestEpoch,
+          );
         }
       } catch {
         if (!mountedRef.current || chatEpochRef.current !== requestEpoch) return;
@@ -933,8 +1821,17 @@ export default function AiChatScreen() {
           id: `assistant-${Crypto.randomUUID()}`,
           role: 'assistant',
           text: t('aiChat.send_error'),
+          createdAt: nowIso(),
         };
-        setMessages((prev) => [...prev, errMsg]);
+        const withErrorMessages = [...messagesRef.current, errMsg];
+        messagesRef.current = withErrorMessages;
+        setMessages(withErrorMessages);
+        persistConversationSnapshot(targetConvId, {
+          messages: withErrorMessages,
+          sync: true,
+          scopeUserId,
+          allowBankSnapshot: scopeIsOwner,
+        });
       } finally {
         if (chatEpochRef.current === requestEpoch) {
           sendInFlightRef.current = false;
@@ -944,7 +1841,16 @@ export default function AiChatScreen() {
         }
       }
     },
-    [inputText, messages, assistantContext, applySettingChanges, isOwner, t],
+    [
+      inputText,
+      user?.id,
+      isOwner,
+      assistantContext,
+      applySettingChanges,
+      persistActiveId,
+      persistConversationSnapshot,
+      t,
+    ],
   );
 
   const handleSaveDrafts = useCallback(
@@ -952,11 +1858,12 @@ export default function AiChatScreen() {
       if (
         drafts.length === 0 ||
         actionBusyRef.current.has(msgId) ||
-        saveStateByMsgId[msgId]?.status === 'saved'
+        saveStateByMsgIdRef.current[msgId]?.status === 'saved'
       ) {
         return;
       }
       const requestEpoch = chatEpochRef.current;
+      const targetConvId = activeConversationIdRef.current;
       actionBusyRef.current.add(msgId);
       setBusyMsgIds((prev) => ({ ...prev, [msgId]: true }));
 
@@ -965,14 +1872,24 @@ export default function AiChatScreen() {
         if (createdIds.length === 0) {
           throw new Error('No transactions persisted');
         }
+        if (mountedRef.current && chatEpochRef.current === requestEpoch) {
+          const nextCardStates: Record<string, CardSaveState> = {
+            ...saveStateByMsgIdRef.current,
+            [msgId]: { status: 'saved', savedIds: createdIds },
+          };
+          saveStateByMsgIdRef.current = nextCardStates;
+          setSaveStateByMsgId(nextCardStates);
+          if (targetConvId && activeConversationIdRef.current === targetConvId) {
+            await persistConversationSnapshot(targetConvId, {
+              cardStates: nextCardStates,
+              sync: false,
+            });
+          }
+        }
         if (user) {
           void syncNow();
         }
         if (!mountedRef.current || chatEpochRef.current !== requestEpoch) return;
-        setSaveStateByMsgId((prev) => ({
-          ...prev,
-          [msgId]: { status: 'saved', savedIds: createdIds },
-        }));
         showToast({ message: t('aiChat.saved_toast') });
         triggerSaveToastClearance(msgId);
       } catch {
@@ -985,20 +1902,21 @@ export default function AiChatScreen() {
         }
       }
     },
-    [saveStateByMsgId, user, syncNow, t, triggerSaveToastClearance],
+    [user, syncNow, t, triggerSaveToastClearance, persistConversationSnapshot],
   );
 
   const handleConfirmBillPaid = useCallback(
     async (msgId: string, candidate: BillPaymentCandidate) => {
       if (
         actionBusyRef.current.has(msgId) ||
-        saveStateByMsgId[msgId]?.status === 'saved'
+        saveStateByMsgIdRef.current[msgId]?.status === 'saved'
       ) {
         return;
       }
 
       const key = getBillCandidateConfirmationKey(candidate);
       const requestEpoch = chatEpochRef.current;
+      const targetConvId = activeConversationIdRef.current;
       actionBusyRef.current.add(msgId);
       setBusyMsgIds((prev) => ({ ...prev, [msgId]: true }));
 
@@ -1012,10 +1930,18 @@ export default function AiChatScreen() {
               const hadKey = Object.prototype.hasOwnProperty.call(prevMap, key);
               if (hadKey) {
                 if (mountedRef.current && chatEpochRef.current === requestEpoch) {
-                  setSaveStateByMsgId((prev) => ({
-                    ...prev,
+                  const nextCardStates: Record<string, CardSaveState> = {
+                    ...saveStateByMsgIdRef.current,
                     [msgId]: { status: 'saved', savedIds: [], alreadyConfirmed: true },
-                  }));
+                  };
+                  saveStateByMsgIdRef.current = nextCardStates;
+                  setSaveStateByMsgId(nextCardStates);
+                  if (targetConvId && activeConversationIdRef.current === targetConvId) {
+                    persistConversationSnapshot(targetConvId, {
+                      cardStates: nextCardStates,
+                      sync: false,
+                    });
+                  }
                   showToast({ message: t('aichat_fix_bill_already_paid') });
                   triggerSaveToastClearance(msgId);
                 }
@@ -1043,14 +1969,9 @@ export default function AiChatScreen() {
                 throw writeErr;
               }
 
-              if (user) {
-                void Promise.resolve(syncNow()).catch(() => {});
-              }
-
               if (mountedRef.current && chatEpochRef.current === requestEpoch) {
-                const billTitle = candidate.title || t('upcoming.untitled_bill');
-                setSaveStateByMsgId((prev) => ({
-                  ...prev,
+                const nextCardStates: Record<string, CardSaveState> = {
+                  ...saveStateByMsgIdRef.current,
                   [msgId]: {
                     status: 'saved',
                     savedIds: [],
@@ -1061,7 +1982,23 @@ export default function AiChatScreen() {
                       hadKey: false,
                     },
                   },
-                }));
+                };
+                saveStateByMsgIdRef.current = nextCardStates;
+                setSaveStateByMsgId(nextCardStates);
+                if (targetConvId && activeConversationIdRef.current === targetConvId) {
+                  await persistConversationSnapshot(targetConvId, {
+                    cardStates: nextCardStates,
+                    sync: false,
+                  });
+                }
+              }
+
+              if (user) {
+                void Promise.resolve(syncNow()).catch(() => {});
+              }
+
+              if (mountedRef.current && chatEpochRef.current === requestEpoch) {
+                const billTitle = candidate.title || t('upcoming.untitled_bill');
                 showToast({
                   message: interpolate(t('upcoming.marked_paid_toast'), { title: billTitle }),
                 });
@@ -1089,18 +2026,19 @@ export default function AiChatScreen() {
         }
       }
     },
-    [saveStateByMsgId, user, syncNow, t, triggerSaveToastClearance],
+    [user, syncNow, t, triggerSaveToastClearance, persistConversationSnapshot],
   );
 
   const handleUndoSaved = useCallback(
     async (msgId: string) => {
-      const current = saveStateByMsgId[msgId];
+      const current = saveStateByMsgIdRef.current[msgId];
       if (!current || current.status !== 'saved') return;
       if (current.alreadyConfirmed) return;
       if (!current.billConfirm && current.savedIds.length === 0) return;
       if (actionBusyRef.current.has(msgId)) return;
 
       const requestEpoch = chatEpochRef.current;
+      const targetConvId = activeConversationIdRef.current;
       actionBusyRef.current.add(msgId);
       setBusyMsgIds((prev) => ({ ...prev, [msgId]: true }));
 
@@ -1137,15 +2075,26 @@ export default function AiChatScreen() {
                   throw writeErr;
                 }
 
+                if (mountedRef.current && chatEpochRef.current === requestEpoch) {
+                  const nextCardStates: Record<string, CardSaveState> = {
+                    ...saveStateByMsgIdRef.current,
+                    [msgId]: { status: 'undone', savedIds: [] },
+                  };
+                  saveStateByMsgIdRef.current = nextCardStates;
+                  setSaveStateByMsgId(nextCardStates);
+                  if (targetConvId && activeConversationIdRef.current === targetConvId) {
+                    await persistConversationSnapshot(targetConvId, {
+                      cardStates: nextCardStates,
+                      sync: false,
+                    });
+                  }
+                }
+
                 if (user) {
                   void Promise.resolve(syncNow()).catch(() => {});
                 }
 
                 if (mountedRef.current && chatEpochRef.current === requestEpoch) {
-                  setSaveStateByMsgId((prev) => ({
-                    ...prev,
-                    [msgId]: { status: 'undone', savedIds: [] },
-                  }));
                   showToast({ message: t('aichat_fix_bill_unconfirmed_toast') });
                 }
                 resolve();
@@ -1166,14 +2115,24 @@ export default function AiChatScreen() {
         }
 
         const deletedIds = await softDeleteActiveTransactions(current.savedIds);
+        if (mountedRef.current && chatEpochRef.current === requestEpoch) {
+          const nextCardStates: Record<string, CardSaveState> = {
+            ...saveStateByMsgIdRef.current,
+            [msgId]: { status: 'undone', savedIds: [] },
+          };
+          saveStateByMsgIdRef.current = nextCardStates;
+          setSaveStateByMsgId(nextCardStates);
+          if (targetConvId && activeConversationIdRef.current === targetConvId) {
+            await persistConversationSnapshot(targetConvId, {
+              cardStates: nextCardStates,
+              sync: false,
+            });
+          }
+        }
         if (deletedIds.length > 0 && user) {
           void syncNow();
         }
         if (!mountedRef.current || chatEpochRef.current !== requestEpoch) return;
-        setSaveStateByMsgId((prev) => ({
-          ...prev,
-          [msgId]: { status: 'undone', savedIds: [] },
-        }));
         showToast({ message: t('aiChat.undone_toast') });
       } catch {
         if (!mountedRef.current || chatEpochRef.current !== requestEpoch) return;
@@ -1185,7 +2144,7 @@ export default function AiChatScreen() {
         }
       }
     },
-    [saveStateByMsgId, user, syncNow, t],
+    [user, syncNow, t, persistConversationSnapshot],
   );
 
   const handleContentSizeChange = useCallback(() => {
@@ -1334,28 +2293,37 @@ export default function AiChatScreen() {
 
         <View style={styles.cardActionRow}>
           {isSaved ? (
-            <Pressable
-              onPress={() => void handleUndoSaved(msgId)}
-              disabled={isBusy}
-              accessibilityRole="button"
-              accessibilityLabel={t('aiChat.undo')}
-              style={({ pressed, hovered }: WebPressableState) => [
-                styles.secondaryActionBtn,
-                {
-                  backgroundColor: hovered ? colors.bg : colors.surface,
-                  opacity: isBusy ? 0.55 : pressed ? 0.78 : 1,
-                },
-              ]}
-            >
-              {isBusy ? (
-                <ActivityIndicator size="small" color={colors.textPrimary} />
-              ) : (
-                <RotateCcw size={15} color={colors.textPrimary} />
-              )}
-              <Text style={[styles.secondaryActionBtnText, { color: colors.textPrimary }]}>
-                {isBusy ? t('aiChat.undoing') : t('aiChat.undo')}
-              </Text>
-            </Pressable>
+            saveState.savedIds.length > 0 ? (
+              <Pressable
+                onPress={() => void handleUndoSaved(msgId)}
+                disabled={isBusy}
+                accessibilityRole="button"
+                accessibilityLabel={t('aiChat.undo')}
+                style={({ pressed, hovered }: WebPressableState) => [
+                  styles.secondaryActionBtn,
+                  {
+                    backgroundColor: hovered ? colors.bg : colors.surface,
+                    opacity: isBusy ? 0.55 : pressed ? 0.78 : 1,
+                  },
+                ]}
+              >
+                {isBusy ? (
+                  <ActivityIndicator size="small" color={colors.textPrimary} />
+                ) : (
+                  <RotateCcw size={15} color={colors.textPrimary} />
+                )}
+                <Text style={[styles.secondaryActionBtnText, { color: colors.textPrimary }]}>
+                  {isBusy ? t('aiChat.undoing') : t('aiChat.undo')}
+                </Text>
+              </Pressable>
+            ) : (
+              <View style={[styles.secondaryActionBtn, { backgroundColor: savedBg }]}>
+                <Check size={15} color={savedFg} strokeWidth={2.4} />
+                <Text style={[styles.secondaryActionBtnText, { color: savedFg }]}>
+                  {t('aiChat.saved_badge')}
+                </Text>
+              </View>
+            )
           ) : (
             <Pressable
               onPress={() => void handleSaveDrafts(msgId, drafts)}
@@ -1415,7 +2383,10 @@ export default function AiChatScreen() {
       Number.isFinite(activeSelection.amount) && activeSelection.amount >= 0
         ? activeSelection.amount
         : 0;
-    const sim = summary.simulateTomorrowAfterSpend(safeSelectedAmount);
+    const sim =
+      typeof summary.simulateTomorrowAfterSpend === 'function'
+        ? summary.simulateTomorrowAfterSpend(safeSelectedAmount)
+        : simulateTomorrowAfterSpend(safeSelectedAmount, summary);
 
     const statusAccent =
       summary.status === 'over'
@@ -1517,10 +2488,7 @@ export default function AiChatScreen() {
                 <Pressable
                   key={preset.key}
                   onPress={() =>
-                    setSimSelectionByMsgId((prev) => ({
-                      ...prev,
-                      [msg.id]: { key: preset.key, amount: preset.amount },
-                    }))
+                    handleSelectSimPreset(msg.id, { key: preset.key, amount: preset.amount })
                   }
                   accessibilityRole="button"
                   accessibilityState={{ selected }}
@@ -1860,11 +2828,14 @@ export default function AiChatScreen() {
         ) : null}
 
         <View style={styles.cardActionRow}>
-          {isActiveAlreadyConfirmed ? (
+          {isActiveAlreadyConfirmed ||
+          (isSaved && !saveState.billConfirm && saveState.savedIds.length === 0) ? (
             <View style={[styles.secondaryActionBtn, { backgroundColor: savedBg }]}>
               <Check size={15} color={savedFg} strokeWidth={2.4} />
               <Text style={[styles.secondaryActionBtnText, { color: savedFg }]}>
-                {t('aichat_fix_bill_already_paid')}
+                {isActiveAlreadyConfirmed
+                  ? t('aichat_fix_bill_already_paid')
+                  : t('aiChat.saved_badge')}
               </Text>
             </View>
           ) : isSaved ? (
@@ -1931,9 +2902,7 @@ export default function AiChatScreen() {
                 <Pressable
                   key={cand.id}
                   disabled={isSaved || isBusy}
-                  onPress={() =>
-                    setSelectedBillIdByMsgId((prev) => ({ ...prev, [msgId]: cand.id }))
-                  }
+                  onPress={() => handleSelectBillCandidate(msgId, cand.id)}
                   accessibilityRole="button"
                   accessibilityState={{ selected: false }}
                   style={({ pressed }: WebPressableState) => [
@@ -2525,7 +3494,7 @@ export default function AiChatScreen() {
                 </View>
               ))}
             </View>
-            {!isUndone && state?.status === 'applied' ? (
+            {!isUndone && state?.status === 'applied' && Boolean(state.snapshot) ? (
               <Pressable
                 onPress={() => void handleUndoSettings(msgId)}
                 accessibilityRole="button"
@@ -2630,11 +3599,21 @@ export default function AiChatScreen() {
       handleConfirmBillPaid,
       handleUndoSaved,
       handleUndoSettings,
+      handleSelectSimPreset,
+      handleSelectBillCandidate,
       t,
     ],
   );
 
   const isOfflineMode = draftMode === 'offline' || draftProvider === 'offline';
+  const historyBadgeBg = compositeHex(colors.brand, colors.bg, isDark ? 0.22 : 0.14);
+  const historyBadgeFg = ensureBadgeTextTone(colors.brandText, historyBadgeBg, isDark);
+  const historyCountLabel =
+    activeConversations.length > 99 ? '99+' : String(activeConversations.length);
+  const historyA11yLabel =
+    activeConversations.length > 0
+      ? `${t('aiChatHist.history_a11y')} (${historyCountLabel})`
+      : t('aiChatHist.history_a11y');
 
   return (
     <View style={[styles.root, { backgroundColor: colors.bg, paddingTop: insets.top }]}>
@@ -2662,7 +3641,7 @@ export default function AiChatScreen() {
           </Pressable>
 
           <View style={styles.headerTitleRow}>
-            <PrumoAiAvatar size={32} animated />
+            {!isCompact ? <PrumoAiAvatar size={32} animated /> : null}
             <View style={styles.headerTitleCol}>
               <Text
                 style={[styles.headerTitle, { color: colors.textPrimary }]}
@@ -2687,11 +3666,11 @@ export default function AiChatScreen() {
           </View>
 
           <View style={styles.headerRight}>
-            {messages.length > 0 ? (
+            {messages.length > 0 && !isCompact ? (
               <Pressable
-                onPress={handleClearChat}
+                onPress={handleStartNewChat}
                 accessibilityRole="button"
-                accessibilityLabel={t('aiChat.clear_a11y')}
+                accessibilityLabel={t('aiChatHist.new_chat')}
                 style={({ pressed, hovered }: WebPressableState) => [
                   styles.headerIconBtn,
                   {
@@ -2700,9 +3679,37 @@ export default function AiChatScreen() {
                   },
                 ]}
               >
-                <RotateCcw size={18} color={colors.textSecondary} />
+                <SquarePen size={18} color={colors.textSecondary} />
               </Pressable>
             ) : null}
+
+            <Pressable
+              onPress={openHistorySheet}
+              accessibilityRole="button"
+              accessibilityLabel={historyA11yLabel}
+              style={({ pressed, hovered }: WebPressableState) => [
+                styles.headerIconBtn,
+                {
+                  backgroundColor: hovered ? colors.surface : 'transparent',
+                  opacity: pressed ? 0.65 : 1,
+                },
+              ]}
+            >
+              <History size={19} color={colors.textPrimary} />
+              {activeConversations.length > 0 ? (
+                <View
+                  style={[
+                    styles.historyCountBadge,
+                    { backgroundColor: historyBadgeBg },
+                  ]}
+                  importantForAccessibility="no-hide-descendants"
+                >
+                  <Text style={[styles.historyCountBadgeText, { color: historyBadgeFg }]}>
+                    {historyCountLabel}
+                  </Text>
+                </View>
+              ) : null}
+            </Pressable>
 
             <Pressable
               onPress={openSettingsModal}
@@ -2751,6 +3758,103 @@ export default function AiChatScreen() {
                 {t('aiChat.empty_subtitle')}
               </Text>
             </View>
+
+            {recentConversationRows.length > 0 ? (
+              <View style={styles.recentSection}>
+                <View style={styles.recentHeaderRow}>
+                  <Text style={[styles.starterLabel, { color: colors.textMuted }]}>
+                    {t('aiChatHist.recent_heading')}
+                  </Text>
+                  <Pressable
+                    onPress={openHistorySheet}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('aiChatHist.view_all')}
+                    style={({ pressed }: WebPressableState) => [
+                      styles.recentViewAllBtn,
+                      { opacity: pressed ? 0.65 : 1 },
+                    ]}
+                  >
+                    <Text style={[styles.recentViewAllText, { color: colors.brandText }]}>
+                      {t('aiChatHist.view_all')}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                <View style={[styles.recentCard, { backgroundColor: colors.cardBg }]}>
+                  {recentConversationRows.map((row, idx) => {
+                    const bucketLabel = t(RECENCY_BUCKET_LABEL_KEYS[row.bucket]);
+                    const safeTitle = maskChatMoneyText(
+                      row.title || t('aiChatHist.untitled'),
+                      hideBalances,
+                    );
+                    const safePreview = maskChatMoneyText(row.preview, hideBalances);
+                    const rowA11yLabel =
+                      row.messageCount === 1
+                        ? interpolate(t('aiChatHist.a11y_row_one'), {
+                            title: safeTitle,
+                            bucket: bucketLabel,
+                          })
+                        : interpolate(t('aiChatHist.a11y_row'), {
+                            title: safeTitle,
+                            bucket: bucketLabel,
+                            count: row.messageCount,
+                          });
+                    const countText =
+                      row.messageCount === 1
+                        ? t('aiChatHist.msg_count_one')
+                        : interpolate(t('aiChatHist.msg_count_many'), {
+                            count: row.messageCount,
+                          });
+
+                    return (
+                      <Pressable
+                        key={row.id}
+                        onPress={() => handleSelectConversation(row.id)}
+                        accessibilityRole="button"
+                        accessibilityLabel={rowA11yLabel}
+                        style={({ pressed, hovered }: WebPressableState) => [
+                          styles.recentRow,
+                          idx > 0 && {
+                            borderTopWidth: StyleSheet.hairlineWidth,
+                            borderTopColor: colors.border,
+                          },
+                          {
+                            backgroundColor: hovered ? colors.surface : 'transparent',
+                            opacity: pressed ? 0.72 : 1,
+                          },
+                        ]}
+                      >
+                        <View style={styles.recentRowTop}>
+                          <Text
+                            style={[styles.recentRowTitle, { color: colors.textPrimary }]}
+                            numberOfLines={1}
+                          >
+                            {safeTitle}
+                          </Text>
+                          <Text
+                            style={[styles.recentRowBucket, { color: colors.textMuted }]}
+                            numberOfLines={1}
+                          >
+                            {bucketLabel}
+                          </Text>
+                        </View>
+                        {safePreview.length > 0 ? (
+                          <Text
+                            style={[styles.recentRowPreview, { color: colors.textSecondary }]}
+                            numberOfLines={1}
+                          >
+                            {safePreview}
+                          </Text>
+                        ) : null}
+                        <Text style={[styles.recentRowMeta, { color: colors.textMuted }]}>
+                          {countText}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            ) : null}
 
             <View style={styles.starterSection}>
               <Text style={[styles.starterLabel, { color: colors.textMuted }]}>
@@ -3131,6 +4235,18 @@ export default function AiChatScreen() {
           </View>
         </ScrollView>
       </ResponsiveModal>
+
+      {/* Chat History Sheet */}
+      <AiChatHistorySheet
+        visible={isHistoryOpen && !isSettingsOpen}
+        onClose={() => setIsHistoryOpen(false)}
+        conversations={activeConversations}
+        activeConversationId={activeConversationId}
+        onSelectConversation={handleSelectConversation}
+        onNewConversation={handleStartNewChat}
+        onRenameConversation={handleRenameConversation}
+        onDeleteConversation={handleDeleteConversation}
+      />
     </View>
   );
 }
@@ -3152,12 +4268,30 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   headerIconBtn: {
+    position: 'relative',
     width: 44,
     height: 44,
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
+  },
+  historyCountBadge: {
+    position: 'absolute',
+    top: 4,
+    right: 3,
+    minWidth: 16,
+    height: 16,
+    paddingHorizontal: 4,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  historyCountBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    lineHeight: 12,
+    fontVariant: ['tabular-nums'],
   },
   headerTitleRow: {
     flex: 1,
@@ -3256,6 +4390,64 @@ const styles = StyleSheet.create({
   emptySubtitle: {
     fontSize: 14,
     lineHeight: 20,
+  },
+  recentSection: {
+    gap: 8,
+  },
+  recentHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingRight: 4,
+  },
+  recentViewAllBtn: {
+    minHeight: 44,
+    paddingHorizontal: 8,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  recentViewAllText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  recentCard: {
+    borderRadius: 16,
+    overflow: 'hidden',
+  },
+  recentRow: {
+    minHeight: 52,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    gap: 3,
+    justifyContent: 'center',
+  },
+  recentRowTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  recentRowTitle: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 14,
+    fontWeight: '600',
+    lineHeight: 19,
+  },
+  recentRowBucket: {
+    fontSize: 12,
+    fontWeight: '500',
+    flexShrink: 0,
+  },
+  recentRowPreview: {
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  recentRowMeta: {
+    fontSize: 12,
+    lineHeight: 16,
+    fontVariant: ['tabular-nums'],
   },
   starterSection: {
     gap: 10,
