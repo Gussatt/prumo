@@ -6,6 +6,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -26,10 +27,11 @@ import {
   Lock,
   Plus,
   RefreshCw,
+  Repeat,
   ShieldCheck,
   Trash2,
 } from 'lucide-react-native';
-import { db, setConfigValue } from '../src/db/db';
+import { db, nowIso, setConfigValue } from '../src/db/db';
 import { useAppTheme } from '../src/styles/theme';
 import { useAuth } from '../src/context/AuthContext';
 import { useFinanceData } from '../src/context/FinanceDataContext';
@@ -56,6 +58,15 @@ import {
   type PluggyFetchedAccountBundle as FetchedAccountBundle,
   type PluggySmartPreviewItem as SmartPreviewItem,
 } from '../src/utils/pluggyAutoImport';
+import {
+  PLUGGY_AUTO_SYNC_ENABLED_KEY,
+  PLUGGY_AUTO_SYNC_LAST_AT_KEY,
+  parsePluggyAutoSyncEnabled,
+} from '../src/utils/pluggyAutoSync';
+import type {
+  DetectedRecurringBillSummary,
+  RecurringBillCategory,
+} from '../src/utils/recurringBillClassifier';
 import {
   MAX_PLUGGY_ITEMS,
   PLUGGY_SYNC_RANGE_OPTIONS,
@@ -148,6 +159,9 @@ export default function PluggyPassportScreen() {
   const [serverConfigured, setServerConfigured] = useState<boolean | null>(null);
   const [serverDefaultItemIds, setServerDefaultItemIds] = useState<string[]>([]);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [autoSyncEnabled, setAutoSyncEnabled] = useState(true);
+  const [connectionsOpen, setConnectionsOpen] = useState(false);
+  const [activatingRecurringKey, setActivatingRecurringKey] = useState<string | null>(null);
 
   const [storedItems, setStoredItems] = useState<StoredPluggyItem[]>([]);
   const [itemIdInput, setItemIdInput] = useState('');
@@ -276,16 +290,22 @@ export default function PluggyPassportScreen() {
     let cancelled = false;
     (async () => {
       try {
-        const [localItems, refs, snapRows] = await Promise.all([
+        const [localItems, refs, snapRows, autoCfgRows] = await Promise.all([
           loadStoredPluggyItems(),
           loadImportedStatementRefs(),
           db.query<{ value: string }>(
             'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
             [PLUGGY_ACCOUNTS_SNAPSHOT_CONFIG_KEY],
           ),
+          db.query<{ value: string }>(
+            'SELECT value FROM config WHERE key = ? AND deleted_at IS NULL',
+            [PLUGGY_AUTO_SYNC_ENABLED_KEY],
+          ),
         ]);
         if (!cancelled) {
           setStoredItems(localItems);
+          setConnectionsOpen(localItems.length === 0);
+          setAutoSyncEnabled(parsePluggyAutoSyncEnabled(autoCfgRows[0]?.value));
           setKnownRefs(refs);
           const parsedSnap = parsePluggyAccountsSnapshot(snapRows[0]?.value);
           if (parsedSnap) {
@@ -326,11 +346,6 @@ export default function PluggyPassportScreen() {
     [accounts, syncedItems],
   );
 
-  const duplicateItemSet = useMemo(
-    () => new Set(duplicateInfo.duplicateItemIds.map((id) => id.toLowerCase())),
-    [duplicateInfo.duplicateItemIds],
-  );
-
   const inferredBankByItemId = useMemo(() => {
     const map = new Map<string, string>();
     for (const entry of storedItems) {
@@ -341,11 +356,6 @@ export default function PluggyPassportScreen() {
     }
     return map;
   }, [accounts, storedItems, syncedItems]);
-
-  const nonDuplicateAccounts = useMemo(
-    () => accounts.filter((acc) => !duplicateItemSet.has(acc.itemId.toLowerCase())),
-    [accounts, duplicateItemSet],
-  );
 
   const activeTotals = useMemo(() => {
     if (snapshot) return snapshot;
@@ -558,6 +568,7 @@ export default function PluggyPassportScreen() {
           });
           const selectedToImport = autoPreview.items.filter((row) => row.selected);
           await commitSelectedPreviewRows(selectedToImport, true);
+          await setConfigValue(PLUGGY_AUTO_SYNC_LAST_AT_KEY, new Date().toISOString(), null);
         }
       } catch (err) {
         if (mountedRef.current && isOwnerRef.current) {
@@ -877,6 +888,54 @@ export default function PluggyPassportScreen() {
     await commitSelectedPreviewRows(selectedRows, false);
   }, [commitSelectedPreviewRows, previewItems]);
 
+  const handleToggleAutoSync = useCallback(async (nextValue: boolean) => {
+    setAutoSyncEnabled(nextValue);
+    try {
+      await setConfigValue(PLUGGY_AUTO_SYNC_ENABLED_KEY, nextValue ? '1' : '0');
+    } catch {
+      // Ignore non-fatal config write errors.
+    }
+  }, []);
+
+  const formatBillCategory = useCallback(
+    (category: RecurringBillCategory): string => t(`pluggy_auto.cat_${category}`),
+    [t],
+  );
+
+  const handleActivateRecurringBill = useCallback(
+    async (bill: DetectedRecurringBillSummary) => {
+      if (!bill.latestTxId || activatingRecurringKey) return;
+      setActivatingRecurringKey(bill.merchantKey);
+      try {
+        const now = nowIso();
+        await db.exec(
+          `UPDATE transactions
+           SET is_recurring = 1,
+               recurring_frequency = 'monthly',
+               recurring_indefinite = 1,
+               type = CASE WHEN type = 'daily' THEN 'expense' ELSE type END,
+               updated_at = ?
+           WHERE id = ? AND deleted_at IS NULL`,
+          [now, bill.latestTxId],
+        );
+        if (user) void syncNow();
+        showToast({
+          message: interpolate(t('pluggy_auto.recurring_activated_toast'), {
+            name: bill.label,
+          }),
+          durationMs: 4500,
+        });
+      } catch {
+        showToast({ message: t('common.error') });
+      } finally {
+        if (mountedRef.current) {
+          setActivatingRecurringKey(null);
+        }
+      }
+    },
+    [activatingRecurringKey, syncNow, t, user],
+  );
+
   // Strict owner gate before rendering any private UI.
   if (authLoading) {
     return (
@@ -1046,123 +1105,319 @@ export default function PluggyPassportScreen() {
           ) : null}
         </View>
 
-        {/* Deduplicated Balance Summary & 1-Tap Batch Sync */}
-        {activeTotals && accounts.length > 0 ? (
-          <View style={[styles.card, { backgroundColor: colors.cardBg, borderColor: colors.border }]}>
-            <View style={styles.rowBetween}>
+        {/* Automatic Open Finance Hub: Auto-Sync Toggle, Live Totals, Range Picker & 1-Tap Full Sync */}
+        <View style={[styles.card, { backgroundColor: colors.cardBg, borderColor: colors.border }]}>
+          <View style={styles.autoSyncHeader}>
+            <View style={{ flex: 1, minWidth: 0 }}>
               <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
-                {t('pluggy_smart.totals_dedup_note')}
+                {t('pluggy_auto.hub_title')}
               </Text>
-              {isShowingCachedSnapshot ? (
-                <View
-                  style={[
-                    styles.pill,
-                    {
-                      backgroundColor: hexToRgba(warnBase, 0.14),
-                      borderColor: hexToRgba(warnBase, 0.35),
-                    },
-                  ]}
-                >
-                  <Text style={[styles.pillText, { color: warnPillColor }]}>
-                    {t('pluggy_smart.cached_snapshot_badge')}
-                  </Text>
-                </View>
+              <Text style={[styles.helperText, { color: colors.textSecondary, marginTop: 2 }]}>
+                {t('pluggy_auto.hub_sub')}
+              </Text>
+              {lastSyncedAt ? (
+                <Text style={[styles.metaText, { color: colors.textMuted, marginTop: 4 }]}>
+                  {interpolate(t('pluggy_auto.last_sync'), {
+                    time: formatSyncTime(lastSyncedAt, language),
+                  })}
+                </Text>
               ) : null}
             </View>
+            <Switch
+              value={autoSyncEnabled}
+              onValueChange={(next) => void handleToggleAutoSync(next)}
+              trackColor={{ false: colors.border, true: colors.brand }}
+              thumbColor="#FFFFFF"
+              accessibilityLabel={t('pluggy_auto.hub_title')}
+            />
+          </View>
 
-            <View style={styles.totalsGrid}>
-              <View style={[styles.totalBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-                <Text style={[styles.metaText, { color: colors.textSecondary }]}>
-                  {t('pluggy_smart.totals_bank')}
+          {activeTotals && accounts.length > 0 ? (
+            <>
+              <View style={[styles.rowBetween, { marginTop: 12 }]}>
+                <Text style={[styles.metaText, { color: colors.textSecondary, fontWeight: '600' }]}>
+                  {t('pluggy_smart.totals_dedup_note')}
                 </Text>
-                <Text
-                  style={[styles.totalValue, { color: colors.textPrimary }]}
-                  accessibilityLabel={`${t('pluggy_smart.totals_bank')}, ${formatMoney(activeTotals.totalBankBalance, language)}`}
-                >
-                  {formatMoney(activeTotals.totalBankBalance, language)}
-                </Text>
+                {isShowingCachedSnapshot ? (
+                  <View
+                    style={[
+                      styles.pill,
+                      {
+                        backgroundColor: hexToRgba(warnBase, 0.14),
+                        borderColor: hexToRgba(warnBase, 0.35),
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.pillText, { color: warnPillColor }]}>
+                      {t('pluggy_smart.cached_snapshot_badge')}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
-              <View style={[styles.totalBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-                <Text style={[styles.metaText, { color: colors.textSecondary }]}>
-                  {t('pluggy_smart.totals_credit_owed')}
-                </Text>
-                <Text
-                  style={[styles.totalValue, { color: colors.textPrimary }]}
-                  accessibilityLabel={`${t('pluggy_smart.totals_credit_owed')}, ${formatMoney(activeTotals.totalCreditBalance, language)}`}
-                >
-                  {formatMoney(activeTotals.totalCreditBalance, language)}
-                </Text>
+
+              <View style={styles.totalsGrid}>
+                <View style={[styles.totalBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                  <Text style={[styles.metaText, { color: colors.textSecondary }]}>
+                    {t('pluggy_smart.totals_bank')}
+                  </Text>
+                  <Text
+                    style={[styles.totalValue, { color: colors.textPrimary }]}
+                    accessibilityLabel={`${t('pluggy_smart.totals_bank')}, ${formatMoney(activeTotals.totalBankBalance, language)}`}
+                  >
+                    {formatMoney(activeTotals.totalBankBalance, language)}
+                  </Text>
+                </View>
+                <View style={[styles.totalBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                  <Text style={[styles.metaText, { color: colors.textSecondary }]}>
+                    {t('pluggy_smart.totals_credit_owed')}
+                  </Text>
+                  <Text
+                    style={[styles.totalValue, { color: colors.textPrimary }]}
+                    accessibilityLabel={`${t('pluggy_smart.totals_credit_owed')}, ${formatMoney(activeTotals.totalCreditBalance, language)}`}
+                  >
+                    {formatMoney(activeTotals.totalCreditBalance, language)}
+                  </Text>
+                </View>
+                <View style={[styles.totalBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                  <Text style={[styles.metaText, { color: colors.textSecondary }]}>
+                    {t('pluggy_smart.totals_credit_limit')}
+                  </Text>
+                  <Text
+                    style={[styles.totalValue, { color: hideBalances ? colors.textPrimary : okColor }]}
+                    accessibilityLabel={`${t('pluggy_smart.totals_credit_limit')}, ${formatMoney(activeTotals.totalAvailableCreditLimit, language)}`}
+                  >
+                    {formatMoney(activeTotals.totalAvailableCreditLimit, language)}
+                  </Text>
+                </View>
               </View>
-              <View style={[styles.totalBox, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-                <Text style={[styles.metaText, { color: colors.textSecondary }]}>
-                  {t('pluggy_smart.totals_credit_limit')}
-                </Text>
-                <Text
-                  style={[styles.totalValue, { color: hideBalances ? colors.textPrimary : okColor }]}
-                  accessibilityLabel={`${t('pluggy_smart.totals_credit_limit')}, ${formatMoney(activeTotals.totalAvailableCreditLimit, language)}`}
-                >
-                  {formatMoney(activeTotals.totalAvailableCreditLimit, language)}
+            </>
+          ) : null}
+
+          <View style={styles.quickRangeWrap}>
+            <Text style={[styles.metaText, { color: colors.textSecondary }]}>
+              {t('pluggy_auto.range_label')}
+            </Text>
+            <View style={styles.chipRow}>
+              {PLUGGY_SYNC_RANGE_OPTIONS.map((days) => {
+                const active = rangeDays === days;
+                return (
+                  <Pressable
+                    key={`hub-range-${days}`}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    onPress={() => setRangeDays(days)}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: active ? colors.brandSoft : colors.surface,
+                        borderColor: active ? colors.brand : colors.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        { color: active ? colors.brandText : colors.textSecondary },
+                      ]}
+                    >
+                      {days}d
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
+          <Pressable
+            accessibilityRole="button"
+            disabled={
+              isSyncing ||
+              isBatchFetching ||
+              isFetchingTx ||
+              serverConfigured === false ||
+              (storedItems.length === 0 && serverDefaultItemIds.length === 0)
+            }
+            onPress={() => {
+              if (storedItems.length === 0 && serverDefaultItemIds.length > 0) {
+                void handleUseServerItems();
+              } else {
+                void handleSyncAll(undefined, { autoImportTransactions: true });
+              }
+            }}
+            style={[
+              styles.primaryBtn,
+              {
+                backgroundColor: colors.brand,
+                marginTop: 12,
+                opacity:
+                  isSyncing ||
+                  isBatchFetching ||
+                  isFetchingTx ||
+                  serverConfigured === false ||
+                  (storedItems.length === 0 && serverDefaultItemIds.length === 0)
+                    ? 0.5
+                    : 1,
+              },
+            ]}
+          >
+            {isSyncing || isBatchFetching ? (
+              <ActivityIndicator size="small" color={colors.brandOn} />
+            ) : (
+              <Layers size={16} color={colors.brandOn} />
+            )}
+            <Text style={[styles.primaryBtnText, { color: colors.brandOn }]}>
+              {isBatchFetching && batchProgress
+                ? interpolate(t('pluggy_smart.batch_syncing'), {
+                    done: batchProgress.done,
+                    total: batchProgress.total,
+                  })
+                : storedItems.length === 0 && serverDefaultItemIds.length > 0
+                  ? interpolate(t('pluggy_auto.sync_now_empty_cta'), {
+                      count: serverDefaultItemIds.length,
+                    })
+                  : t('pluggy_auto.sync_now_cta')}
+            </Text>
+          </Pressable>
+        </View>
+
+        {/* Smart Detected Recurring & Utility Bills (Water, Electricity, Internet, Subscriptions) */}
+        {previewData.detectedRecurringBills.length > 0 ? (
+          <View style={[styles.card, { backgroundColor: colors.cardBg, borderColor: colors.border }]}>
+            <View style={styles.rowBetween}>
+              <View style={styles.titleRow}>
+                <Repeat size={16} color={colors.brandText} />
+                <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
+                  {t('pluggy_auto.recurring_title')}
                 </Text>
               </View>
             </View>
-
-            <Pressable
-              accessibilityRole="button"
-              disabled={isBatchFetching || isFetchingTx || nonDuplicateAccounts.length === 0 || serverConfigured === false}
-              onPress={() => void handleBatchSyncAll(undefined, { autoCommit: true })}
-              style={[
-                styles.primaryBtn,
-                {
-                  backgroundColor: colors.brand,
-                  marginTop: 12,
-                  opacity:
-                    isBatchFetching || isFetchingTx || nonDuplicateAccounts.length === 0 || serverConfigured === false
-                      ? 0.5
-                      : 1,
-                },
-              ]}
-            >
-              {isBatchFetching ? (
-                <ActivityIndicator size="small" color={colors.brandOn} />
-              ) : (
-                <Layers size={16} color={colors.brandOn} />
-              )}
-              <Text style={[styles.primaryBtnText, { color: colors.brandOn }]}>
-                {isBatchFetching && batchProgress
-                  ? interpolate(t('pluggy_smart.batch_syncing'), {
-                      done: batchProgress.done,
-                      total: batchProgress.total,
-                    })
-                  : t('pluggy_smart.batch_sync_cta')}
-              </Text>
-            </Pressable>
+            <Text style={[styles.helperText, { color: colors.textSecondary }]}>
+              {t('pluggy_auto.recurring_sub')}
+            </Text>
+            <View style={styles.recurringList}>
+              {previewData.detectedRecurringBills.slice(0, 8).map((bill) => {
+                const isBusy = activatingRecurringKey === bill.merchantKey;
+                const catLabel = formatBillCategory(bill.category);
+                return (
+                  <View
+                    key={bill.merchantKey}
+                    style={[
+                      styles.recurringRow,
+                      { backgroundColor: colors.surface, borderColor: colors.border },
+                    ]}
+                  >
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text
+                        style={[styles.recurringLabel, { color: colors.textPrimary }]}
+                        numberOfLines={1}
+                      >
+                        {bill.label}
+                      </Text>
+                      <View style={styles.recurringMetaRow}>
+                        <View
+                          style={[
+                            styles.pill,
+                            {
+                              backgroundColor: colors.brandSoft,
+                              borderColor: hexToRgba(colors.brand, 0.3),
+                            },
+                          ]}
+                        >
+                          <Text style={[styles.pillText, { color: colors.brandText }]}>
+                            {catLabel}
+                          </Text>
+                        </View>
+                        <Text
+                          style={[styles.metaText, { color: colors.textSecondary, fontVariant: ['tabular-nums'] }]}
+                          accessibilityLabel={`${bill.label}, ${formatMoney(bill.averageAmount, language)}`}
+                        >
+                          {formatMoney(bill.averageAmount, language)}/mês
+                        </Text>
+                      </View>
+                    </View>
+                    {bill.alreadyRecurring ? (
+                      <View
+                        style={[
+                          styles.pill,
+                          {
+                            backgroundColor: hexToRgba(okBase, 0.12),
+                            borderColor: hexToRgba(okBase, 0.35),
+                          },
+                        ]}
+                      >
+                        <Check size={11} color={okPillColor} />
+                        <Text style={[styles.pillText, { color: okPillColor }]}>
+                          {t('pluggy_auto.recurring_active')}
+                        </Text>
+                      </View>
+                    ) : bill.latestTxId ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`${t('pluggy_auto.recurring_activate')}: ${bill.label}`}
+                        disabled={isBusy}
+                        onPress={() => void handleActivateRecurringBill(bill)}
+                        style={[
+                          styles.recurringActionBtn,
+                          {
+                            backgroundColor: colors.brandSoft,
+                            borderColor: hexToRgba(colors.brand, 0.4),
+                            opacity: isBusy ? 0.5 : 1,
+                          },
+                        ]}
+                      >
+                        <Repeat size={13} color={colors.brandText} />
+                        <Text style={[styles.recurringActionText, { color: colors.brandText }]}>
+                          {t('pluggy_auto.recurring_activate')}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </View>
           </View>
         ) : null}
 
-        {/* Connected Banks (Items) */}
+        {/* Connected Banks (Collapsible UUID Setup) */}
         <View style={[styles.card, { backgroundColor: colors.cardBg, borderColor: colors.border }]}>
-          <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
-            {t('pluggy.items_title')}
-          </Text>
-          <Text style={[styles.helperText, { color: colors.textSecondary }]}>
-            {t('pluggy.items_hint')}
-          </Text>
-
-          {serverDefaultItemIds.length > 0 &&
-          serverDefaultItemIds.some((id) => !storedItems.some((item) => item.itemId === id)) ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => void handleUseServerItems()}
-              style={[styles.secondaryBtn, { borderColor: colors.brand, marginTop: 8 }]}
-            >
-              <Plus size={16} color={colors.brandText} />
-              <Text style={[styles.secondaryBtnText, { color: colors.brandText }]}>
-                {interpolate(t('pluggy.use_server_items'), { count: serverDefaultItemIds.length })}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: connectionsOpen }}
+            onPress={() => setConnectionsOpen((prev) => !prev)}
+            style={styles.connectionsHeaderBtn}
+          >
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>
+                {interpolate(t('pluggy_auto.manage_connections'), { count: storedItems.length })}
               </Text>
-            </Pressable>
-          ) : null}
+              <Text style={[styles.helperText, { color: colors.textSecondary, marginTop: 2 }]}>
+                {t('pluggy.items_hint')}
+              </Text>
+            </View>
+            {connectionsOpen ? (
+              <ChevronUp size={18} color={colors.textSecondary} />
+            ) : (
+              <ChevronDown size={18} color={colors.textSecondary} />
+            )}
+          </Pressable>
 
-          <View style={styles.formStack}>
+          {connectionsOpen ? (
+            <>
+              {serverDefaultItemIds.length > 0 &&
+              serverDefaultItemIds.some((id) => !storedItems.some((item) => item.itemId === id)) ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void handleUseServerItems()}
+                  style={[styles.secondaryBtn, { borderColor: colors.brand, marginTop: 8 }]}
+                >
+                  <Plus size={16} color={colors.brandText} />
+                  <Text style={[styles.secondaryBtnText, { color: colors.brandText }]}>
+                    {interpolate(t('pluggy.use_server_items'), { count: serverDefaultItemIds.length })}
+                  </Text>
+                </Pressable>
+              ) : null}
+
+              <View style={styles.formStack}>
             <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>
               {t('pluggy.item_id_label')}
             </Text>
@@ -1436,6 +1691,8 @@ export default function PluggyPassportScreen() {
               })}
             </View>
           )}
+            </>
+          ) : null}
         </View>
 
         {/* Transaction Import Preview (Single or Unified Batch) */}
@@ -1748,9 +2005,15 @@ export default function PluggyPassportScreen() {
                           total: item.totalInstallments as number,
                         })
                     : null;
+                  const recurringBadgeLabel = item.detectedBillCategory
+                    ? interpolate(t('pluggy_auto.recurring_badge'), {
+                        category: formatBillCategory(item.detectedBillCategory),
+                      })
+                    : null;
                   const showOutflowSwitcher = item.direction === 'outflow' && !item.isBillPayment;
                   const hasAnyBadge = Boolean(
                     installmentBadgeLabel ||
+                      recurringBadgeLabel ||
                       isReconciling ||
                       item.classification.isSamePersonTransfer ||
                       item.isMirrorPair ||
@@ -1821,6 +2084,22 @@ export default function PluggyPassportScreen() {
                                   <CalendarClock size={11} color={colors.brandText} />
                                   <Text style={[styles.pillText, { color: colors.brandText }]}>
                                     {installmentBadgeLabel}
+                                  </Text>
+                                </View>
+                              ) : null}
+                              {recurringBadgeLabel ? (
+                                <View
+                                  style={[
+                                    styles.pill,
+                                    {
+                                      backgroundColor: hexToRgba(okBase, 0.12),
+                                      borderColor: hexToRgba(okBase, 0.35),
+                                    },
+                                  ]}
+                                >
+                                  <Repeat size={11} color={okPillColor} />
+                                  <Text style={[styles.pillText, { color: okPillColor }]}>
+                                    {recurringBadgeLabel}
                                   </Text>
                                 </View>
                               ) : null}
@@ -2292,4 +2571,61 @@ const styles = StyleSheet.create({
   },
   previewDesc: { fontSize: 14, fontWeight: '600', lineHeight: 19 },
   previewAmount: { fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'], flexShrink: 0 },
+  autoSyncHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  quickRangeWrap: {
+    marginTop: 12,
+    gap: 6,
+  },
+  recurringList: {
+    marginTop: 10,
+    gap: 8,
+  },
+  recurringRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
+    padding: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  recurringLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  recurringMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 4,
+  },
+  recurringActionBtn: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  recurringActionText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  connectionsHeaderBtn: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
 });

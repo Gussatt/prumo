@@ -14,6 +14,7 @@ import { ToastHost } from '../src/components/ui/ToastHost';
 import { ResetPasswordModal } from '../src/components/Auth/ResetPasswordModal';
 import { PrumoAiFab } from '../src/components/ui/PrumoAiFab';
 import { ErrorBoundary } from '../src/components/ui/ErrorBoundary';
+import { usePluggyAutoSync } from '../src/hooks/usePluggyAutoSync';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
@@ -167,6 +168,11 @@ function WebDocumentTitle() {
   return null;
 }
 
+function PluggyAutoSyncRunner() {
+  usePluggyAutoSync();
+  return null;
+}
+
 function RootNavigator() {
   const { theme, colorScheme } = useTheme();
   const isDark = theme === 'dark';
@@ -174,6 +180,7 @@ function RootNavigator() {
     <>
       <WebGlobalPolish isDark={isDark} colorScheme={colorScheme} />
       <WebDocumentTitle />
+      <PluggyAutoSyncRunner />
       <StatusBar style={isDark ? 'light' : 'dark'} />
       <Stack
         screenOptions={{

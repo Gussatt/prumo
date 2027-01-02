@@ -49,6 +49,9 @@ export interface CommitBankImportRow {
   installmentTotal?: number | null;
   reconcileTargetId?: string | null;
   projectedFutureRows?: CommitProjectedInstallmentRow[];
+  isRecurring?: boolean;
+  recurringFrequency?: Transaction['recurringFrequency'] | null;
+  recurringIndefinite?: boolean | null;
 }
 
 export interface CommitBankImportOptions {
@@ -155,6 +158,17 @@ export async function commitBankImport(
         installmentTotal: hasInstallmentPair ? instTotal : null,
         reconcileTargetId: item.reconcileTargetId?.trim() || null,
         projectedFutureRows: validProjected,
+        isRecurring: !hasInstallmentPair && Boolean(item.isRecurring),
+        recurringFrequency:
+          !hasInstallmentPair && item.isRecurring
+            ? (item.recurringFrequency ?? 'monthly')
+            : null,
+        recurringIndefinite:
+          !hasInstallmentPair && item.isRecurring
+            ? item.recurringIndefinite !== false
+              ? 1
+              : 0
+            : 1,
       };
     })
     .filter((row): row is NonNullable<typeof row> => row !== null);
@@ -290,7 +304,7 @@ export async function commitBankImport(
              recurring_frequency, recurring_indefinite, recurring_count,
              installment_group_id, installment_index, installment_total,
              updated_at, deleted_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 1, NULL, ?, ?, ?, ?, NULL)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL)`,
           [
             newId,
             effectiveUserId,
@@ -300,6 +314,9 @@ export async function commitBankImport(
             row.description,
             safeTagId,
             safeCardId,
+            row.isRecurring ? 1 : 0,
+            row.recurringFrequency,
+            row.recurringIndefinite,
             resolvedGroupId,
             row.installmentIndex,
             row.installmentTotal,
