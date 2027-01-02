@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AI_CHAT_HISTORY_MAX_SERIALIZED_BYTES,
+  AI_CHAT_HISTORY_MAX_THREADS,
+  AI_CHAT_HISTORY_MAX_TOMBSTONES,
+} from './aiChatHistory';
+import {
   LOCAL_ONLY_CONFIG_KEYS,
   MERGEABLE_CONFIG_KEYS,
   mergeConfigBlobValue,
@@ -309,5 +314,103 @@ describe('mergeConfigBlobValue', () => {
     ) as Array<{ id: string; title?: string; deletedAt?: string }>;
     expect(merged[0].title).toBe('active');
     expect(merged[0].deletedAt).toBeUndefined();
+  });
+
+  it('caps merged prumo_ai_chat_history_v1 at 30 active, 40 tombstones, and 512 KB UTF-8', () => {
+    const makeActive = (id: string, minuteOffset: number, text = 'oi') => ({
+      id,
+      title: id,
+      preview: text,
+      createdAt: new Date(Date.UTC(2026, 5, 1, 0, minuteOffset)).toISOString(),
+      updatedAt: new Date(Date.UTC(2026, 5, 1, 0, minuteOffset)).toISOString(),
+      messageCount: 1,
+      messages: [{ id: `${id}-m1`, role: 'user', text }],
+    });
+    const makeTombstone = (id: string, minuteOffset: number) => {
+      const ts = new Date(Date.UTC(2026, 5, 1, 0, minuteOffset)).toISOString();
+      return {
+        id,
+        title: '',
+        preview: '',
+        createdAt: ts,
+        updatedAt: ts,
+        deletedAt: ts,
+        messageCount: 0,
+        messages: [],
+      };
+    };
+
+    const localItems = [
+      ...Array.from({ length: 30 }, (_, i) => makeActive(`l-a-${i}`, i * 2)),
+      ...Array.from({ length: 40 }, (_, i) => makeTombstone(`l-t-${i}`, i * 2)),
+      makeActive('overlap-del', 50, 'stale active'),
+    ];
+    const remoteItems = [
+      ...Array.from({ length: 30 }, (_, i) => makeActive(`r-a-${i}`, i * 2 + 1)),
+      ...Array.from({ length: 40 }, (_, i) => makeTombstone(`r-t-${i}`, i * 2 + 1)),
+      makeTombstone('overlap-del', 200),
+    ];
+
+    const mergedRaw = mergeConfigBlobValue(
+      'prumo_ai_chat_history_v1',
+      JSON.stringify(localItems),
+      JSON.stringify(remoteItems),
+      false
+    );
+    expect(mergedRaw).not.toBeNull();
+    const merged = JSON.parse(mergedRaw!) as Array<{ id: string; deletedAt?: string }>;
+    const active = merged.filter((item) => !item.deletedAt);
+    const tombstones = merged.filter((item) => Boolean(item.deletedAt));
+
+    expect(active).toHaveLength(AI_CHAT_HISTORY_MAX_THREADS);
+    expect(tombstones).toHaveLength(AI_CHAT_HISTORY_MAX_TOMBSTONES);
+    expect(active[0].id).toBe('r-a-29');
+    expect(tombstones[0].id).toBe('overlap-del');
+    expect(active.some((item) => item.id === 'overlap-del')).toBe(false);
+    expect(new TextEncoder().encode(mergedRaw!).length).toBeLessThanOrEqual(
+      AI_CHAT_HISTORY_MAX_SERIALIZED_BYTES
+    );
+
+    // Byte budget cap: 15 large local + 15 large remote (> 512 KB combined)
+    const bigMsg = 'ação café 💸 '.repeat(250);
+    const largeLocal = Array.from({ length: 15 }, (_, i) => ({
+      id: `big-l-${i}`,
+      title: `Big L ${i}`,
+      preview: 'big',
+      createdAt: new Date(Date.UTC(2026, 5, 1, 0, i)).toISOString(),
+      updatedAt: new Date(Date.UTC(2026, 5, 1, 0, i)).toISOString(),
+      messageCount: 10,
+      messages: Array.from({ length: 10 }, (_, m) => ({
+        id: `bl-${i}-${m}`,
+        role: 'user',
+        text: bigMsg,
+      })),
+    }));
+    const largeRemote = Array.from({ length: 15 }, (_, i) => ({
+      id: `big-r-${i}`,
+      title: `Big R ${i}`,
+      preview: 'big',
+      createdAt: new Date(Date.UTC(2026, 5, 2, 0, i)).toISOString(),
+      updatedAt: new Date(Date.UTC(2026, 5, 2, 0, i)).toISOString(),
+      messageCount: 10,
+      messages: Array.from({ length: 10 }, (_, m) => ({
+        id: `br-${i}-${m}`,
+        role: 'user',
+        text: bigMsg,
+      })),
+    }));
+    const mergedBig = mergeConfigBlobValue(
+      'prumo_ai_chat_history_v1',
+      JSON.stringify(largeLocal),
+      JSON.stringify(largeRemote),
+      true
+    );
+    expect(mergedBig).not.toBeNull();
+    expect(
+      new TextEncoder().encode(JSON.stringify(largeLocal) + JSON.stringify(largeRemote)).length
+    ).toBeGreaterThan(AI_CHAT_HISTORY_MAX_SERIALIZED_BYTES);
+    expect(new TextEncoder().encode(mergedBig!).length).toBeLessThanOrEqual(
+      AI_CHAT_HISTORY_MAX_SERIALIZED_BYTES
+    );
   });
 });

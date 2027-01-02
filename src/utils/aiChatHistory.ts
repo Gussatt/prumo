@@ -96,6 +96,7 @@ export interface StoredChatConversation {
   cardStates?: Record<string, StoredChatCardState>;
   settingStates?: Record<string, StoredChatSettingState>;
   simPresets?: Record<string, StoredSimPresetSelection>;
+  selectedBillIdByMsgId?: Record<string, string>;
 }
 
 export type ChatRecencyBucket = 'today' | 'yesterday' | 'last7Days' | 'earlier';
@@ -963,6 +964,25 @@ function sanitizeSimPresets(
   return count > 0 ? out : undefined;
 }
 
+function sanitizeSelectedBillIdByMsgId(
+  raw: unknown,
+  allowedMessageIds: ReadonlySet<string>
+): Record<string, string> | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const out: Record<string, string> = {};
+  let count = 0;
+
+  for (const key of Object.keys(raw)) {
+    if (isUnsafeChatKey(key) || !allowedMessageIds.has(key)) continue;
+    const value = sanitizeOptionalString(raw[key], MAX_SHORT_LABEL_CHARS);
+    if (!value || isUnsafeChatKey(value)) continue;
+    out[key] = value;
+    count += 1;
+  }
+
+  return count > 0 ? out : undefined;
+}
+
 function filterMapByIds<T>(
   map: Record<string, T> | undefined,
   allowedIds: ReadonlySet<string>
@@ -1101,6 +1121,9 @@ export function stripOwnerOnlyContent(conversation: StoredChatConversation): Sto
   const simPresets = filterMapByIds(conversation.simPresets, allowedIds);
   if (simPresets) result.simPresets = simPresets;
 
+  const selectedBillIdByMsgId = filterMapByIds(conversation.selectedBillIdByMsgId, allowedIds);
+  if (selectedBillIdByMsgId) result.selectedBillIdByMsgId = selectedBillIdByMsgId;
+
   return result;
 }
 
@@ -1178,6 +1201,12 @@ export function sanitizeConversation(
 
   const simPresets = sanitizeSimPresets(raw.simPresets, allowedMessageIds);
   if (simPresets) conversation.simPresets = simPresets;
+
+  const selectedBillIdByMsgId = sanitizeSelectedBillIdByMsgId(
+    raw.selectedBillIdByMsgId,
+    allowedMessageIds
+  );
+  if (selectedBillIdByMsgId) conversation.selectedBillIdByMsgId = selectedBillIdByMsgId;
 
   return allowBankSnapshot ? conversation : stripOwnerOnlyContent(conversation);
 }
@@ -1257,6 +1286,8 @@ function trimOldestMessage(conversation: StoredChatConversation): StoredChatConv
   if (settingStates) next.settingStates = settingStates;
   const simPresets = filterMapByIds(conversation.simPresets, allowedIds);
   if (simPresets) next.simPresets = simPresets;
+  const selectedBillIdByMsgId = filterMapByIds(conversation.selectedBillIdByMsgId, allowedIds);
+  if (selectedBillIdByMsgId) next.selectedBillIdByMsgId = selectedBillIdByMsgId;
 
   return next;
 }
@@ -1278,23 +1309,42 @@ export function pruneChatHistory(
       ? Math.max(2, Math.floor(rawMaxBytes))
       : AI_CHAT_HISTORY_MAX_SERIALIZED_BYTES;
 
-  const currentByteSize = () => utf8ByteLength(JSON.stringify([...boundedActive, ...boundedTombstones]));
+  // Track exact JSON array byte length: "[]" = 2 bytes, otherwise 2 + sum(itemBytes) + (count - 1) commas.
+  const activeBytes = boundedActive.map((item) => utf8ByteLength(JSON.stringify(item)));
+  const tombstoneBytes = boundedTombstones.map((item) => utf8ByteLength(JSON.stringify(item)));
+  let totalCount = boundedActive.length + boundedTombstones.length;
+  let totalElementBytes = 0;
+  for (const bytes of activeBytes) totalElementBytes += bytes;
+  for (const bytes of tombstoneBytes) totalElementBytes += bytes;
+
+  const currentByteSize = () =>
+    totalCount === 0 ? 2 : 2 + totalElementBytes + (totalCount - 1);
 
   while (currentByteSize() > maxBytes) {
     if (boundedActive.length > 1) {
       boundedActive.pop();
+      totalElementBytes -= activeBytes.pop()!;
+      totalCount -= 1;
       continue;
     }
     if (boundedActive.length === 1 && boundedActive[0].messages.length > 0) {
-      boundedActive[0] = trimOldestMessage(boundedActive[0]);
+      const trimmed = trimOldestMessage(boundedActive[0]);
+      const nextBytes = utf8ByteLength(JSON.stringify(trimmed));
+      totalElementBytes += nextBytes - activeBytes[0];
+      boundedActive[0] = trimmed;
+      activeBytes[0] = nextBytes;
       continue;
     }
     if (boundedTombstones.length > 0) {
       boundedTombstones.pop();
+      totalElementBytes -= tombstoneBytes.pop()!;
+      totalCount -= 1;
       continue;
     }
     if (boundedActive.length > 0) {
       boundedActive.pop();
+      totalElementBytes -= activeBytes.pop()!;
+      totalCount -= 1;
       continue;
     }
     break;
@@ -1370,10 +1420,14 @@ export function renameConversation(
 
   let changed = false;
   const next = conversations.map((item) => {
-    if (!isPlainObject(item) || item.id !== safeId || isTombstone(item)) return item;
+    if (!isPlainObject(item)) return item;
+    const itemId =
+      typeof item.id === 'string' ? clampChars(item.id.trim(), MAX_SHORT_LABEL_CHARS) : '';
+    if (itemId !== safeId || isTombstone(item)) return item;
     changed = true;
     return {
       ...item,
+      id: safeId,
       title: safeTitle,
       customTitle: true,
       updatedAt: bumpIsoTimestamp(item.updatedAt, item.deletedAt, nowIso),

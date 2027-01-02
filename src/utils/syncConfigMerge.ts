@@ -1,3 +1,9 @@
+import {
+  AI_CHAT_HISTORY_CONFIG_KEY,
+  pruneChatHistory,
+  type StoredChatConversation,
+} from './aiChatHistory';
+
 // Keys that are device-local and should never be uploaded to cloud user_config
 export const LOCAL_ONLY_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'cloud_migrated_user_id',
@@ -17,7 +23,7 @@ export const MERGEABLE_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'quick_templates_v1',
   'ignored_duplicates_v1',
   'dismissed_subscriptions_v1',
-  'prumo_ai_chat_history_v1',
+  AI_CHAT_HISTORY_CONFIG_KEY,
 ]);
 
 const OBJECT_MAP_KEYS: ReadonlySet<string> = new Set([
@@ -29,7 +35,7 @@ const OBJECT_MAP_KEYS: ReadonlySet<string> = new Set([
 const ID_OBJECT_ARRAY_KEYS: ReadonlySet<string> = new Set([
   'savings_goals_v1',
   'quick_templates_v1',
-  'prumo_ai_chat_history_v1',
+  AI_CHAT_HISTORY_CONFIG_KEY,
 ]);
 
 const STRING_ARRAY_KEYS: ReadonlySet<string> = new Set([
@@ -163,7 +169,7 @@ function mergeIdObjectArray(
   localParsed: unknown,
   remoteParsed: unknown,
   preferRemoteOnConflict: boolean
-): string | null {
+): Array<Record<string, unknown>> | null {
   if (!isIdObjectArray(localParsed) || !isIdObjectArray(remoteParsed)) {
     return null;
   }
@@ -203,7 +209,7 @@ function mergeIdObjectArray(
     }
   }
 
-  return JSON.stringify(Array.from(mergedById.values()));
+  return Array.from(mergedById.values());
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -271,7 +277,14 @@ export function mergeConfigBlobValue(
     return mergeObjectMap(localParsed, remoteParsed, preferRemoteOnConflict);
   }
   if (ID_OBJECT_ARRAY_KEYS.has(key)) {
-    return mergeIdObjectArray(localParsed, remoteParsed, preferRemoteOnConflict);
+    const merged = mergeIdObjectArray(localParsed, remoteParsed, preferRemoteOnConflict);
+    if (merged === null) {
+      return null;
+    }
+    if (key === AI_CHAT_HISTORY_CONFIG_KEY) {
+      return JSON.stringify(pruneChatHistory(merged as unknown as StoredChatConversation[]));
+    }
+    return JSON.stringify(merged);
   }
   if (STRING_ARRAY_KEYS.has(key)) {
     return mergeStringArray(localParsed, remoteParsed);

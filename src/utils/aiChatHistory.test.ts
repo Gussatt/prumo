@@ -914,3 +914,159 @@ describe('Stage C edge-case audit: numerics, dates, surrogates, UTF-8 bytes, own
     }
   });
 });
+
+describe('Stage C Refine Pass 1: selectedBillIdByMsgId, rename trim, and O(N) byte pruning', () => {
+  it('sanitizes selectedBillIdByMsgId, clears it on soft delete, and drops orphans on stripOwnerOnlyContent and message trimming', () => {
+    const hasLoneSurrogate = (s: string) =>
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+    const overlongBillId = `${'b'.repeat(239)}💸extra`;
+
+    const raw = JSON.parse(
+      `{"id":"c-bill","createdAt":"2026-06-01T10:00:00.000Z","updatedAt":"2026-06-01T10:05:00.000Z","messages":[{"id":"m-bank","role":"assistant","text":"Saldo","reply":{"intent":"bank_snapshot","message":"Saldo","drafts":[],"bankSnapshot":${JSON.stringify(
+        SAMPLE_BANK_SNAPSHOT
+      )},"bankSnapshotFocus":"banks","requiresConfirmation":false}},{"id":"m-bill","role":"assistant","text":"Qual conta?"},{"id":"m-clamp","role":"assistant","text":"Clamp"},{"id":"m-bad","role":"assistant","text":"Bad"}],"selectedBillIdByMsgId":{"__proto__":"evil","constructor":"evil","prototype":"evil","m-bank":"bill-bank","m-bill":"  bill-1  ","m-clamp":${JSON.stringify(
+        overlongBillId
+      )},"m-bad":"__proto__","m-orphan":"bill-orphan"}}`
+    );
+
+    // Inject non-string and empty values directly
+    raw.selectedBillIdByMsgId['m-num'] = 42;
+    raw.selectedBillIdByMsgId['m-empty'] = '   ';
+    raw.messages.push(
+      { id: 'm-num', role: 'assistant', text: 'num' },
+      { id: 'm-empty', role: 'assistant', text: 'empty' }
+    );
+
+    const sanitized = sanitizeConversation(raw)!;
+    expect(sanitized.selectedBillIdByMsgId).toBeDefined();
+    expect(Object.keys(sanitized.selectedBillIdByMsgId!).sort()).toEqual([
+      'm-bank',
+      'm-bill',
+      'm-clamp',
+    ]);
+    expect(sanitized.selectedBillIdByMsgId!['m-bill']).toBe('bill-1');
+    expect(sanitized.selectedBillIdByMsgId!['m-bank']).toBe('bill-bank');
+    expect(sanitized.selectedBillIdByMsgId!['m-clamp'].length).toBe(239);
+    expect(hasLoneSurrogate(sanitized.selectedBillIdByMsgId!['m-clamp'])).toBe(false);
+    expect(({} as Record<string, unknown>).evil).toBeUndefined();
+
+    // allowBankSnapshot: false drops m-bank and its selectedBillIdByMsgId entry
+    const stripped = stripOwnerOnlyContent(sanitized);
+    expect(stripped.messages.some((m) => m.id === 'm-bank')).toBe(false);
+    expect(stripped.selectedBillIdByMsgId?.['m-bank']).toBeUndefined();
+    expect(stripped.selectedBillIdByMsgId?.['m-bill']).toBe('bill-1');
+
+    const parsedNoBank = parseChatHistory(JSON.stringify([sanitized]), {
+      allowBankSnapshot: false,
+    });
+    expect(parsedNoBank[0].selectedBillIdByMsgId?.['m-bank']).toBeUndefined();
+    expect(parsedNoBank[0].selectedBillIdByMsgId?.['m-bill']).toBe('bill-1');
+
+    // softDeleteConversation clears selectedBillIdByMsgId completely
+    const deleted = softDeleteConversation([sanitized], 'c-bill', '2026-06-02T10:00:00.000Z');
+    expect(deleted[0].selectedBillIdByMsgId).toBeUndefined();
+    expect(deleted[0].deletedAt).toBe('2026-06-02T10:00:00.000Z');
+
+    // Trimming oldest message under maxBytes drops orphaned selectedBillIdByMsgId entry
+    const trimTarget = makeConversation(
+      'c-trim-bill',
+      '2026-06-02T10:00:00.000Z',
+      [
+        { id: 'm-old', role: 'user', text: 'x'.repeat(600) },
+        { id: 'm-new', role: 'assistant', text: 'ok' },
+      ],
+      { selectedBillIdByMsgId: { 'm-old': 'bill-old', 'm-new': 'bill-new' } }
+    );
+    const trimmed = pruneChatHistory([trimTarget], { maxBytes: 420 });
+    expect(trimmed).toHaveLength(1);
+    expect(trimmed[0].messages.map((m) => m.id)).toEqual(['m-new']);
+    expect(trimmed[0].selectedBillIdByMsgId).toEqual({ 'm-new': 'bill-new' });
+  });
+
+  it('trims and clamps item.id symmetrically in renameConversation and skips tombstones', () => {
+    const padded = [
+      makeConversation('  c-pad  ', '2026-06-01T10:00:00.000Z'),
+      makeConversation('  c-del  ', '2026-06-01T10:00:00.000Z', [], {
+        deletedAt: '2026-06-01T10:00:00.000Z',
+      }),
+    ];
+
+    const renamed = renameConversation(
+      padded,
+      '   c-pad   ',
+      '  Aluguel Maio  ',
+      '2026-06-02T10:00:00.000Z'
+    );
+    expect(renamed[0].id).toBe('c-pad');
+    expect(renamed[0].title).toBe('Aluguel Maio');
+    expect(renamed[0].customTitle).toBe(true);
+    expect(renamed[0].updatedAt).toBe('2026-06-02T10:00:00.000Z');
+
+    const skipDeleted = renameConversation(
+      padded,
+      'c-del',
+      'Nope',
+      '2026-06-02T10:00:00.000Z'
+    );
+    expect(skipDeleted[1].title).toBe('');
+    expect(skipDeleted[1].customTitle).toBeUndefined();
+  });
+
+  it('maintains exact UTF-8 byte accounting in O(N) during pruneChatHistory without re-serializing the full array each step', () => {
+    const active = Array.from({ length: 12 }, (_, i) =>
+      makeConversation(
+        `a-${i}`,
+        new Date(Date.UTC(2026, 5, 1, 0, i)).toISOString(),
+        [
+          { id: `m-${i}-1`, role: 'user', text: `café ação 💸 ${'x'.repeat(200)}` },
+          { id: `m-${i}-2`, role: 'assistant', text: 'ok' },
+        ]
+      )
+    );
+    const tombstones = Array.from({ length: 4 }, (_, i) =>
+      makeConversation(`t-${i}`, new Date(Date.UTC(2026, 5, 1, 0, i)).toISOString(), [], {
+        deletedAt: new Date(Date.UTC(2026, 5, 1, 0, i)).toISOString(),
+      })
+    );
+
+    const exactFullBytes = new TextEncoder().encode(
+      JSON.stringify(pruneChatHistory([...active, ...tombstones], { maxBytes: 1_000_000 }))
+    ).length;
+
+    // Exact match retains every thread
+    const atExact = pruneChatHistory([...active, ...tombstones], { maxBytes: exactFullBytes });
+    expect(atExact).toHaveLength(16);
+
+    // One byte under drops exactly the oldest active thread
+    const oneUnder = pruneChatHistory([...active, ...tombstones], {
+      maxBytes: exactFullBytes - 1,
+    });
+    expect(oneUnder).toHaveLength(15);
+    expect(oneUnder.some((c) => c.id === 'a-0')).toBe(false);
+
+    // Verify no O(N^2) full-array JSON.stringify inside loop
+    const originalStringify = JSON.stringify;
+    let stringifyCalls = 0;
+    let arrayStringifyCalls = 0;
+    JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
+      stringifyCalls += 1;
+      if (Array.isArray(args[0])) arrayStringifyCalls += 1;
+      return originalStringify(...args);
+    }) as typeof JSON.stringify;
+
+    try {
+      const pruned = pruneChatHistory([...active, ...tombstones], { maxBytes: 600 });
+      const actualBytes = new TextEncoder().encode(originalStringify(pruned)).length;
+      expect(actualBytes).toBeLessThanOrEqual(600);
+      // 12 active + 4 tombstones initial = 16, plus at most 2 message trims on the last active thread
+      expect(arrayStringifyCalls).toBe(0);
+      expect(stringifyCalls).toBeLessThanOrEqual(18);
+    } finally {
+      JSON.stringify = originalStringify;
+    }
+
+    // Budget of 2 bytes returns empty array cleanly
+    expect(pruneChatHistory(active, { maxBytes: 2 })).toEqual([]);
+  });
+});
+
