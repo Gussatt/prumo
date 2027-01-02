@@ -411,3 +411,19 @@ export function hasRawBankBoilerplate(raw: string | null | undefined): boolean {
   if (!trimmed) return false;
   return cleanTransactionDescription(trimmed) !== trimmed;
 }
+
+const CARD_ISSUER_BILL_PAYMENT_REGEX =
+  /\b(?:mercado\s+pago\s+instituicao\s+de\s+pag\w*|nu\s+pagamentos|banco\s+santander(?:\s+brasil)?|itau\s+unibanco|banco\s+itau|banco\s+bradesco|banco\s+inter|banco\s+c6|c6\s+bank|banco\s+btg|btg\s+pactual|banco\s+pan|banco\s+original|banco\s+safra|banco\s+xp|xp\s+investimentos|banco\s+do\s+brasil\s+s\s*a|caixa\s+economica\s+federal|banco\s+digio|banco\s+sicoob|banco\s+sicredi|neon\s+pagamentos|will\s+(?:bank|finance)|recargapay\s+instituicao\s+de\s+pag\w*|picpay\s+instituicao\s+de\s+pag\w*|pagseguro\s+internet\s+instituicao\s+de\s+pag\w*)\b/;
+
+/**
+ * Detect Brazilian card-issuer corporate names (e.g. from Pix/Boleto invoice payments
+ * where the bank omits "fatura"/"cartão"). Callers should restrict this strictly to
+ * bank-side outflows so credit card purchases or ordinary merchants are never flagged.
+ */
+export function isCardIssuerBillPaymentText(description: string | null | undefined): boolean {
+  if (typeof description !== 'string' || !description.trim()) return false;
+  const norm = normalizeForMatch(description);
+  if (!norm) return false;
+  return CARD_ISSUER_BILL_PAYMENT_REGEX.test(norm);
+}
+

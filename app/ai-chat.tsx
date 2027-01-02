@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -12,6 +12,9 @@ import {
   TextInput,
   View,
   useWindowDimensions,
+  type LayoutChangeEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
   type PressableStateCallbackType,
 } from 'react-native';
 import { format, subDays } from 'date-fns';
@@ -54,11 +57,19 @@ import {
   type AgentExecutorDeps,
   type AgentSettingsSnapshot,
 } from '../src/services/aiAgentExecutor';
-import { runAgenticChatTurn } from '../src/services/aiAgentLoop';
+import {
+  getAiChatRuntimeSnapshot,
+  getCompletedChatRunMeta,
+  registerAiChatScreenMounted,
+  resetAiChatRuntimeForScopeChange,
+  startBackgroundChatRun,
+  storeCompletedChatRunMeta,
+  subscribeAiChatRuntime,
+} from '../src/services/aiChatRuntime';
 import {
   DEFAULT_AI_PROVIDER_CONFIG,
   getDefaultModelForProvider,
-  loadAiProviderConfig,
+  loadAiProviderConfigForSession,
   saveAiProviderConfig,
   validateCustomEndpointUrl,
   type AiChatHistoryItem,
@@ -568,8 +579,6 @@ export default function AiChatScreen() {
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputText, setInputText] = useState('');
-  const [isSending, setIsSending] = useState(false);
-  const [liveStepLabel, setLiveStepLabel] = useState<string | null>(null);
   const [saveStateByMsgId, setSaveStateByMsgId] = useState<Record<string, CardSaveState>>({});
   const [settingStateByMsgId, setSettingStateByMsgId] = useState<Record<string, SettingCardState>>({});
   const [agentActionStateByMsgId, setAgentActionStateByMsgId] = useState<
@@ -588,6 +597,21 @@ export default function AiChatScreen() {
   const [conversations, setConversations] = useState<StoredChatConversation[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+
+  const runtimeSnapshot = useSyncExternalStore(
+    subscribeAiChatRuntime,
+    getAiChatRuntimeSnapshot,
+    getAiChatRuntimeSnapshot,
+  );
+  const activeRun = useMemo(
+    () =>
+      activeConversationId
+        ? runtimeSnapshot.activeRuns.find((r) => r.conversationId === activeConversationId) ?? null
+        : null,
+    [runtimeSnapshot.activeRuns, activeConversationId],
+  );
+  const isSending = Boolean(activeRun);
+  const liveStepLabel = activeRun?.stepLabel ?? null;
 
   const [providerConfig, setProviderConfig] = useState<AiProviderConfig>(
     DEFAULT_AI_PROVIDER_CONFIG,
@@ -628,6 +652,9 @@ export default function AiChatScreen() {
   const historyWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
   const prevMsgCountRef = useRef(0);
   const pendingToastScrollRef = useRef(false);
+  const shouldStickToBottomRef = useRef(true);
+  const contentHeightRef = useRef(0);
+  const viewportHeightRef = useRef(0);
   const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollRafRef = useRef<number | null>(null);
   const saveToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -662,8 +689,10 @@ export default function AiChatScreen() {
 
   useEffect(() => {
     mountedRef.current = true;
+    const unregister = registerAiChatScreenMounted();
     return () => {
       mountedRef.current = false;
+      unregister();
       if (scrollTimerRef.current !== null) {
         clearTimeout(scrollTimerRef.current);
       }
@@ -676,9 +705,10 @@ export default function AiChatScreen() {
     };
   }, []);
 
+  const isAuthenticated = Boolean(user?.id);
   useEffect(() => {
     let cancelled = false;
-    loadAiProviderConfig()
+    loadAiProviderConfigForSession({ isAuthenticated })
       .then((cfg) => {
         if (!cancelled && mountedRef.current) {
           setProviderConfig(cfg);
@@ -688,7 +718,7 @@ export default function AiChatScreen() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isAuthenticated]);
 
   const isCompact = width < 360;
   const successColor = isDark ? colors.greenDark : colors.green;
@@ -742,6 +772,7 @@ export default function AiChatScreen() {
         : []),
       { icon: 'quick_log', text: t('aiAgent.starter_categorize') },
       { icon: 'bill_check', text: t('aiAgent.starter_recurring') },
+      { icon: 'onboarding', text: t('aiAgent.starter_onboarding') },
       { icon: 'safe_spend', text: t('aiChat.starter_safe_to_spend') },
       { icon: 'breakdown', text: t('aiChat.starter_breakdown') },
       ...(isOwner && bankContext
@@ -756,7 +787,9 @@ export default function AiChatScreen() {
     if (providerConfig.mode === 'offline' || providerConfig.provider === 'offline') {
       return t('aiChat.badge_offline');
     }
-    if (providerConfig.mode === 'direct') {
+    const effectiveMode: AiConnectionMode =
+      !isAuthenticated && providerConfig.mode === 'cloud_proxy' ? 'direct' : providerConfig.mode;
+    if (effectiveMode === 'direct') {
       if (providerConfig.provider !== 'custom' && !providerConfig.apiKey.trim()) {
         return t('aichat_fix_badge_offline_no_key');
       }
@@ -773,9 +806,9 @@ export default function AiChatScreen() {
             ? 'Anthropic'
             : 'Custom';
     const modeLabel =
-      providerConfig.mode === 'cloud_proxy' ? t('aiChat.badge_cloud') : t('aiChat.badge_direct');
+      effectiveMode === 'cloud_proxy' ? t('aiChat.badge_cloud') : t('aiChat.badge_direct');
     return `${providerTitle} · ${modeLabel}`;
-  }, [providerConfig, t]);
+  }, [providerConfig, isAuthenticated, t]);
 
   const handleBack = useCallback(() => {
     if (router.canGoBack()) {
@@ -794,14 +827,16 @@ export default function AiChatScreen() {
   const openSettingsModal = useCallback(() => {
     Keyboard.dismiss();
     setIsHistoryOpen(false);
-    setDraftMode(providerConfig.mode);
+    setDraftMode(
+      !isAuthenticated && providerConfig.mode === 'cloud_proxy' ? 'direct' : providerConfig.mode,
+    );
     setDraftProvider(providerConfig.provider);
     setDraftModel(providerConfig.model);
     setDraftApiKey(providerConfig.apiKey);
     setDraftCustomEndpoint(providerConfig.customEndpoint);
     setSettingsError(null);
     setIsSettingsOpen(true);
-  }, [providerConfig]);
+  }, [providerConfig, isAuthenticated]);
 
   const handleSelectDraftMode = useCallback(
     (nextMode: AiConnectionMode) => {
@@ -846,7 +881,12 @@ export default function AiChatScreen() {
   const handleSaveSettings = useCallback(async () => {
     if (isSavingSettings) return;
     const isOffline = draftMode === 'offline' || draftProvider === 'offline';
-    if (!isOffline && draftMode === 'direct' && draftProvider === 'custom') {
+    const effectiveMode: AiConnectionMode = isOffline
+      ? 'offline'
+      : !isAuthenticated && draftMode === 'cloud_proxy'
+        ? 'direct'
+        : draftMode;
+    if (!isOffline && effectiveMode === 'direct' && draftProvider === 'custom') {
       const check = validateCustomEndpointUrl(draftCustomEndpoint);
       if (!check.valid) {
         setSettingsError(t('aiChat.invalid_custom_url'));
@@ -860,12 +900,12 @@ export default function AiChatScreen() {
       const effectiveProvider: AiProviderId = isOffline ? 'offline' : draftProvider;
       const effectiveApiKey = isOffline ? '' : draftApiKey.trim();
       const saved = await saveAiProviderConfig({
-        mode: isOffline ? 'offline' : draftMode,
+        mode: effectiveMode,
         provider: effectiveProvider,
         model: draftModel.trim() || getDefaultModelForProvider(effectiveProvider),
         apiKey: effectiveApiKey,
         customEndpoint:
-          !isOffline && draftMode === 'direct' && effectiveProvider === 'custom'
+          !isOffline && effectiveMode === 'direct' && effectiveProvider === 'custom'
             ? draftCustomEndpoint.trim()
             : '',
       });
@@ -888,6 +928,7 @@ export default function AiChatScreen() {
     draftModel,
     draftApiKey,
     draftCustomEndpoint,
+    isAuthenticated,
     t,
   ]);
 
@@ -923,28 +964,26 @@ export default function AiChatScreen() {
     const list = listRef.current;
     if (!list) return;
     if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined' && window.scrollY !== 0) {
+        window.scrollTo(0, 0);
+      }
       type WebScrollNode = {
         scrollHeight?: number;
         scrollTop?: number;
-        scrollTo?: (opts: { top: number; behavior?: ScrollBehavior }) => void;
       };
       const nativeRef = (
         list as unknown as { getNativeScrollRef?: () => WebScrollNode | undefined }
       ).getNativeScrollRef?.();
       const node = (list.getScrollableNode?.() ?? nativeRef) as WebScrollNode | undefined;
       if (node && typeof node.scrollHeight === 'number') {
-        if (!animated) {
-          node.scrollTop = node.scrollHeight;
-          if (typeof node.scrollTo === 'function') {
-            node.scrollTo({ top: node.scrollHeight, behavior: 'auto' });
-          }
-        } else if (typeof node.scrollTo === 'function') {
-          node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' });
-        } else {
-          node.scrollTop = node.scrollHeight;
-        }
+        node.scrollTop = node.scrollHeight;
         return;
       }
+    }
+    if (contentHeightRef.current > 0 && viewportHeightRef.current > 0) {
+      const targetOffset = Math.max(0, contentHeightRef.current - viewportHeightRef.current);
+      list.scrollToOffset({ offset: targetOffset, animated });
+      return;
     }
     list.scrollToEnd({ animated });
   }, []);
@@ -963,6 +1002,7 @@ export default function AiChatScreen() {
       }, 5200);
       if (messagesRef.current[messagesRef.current.length - 1]?.id === msgId) {
         pendingToastScrollRef.current = true;
+        shouldStickToBottomRef.current = true;
         if (scrollTimerRef.current !== null) {
           clearTimeout(scrollTimerRef.current);
         }
@@ -998,8 +1038,8 @@ export default function AiChatScreen() {
   const resetChatViewport = useCallback(() => {
     chatEpochRef.current += 1;
     sendInFlightRef.current = false;
-    setIsSending(false);
-    setLiveStepLabel(null);
+    shouldStickToBottomRef.current = true;
+    contentHeightRef.current = 0;
     setMessages([]);
     messagesRef.current = [];
     setSaveStateByMsgId({});
@@ -1199,7 +1239,7 @@ export default function AiChatScreen() {
     (conv: StoredChatConversation, allowBankSnapshot: boolean) => {
       chatEpochRef.current += 1;
       sendInFlightRef.current = false;
-      setIsSending(false);
+      shouldStickToBottomRef.current = true;
       setBusyMsgIds({});
       setSaveToastClearance(false);
       pendingToastScrollRef.current = false;
@@ -1222,6 +1262,24 @@ export default function AiChatScreen() {
         if (liveMsg) nextMessages.push(liveMsg);
       }
       const allowedIds = new Set(nextMessages.map((m) => m.id));
+
+      const restoredUndo: Record<string, AgentUndoBundle> = {};
+      const restoredActionStates: Record<string, 'applied' | 'undone'> = {};
+      const restoredPending: Record<string, AgentPendingConfirmation[]> = {};
+      for (const m of nextMessages) {
+        const meta = getCompletedChatRunMeta(m.id, historyScopeUserIdRef.current);
+        if (!meta) continue;
+        if (meta.undoBundle && hasAgentUndoEntries(meta.undoBundle)) {
+          restoredUndo[m.id] = meta.undoBundle;
+          restoredActionStates[m.id] = 'applied';
+        }
+        if (meta.pendingConfirmations.length > 0) {
+          restoredPending[m.id] = meta.pendingConfirmations;
+        }
+      }
+      agentUndoByMsgIdRef.current = restoredUndo;
+      setAgentActionStateByMsgId(restoredActionStates);
+      setPendingConfirmationsByMsgId(restoredPending);
 
       const nextCardStates: Record<string, CardSaveState> = {};
       if (conv.cardStates) {
@@ -1310,6 +1368,7 @@ export default function AiChatScreen() {
     const ownerLost = prevIsOwnerRef.current && !scopeIsOwner;
 
     if (userChanged || ownerLost) {
+      resetAiChatRuntimeForScopeChange();
       resetChatViewport();
       setIsHistoryOpen(false);
       lastWrittenHistoryRawRef.current = null;
@@ -1922,7 +1981,7 @@ export default function AiChatScreen() {
     async (overrideText?: string) => {
       const raw = overrideText !== undefined ? overrideText : inputText;
       const trimmed = raw.trim();
-      if (!trimmed || sendInFlightRef.current) return;
+      if (!trimmed || sendInFlightRef.current || isSending) return;
 
       const requestEpoch = chatEpochRef.current;
       const scopeUserId = user?.id ?? null;
@@ -1936,8 +1995,7 @@ export default function AiChatScreen() {
       }
 
       sendInFlightRef.current = true;
-      setIsSending(true);
-      setLiveStepLabel(null);
+      shouldStickToBottomRef.current = true;
       if (overrideText === undefined) {
         setInputText('');
       }
@@ -1963,106 +2021,196 @@ export default function AiChatScreen() {
       const withUserMessages = [...prevMessages, userMsg];
       messagesRef.current = withUserMessages;
       setMessages(withUserMessages);
-      persistConversationSnapshot(targetConvId, {
+      void persistConversationSnapshot(targetConvId, {
         messages: withUserMessages,
         sync: false,
         scopeUserId,
         allowBankSnapshot: scopeIsOwner,
       });
 
-      try {
-        const result = await runAgenticChatTurn({
+      if (scrollTimerRef.current !== null) clearTimeout(scrollTimerRef.current);
+      if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = requestAnimationFrame(() => {
+          scrollRafRef.current = null;
+          if (mountedRef.current) scrollListToBottom(false);
+        });
+      });
+
+      const runId = `run-${Crypto.randomUUID()}`;
+      const finishErrorLabel = t('aiChat.send_error');
+      const bgDoneToastLabel = t('aiChat.bg_done_toast');
+      const capturedUser = user;
+      const capturedSyncNow = syncNow;
+
+      void startBackgroundChatRun({
+        runId,
+        conversationId: targetConvId,
+        scopeUserId,
+        allowBankSnapshot: scopeIsOwner,
+        userMessageText: trimmed,
+        turnParams: {
           message: trimmed,
           history: historySnapshot,
           context: assistantContext,
           executorDeps: agentExecutorDeps,
-          onStepProgress: (progress) => {
-            if (mountedRef.current && chatEpochRef.current === requestEpoch) {
-              setLiveStepLabel(progress.label);
-            }
-          },
-        });
-        if (!mountedRef.current || chatEpochRef.current !== requestEpoch) return;
-
-        const assistantId = `assistant-${Crypto.randomUUID()}`;
-        if (result.undoBundle && hasAgentUndoEntries(result.undoBundle)) {
-          agentUndoByMsgIdRef.current[assistantId] = result.undoBundle;
-          setAgentActionStateByMsgId((prev) => ({ ...prev, [assistantId]: 'applied' }));
-        }
-        if (result.pendingConfirmations.length > 0) {
-          setPendingConfirmationsByMsgId((prev) => ({
-            ...prev,
-            [assistantId]: result.pendingConfirmations,
-          }));
-        }
-
-        const assistantMsg: ChatMessage = {
-          id: assistantId,
-          role: 'assistant',
-          text: result.reply.message,
-          reply: result.reply,
-          fallbackNotice: result.usedFallback ? result.fallbackNotice : undefined,
-          fallbackReason: result.usedFallback ? result.fallbackReason : undefined,
-          createdAt: nowIso(),
-        };
-        const withAssistantMessages = [...messagesRef.current, assistantMsg];
-        messagesRef.current = withAssistantMessages;
-        setMessages(withAssistantMessages);
-        persistConversationSnapshot(targetConvId, {
-          messages: withAssistantMessages,
-          sync: true,
-          scopeUserId,
-          allowBankSnapshot: scopeIsOwner,
-        });
-
-        if (
-          result.reply.intent === 'change_setting' &&
-          result.reply.settingChanges &&
-          result.reply.settingChanges.length > 0
-        ) {
-          void applySettingChanges(
-            assistantId,
-            result.reply.settingChanges,
-            targetConvId,
-            requestEpoch,
-          );
-        }
-      } catch {
-        if (!mountedRef.current || chatEpochRef.current !== requestEpoch) return;
-        const errMsg: ChatMessage = {
-          id: `assistant-${Crypto.randomUUID()}`,
-          role: 'assistant',
-          text: t('aiChat.send_error'),
-          createdAt: nowIso(),
-        };
-        const withErrorMessages = [...messagesRef.current, errMsg];
-        messagesRef.current = withErrorMessages;
-        setMessages(withErrorMessages);
-        persistConversationSnapshot(targetConvId, {
-          messages: withErrorMessages,
-          sync: true,
-          scopeUserId,
-          allowBankSnapshot: scopeIsOwner,
-        });
-      } finally {
-        if (chatEpochRef.current === requestEpoch) {
-          sendInFlightRef.current = false;
-          if (mountedRef.current) {
-            setIsSending(false);
-            setLiveStepLabel(null);
+        },
+        onComplete: async ({ result, error, isStale }) => {
+          if (chatEpochRef.current === requestEpoch) {
+            sendInFlightRef.current = false;
           }
-        }
-      }
+          if (isStale) return false;
+
+          const assistantId = `assistant-${Crypto.randomUUID()}`;
+          let assistantMsg: ChatMessage;
+          let undoBundle: AgentUndoBundle | undefined;
+          let pendingConfirmations: AgentPendingConfirmation[] = [];
+
+          if (result && !error) {
+            undoBundle =
+              result.undoBundle && hasAgentUndoEntries(result.undoBundle)
+                ? result.undoBundle
+                : undefined;
+            pendingConfirmations = result.pendingConfirmations;
+            storeCompletedChatRunMeta({
+              assistantMsgId: assistantId,
+              conversationId: targetConvId,
+              scopeUserId,
+              undoBundle,
+              pendingConfirmations,
+              createdAt: Date.now(),
+            });
+            assistantMsg = {
+              id: assistantId,
+              role: 'assistant',
+              text: result.reply.message,
+              reply: result.reply,
+              fallbackNotice: result.usedFallback ? result.fallbackNotice : undefined,
+              fallbackReason: result.usedFallback ? result.fallbackReason : undefined,
+              createdAt: nowIso(),
+            };
+          } else {
+            assistantMsg = {
+              id: assistantId,
+              role: 'assistant',
+              text: finishErrorLabel,
+              createdAt: nowIso(),
+            };
+          }
+
+          const viewingSameThread =
+            mountedRef.current &&
+            historyScopeUserIdRef.current === scopeUserId &&
+            activeConversationIdRef.current === targetConvId &&
+            chatEpochRef.current === requestEpoch;
+
+          if (viewingSameThread) {
+            if (undoBundle) {
+              agentUndoByMsgIdRef.current[assistantId] = undoBundle;
+              setAgentActionStateByMsgId((prev) => ({ ...prev, [assistantId]: 'applied' }));
+            }
+            if (pendingConfirmations.length > 0) {
+              setPendingConfirmationsByMsgId((prev) => ({
+                ...prev,
+                [assistantId]: pendingConfirmations,
+              }));
+            }
+
+            const withAssistantMessages = [...messagesRef.current, assistantMsg];
+            messagesRef.current = withAssistantMessages;
+            setMessages(withAssistantMessages);
+            void persistConversationSnapshot(targetConvId, {
+              messages: withAssistantMessages,
+              sync: true,
+              scopeUserId,
+              allowBankSnapshot: scopeIsOwner,
+            });
+
+            if (
+              result?.reply.intent === 'change_setting' &&
+              result.reply.settingChanges &&
+              result.reply.settingChanges.length > 0
+            ) {
+              void applySettingChanges(
+                assistantId,
+                result.reply.settingChanges,
+                targetConvId,
+                requestEpoch,
+              );
+            }
+            return true;
+          }
+
+          // Background path: screen unmounted or switched to another conversation.
+          // Read fresh history directly from SQLite and append without clobbering other threads.
+          try {
+            const rows = await db.query<{ value: string; userId?: string | null }>(
+              'SELECT value, user_id FROM config WHERE key = ? AND deleted_at IS NULL LIMIT 1',
+              [AI_CHAT_HISTORY_CONFIG_KEY],
+            );
+            const existingRaw = rows[0]?.value ?? '[]';
+            const parsed = parseChatHistory(existingRaw, { allowBankSnapshot: scopeIsOwner });
+            const existingConv = parsed.find((c) => c.id === targetConvId && !c.deletedAt);
+            const storedReply = toStoredMessage(assistantMsg, scopeIsOwner);
+            if (storedReply) {
+              const baseMsgs = existingConv?.messages ?? [];
+              const mergedMsgs = baseMsgs.some((m) => m.id === storedReply.id)
+                ? baseMsgs
+                : [...baseMsgs, storedReply];
+              const tsNow = nowIso();
+              const record: StoredChatConversation = {
+                id: targetConvId,
+                title:
+                  existingConv?.customTitle && existingConv.title.trim()
+                    ? existingConv.title
+                    : deriveConversationTitle(mergedMsgs) || existingConv?.title || '',
+                preview: deriveConversationPreview(mergedMsgs),
+                createdAt: existingConv?.createdAt ?? tsNow,
+                updatedAt: tsNow,
+                messageCount: mergedMsgs.length,
+                messages: mergedMsgs,
+                ...(existingConv?.customTitle ? { customTitle: true } : {}),
+                ...(existingConv?.cardStates ? { cardStates: existingConv.cardStates } : {}),
+                ...(existingConv?.settingStates ? { settingStates: existingConv.settingStates } : {}),
+                ...(existingConv?.simPresets ? { simPresets: existingConv.simPresets } : {}),
+                ...(existingConv?.selectedBillIdByMsgId
+                  ? { selectedBillIdByMsgId: existingConv.selectedBillIdByMsgId }
+                  : {}),
+              };
+              const nextHistory = pruneChatHistory(
+                upsertConversation(parsed, record, { allowBankSnapshot: scopeIsOwner }),
+                { allowBankSnapshot: scopeIsOwner },
+              );
+              const serialized = JSON.stringify(nextHistory);
+              await setConfigValue(AI_CHAT_HISTORY_CONFIG_KEY, serialized, scopeUserId);
+              if (capturedUser) {
+                void Promise.resolve(capturedSyncNow()).catch(() => {});
+              }
+              if (mountedRef.current && historyScopeUserIdRef.current === scopeUserId) {
+                conversationsRef.current = nextHistory;
+                setConversations(nextHistory);
+              }
+            }
+          } catch {
+            // Best-effort background persistence.
+          }
+          showToast({ message: bgDoneToastLabel });
+          return false;
+        },
+      });
     },
     [
       inputText,
-      user?.id,
+      isSending,
+      user,
       isOwner,
       assistantContext,
       agentExecutorDeps,
       applySettingChanges,
       persistActiveId,
       persistConversationSnapshot,
+      scrollListToBottom,
+      syncNow,
       t,
     ],
   );
@@ -2361,21 +2509,59 @@ export default function AiChatScreen() {
     [user, syncNow, t, persistConversationSnapshot],
   );
 
-  const handleContentSizeChange = useCallback(() => {
-    if (pendingToastScrollRef.current) {
+  const handleListLayout = useCallback((event: LayoutChangeEvent) => {
+    viewportHeightRef.current = event.nativeEvent.layout.height;
+    if (shouldStickToBottomRef.current) {
       scrollListToBottom(false);
-      return;
     }
-    if (messages.length > prevMsgCountRef.current) {
-      prevMsgCountRef.current = messages.length;
-      if (scrollTimerRef.current !== null) {
-        clearTimeout(scrollTimerRef.current);
+  }, [scrollListToBottom]);
+
+  const handleListScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+    contentHeightRef.current = contentSize.height;
+    viewportHeightRef.current = layoutMeasurement.height;
+    const distanceFromBottom =
+      contentSize.height - (contentOffset.y + layoutMeasurement.height);
+    shouldStickToBottomRef.current = distanceFromBottom <= 120;
+  }, []);
+
+  const handleContentSizeChange = useCallback(
+    (_w: number, h: number) => {
+      contentHeightRef.current = h;
+      if (pendingToastScrollRef.current) {
+        scrollListToBottom(false);
+        return;
       }
-      scrollTimerRef.current = setTimeout(() => {
-        scrollListToBottom(true);
-      }, 60);
+      if (messages.length > prevMsgCountRef.current || shouldStickToBottomRef.current) {
+        prevMsgCountRef.current = Math.max(prevMsgCountRef.current, messages.length);
+        if (scrollTimerRef.current !== null) {
+          clearTimeout(scrollTimerRef.current);
+        }
+        scrollTimerRef.current = setTimeout(() => {
+          scrollTimerRef.current = null;
+          if (mountedRef.current && shouldStickToBottomRef.current) {
+            scrollListToBottom(false);
+          }
+        }, 40);
+      }
+    },
+    [messages.length, scrollListToBottom],
+  );
+
+  useEffect(() => {
+    if (messages.length === 0 || !shouldStickToBottomRef.current) return;
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current);
     }
-  }, [messages.length, scrollListToBottom]);
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        if (mountedRef.current && shouldStickToBottomRef.current) {
+          scrollListToBottom(false);
+        }
+      });
+    });
+  }, [messages.length, isSending, liveStepLabel, scrollListToBottom]);
 
   const tagById = useMemo(() => {
     const map = new Map<string, string>();
@@ -4129,6 +4315,9 @@ export default function AiChatScreen() {
             contentContainerStyle={styles.listContent}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="on-drag"
+            onLayout={handleListLayout}
+            onScroll={handleListScroll}
+            scrollEventThrottle={32}
             onContentSizeChange={handleContentSizeChange}
             ListFooterComponent={
               isSending || saveToastClearance ? (
@@ -4215,7 +4404,9 @@ export default function AiChatScreen() {
                 {t('aiChat.settings_title')}
               </Text>
               <Text style={[styles.modalSubtitle, { color: colors.textSecondary }]}>
-                {t('aiChat.settings_subtitle')}
+                {isAuthenticated
+                  ? t('aiChat.settings_subtitle')
+                  : t('aiChat.settings_subtitle_local')}
               </Text>
             </View>
             <Pressable
@@ -4234,12 +4425,16 @@ export default function AiChatScreen() {
             {t('aiChat.mode_label')}
           </Text>
           <View style={styles.chipWrapRow}>
-            {(
-              [
-                { id: 'direct', label: t('aiChat.mode_direct') },
-                { id: 'cloud_proxy', label: t('aiChat.mode_cloud') },
-                { id: 'offline', label: t('aiChat.mode_offline') },
-              ] as const
+            {(isAuthenticated
+              ? ([
+                  { id: 'cloud_proxy', label: t('aiChat.mode_cloud') },
+                  { id: 'direct', label: t('aiChat.mode_direct') },
+                  { id: 'offline', label: t('aiChat.mode_offline') },
+                ] as const)
+              : ([
+                  { id: 'direct', label: t('aiChat.mode_direct') },
+                  { id: 'offline', label: t('aiChat.mode_offline') },
+                ] as const)
             ).map((opt) => {
               const selected = draftMode === opt.id;
               return (
@@ -4268,12 +4463,6 @@ export default function AiChatScreen() {
               );
             })}
           </View>
-
-          {draftMode === 'cloud_proxy' && !user ? (
-            <Text style={[styles.helperHint, { color: colors.brandText }]}>
-              {t('aiChat.mode_cloud_signin_hint')}
-            </Text>
-          ) : null}
 
           {/* Provider Selector */}
           <Text style={[styles.fieldLabel, { color: colors.textSecondary, marginTop: 18 }]}>
@@ -4486,8 +4675,18 @@ export default function AiChatScreen() {
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1 },
-  flex1: { flex: 1 },
+  root: {
+    flex: 1,
+    minHeight: 0,
+    ...(Platform.OS === 'web'
+      ? {
+          height: '100dvh' as unknown as number,
+          maxHeight: '100dvh' as unknown as number,
+          overflow: 'hidden' as const,
+        }
+      : {}),
+  },
+  flex1: { flex: 1, minHeight: 0 },
   headerOuter: {
     borderBottomWidth: StyleSheet.hairlineWidth,
     width: '100%',

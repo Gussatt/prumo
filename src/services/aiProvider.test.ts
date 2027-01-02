@@ -31,7 +31,10 @@ import {
   clearAiProviderConfig,
   DEFAULT_AI_PROVIDER_CONFIG,
   loadAiProviderConfig,
+  loadAiProviderConfigForSession,
   redactAiSecret,
+  requestRawAiJsonTurn,
+  resolveEffectiveAiProviderConfig,
   saveAiProviderConfig,
   sendAiChatMessage,
   validateCustomEndpointUrl,
@@ -660,5 +663,119 @@ describe('sendAiChatMessage provider routing & fallback', () => {
     expect(errRes.fallbackNotice).toContain('UPSTREAM_HTTP_404');
     expect(errRes.fallbackNotice).not.toContain(secret);
     expect(errRes.fallbackNotice).toContain('[REDACTED]');
+  });
+
+  it('auto-selects cloud_proxy (Gemini) on login when unconfigured or unkeyed direct, and hides cloud_proxy when logged out', async () => {
+    // 1. Logged in, no stored config, cloud proxy available -> Gemini cloud_proxy
+    const freshLoggedIn = await loadAiProviderConfigForSession({
+      isAuthenticated: true,
+      cloudProxyAvailable: true,
+    });
+    expect(freshLoggedIn).toEqual({
+      mode: 'cloud_proxy',
+      provider: 'google',
+      model: 'gemini-3.5-flash-lite',
+      apiKey: '',
+      customEndpoint: '',
+    });
+
+    // 2. Logged in, stale unkeyed direct config -> auto-promoted to cloud_proxy
+    await saveAiProviderConfig({ mode: 'direct', provider: 'google', apiKey: '' });
+    const unkeyedLoggedIn = await loadAiProviderConfigForSession({
+      isAuthenticated: true,
+      cloudProxyAvailable: true,
+    });
+    expect(unkeyedLoggedIn.mode).toBe('cloud_proxy');
+    expect(unkeyedLoggedIn.provider).toBe('google');
+
+    // 3. Explicit offline, keyed direct, and custom endpoint configs are preserved
+    expect(
+      resolveEffectiveAiProviderConfig(
+        { mode: 'offline', provider: 'offline', model: 'local-engine', apiKey: '', customEndpoint: '' },
+        { hasStoredConfig: true, isAuthenticated: true, cloudProxyAvailable: true },
+      ).mode,
+    ).toBe('offline');
+    expect(
+      resolveEffectiveAiProviderConfig(
+        {
+          mode: 'direct',
+          provider: 'openai',
+          model: 'gpt-4o-mini',
+          apiKey: 'sk-byok-123456',
+          customEndpoint: '',
+        },
+        { hasStoredConfig: true, isAuthenticated: true, cloudProxyAvailable: true },
+      ),
+    ).toMatchObject({ mode: 'direct', provider: 'openai', apiKey: 'sk-byok-123456' });
+    expect(
+      resolveEffectiveAiProviderConfig(
+        {
+          mode: 'direct',
+          provider: 'custom',
+          model: 'local-llm',
+          apiKey: '',
+          customEndpoint: 'https://llm.example.com/v1',
+        },
+        { hasStoredConfig: true, isAuthenticated: true, cloudProxyAvailable: true },
+      ).mode,
+    ).toBe('direct');
+
+    // 4. Logged in, cloud proxy unavailable -> stays direct
+    expect(
+      resolveEffectiveAiProviderConfig(DEFAULT_AI_PROVIDER_CONFIG, {
+        hasStoredConfig: false,
+        isAuthenticated: true,
+        cloudProxyAvailable: false,
+      }).mode,
+    ).toBe('direct');
+
+    // 5. Logged out, saved cloud_proxy -> coerced to direct without erasing AsyncStorage
+    await saveAiProviderConfig({ mode: 'cloud_proxy', provider: 'google' });
+    const loggedOutCfg = await loadAiProviderConfigForSession({
+      isAuthenticated: false,
+      cloudProxyAvailable: true,
+    });
+    expect(loggedOutCfg.mode).toBe('direct');
+    const persisted = await loadAiProviderConfig();
+    expect(persisted.mode).toBe('cloud_proxy');
+
+    // 6. Both sendAiChatMessage and requestRawAiJsonTurn route via cloud_proxy automatically when authenticated
+    asyncStorageMap.clear();
+    const proxyFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          provider: 'google',
+          model: 'gemini-3.5-flash-lite',
+          rawText: JSON.stringify({
+            intent: 'safe_to_spend',
+            message: 'ok',
+          }),
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const chatRes = await sendAiChatMessage({
+      message: 'quanto posso gastar?',
+      context: TEST_CONTEXT,
+      accessToken: 'jwt-valid',
+      supabaseUrl: 'https://demo.supabase.co',
+      fetchImpl: proxyFetch as unknown as typeof fetch,
+    });
+    expect(chatRes.usedFallback).toBe(false);
+    expect(chatRes.mode).toBe('cloud_proxy');
+    expect(chatRes.provider).toBe('google');
+
+    const rawRes = await requestRawAiJsonTurn({
+      systemPrompt: 'sys',
+      message: 'oi',
+      accessToken: 'jwt-valid',
+      supabaseUrl: 'https://demo.supabase.co',
+      fetchImpl: proxyFetch as unknown as typeof fetch,
+    });
+    expect(rawRes.ok).toBe(true);
+    expect(rawRes.mode).toBe('cloud_proxy');
+    expect(rawRes.provider).toBe('google');
   });
 });

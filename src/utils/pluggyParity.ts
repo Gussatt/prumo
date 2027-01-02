@@ -2,7 +2,7 @@ import { subDays } from 'date-fns';
 import type { CreditCard, Transaction } from '../db/db';
 import { getDateKey, parseDateKey, toDateKey } from './dateKey';
 import { computeDailyLedger } from './ledgerEngine';
-import { extractPluggyTransactionDateYmd } from './pluggyPassport';
+import { extractPluggyTransactionDateYmd, isPluggyBillPayment } from './pluggyPassport';
 import type {
   PluggyAccountsSnapshotAccountV1,
   PluggyAccountsSnapshotV1,
@@ -11,6 +11,7 @@ import { isLikelyFalsePositiveRecurring } from './recurringBillClassifier';
 import {
   cleanTransactionDescription,
   hasRawBankBoilerplate,
+  isCardIssuerBillPaymentText,
 } from './transactionDescription';
 
 export const OPENING_BALANCE_ANCHOR_DESC = 'Saldo inicial · Open Finance';
@@ -47,6 +48,13 @@ export interface FalsePositiveRecurringItem {
   amount: number;
 }
 
+export interface DuplicateBillPaymentItem {
+  id: string;
+  description: string;
+  amount: number;
+  dateYmd: string;
+}
+
 export interface OpeningBalanceAnchorPlan {
   existingAnchorId: string | null;
   anchorDateYmd: string;
@@ -66,6 +74,7 @@ export interface BankParityAuditResult {
   creditAccounts: BankParityAccountRow[];
   descriptionCleanups: DescriptionCleanupItem[];
   falsePositiveRecurring: FalsePositiveRecurringItem[];
+  duplicateBillPayments: DuplicateBillPaymentItem[];
   missingCreditCards: MissingPluggyCreditCard[];
   unlinkedCreditTxCount: number;
   projectedLedgerAfterCleanupCents: number;
@@ -372,6 +381,7 @@ export function computeBankParityAudit(
 
   const descriptionCleanups: DescriptionCleanupItem[] = [];
   const falsePositiveRecurring: FalsePositiveRecurringItem[] = [];
+  const duplicateBillPayments: DuplicateBillPaymentItem[] = [];
   let unlinkedCreditTxCount = 0;
   let existingAnchorId: string | null = null;
   let earliestNonAnchorYmd: string | null = null;
@@ -402,6 +412,22 @@ export function computeBankParityAudit(
       });
     }
 
+    const cleanedDesc = cleanTransactionDescription(desc) || desc;
+    if (
+      (tx.type === 'daily' || tx.type === 'expense') &&
+      desc !== OPENING_BALANCE_ANCHOR_DESC &&
+      (isPluggyBillPayment({ description: desc }) ||
+        isCardIssuerBillPaymentText(desc) ||
+        isCardIssuerBillPaymentText(cleanedDesc))
+    ) {
+      duplicateBillPayments.push({
+        id: tx.id,
+        description: cleanedDesc,
+        amount: tx.amount,
+        dateYmd: getDateKey(tx.date),
+      });
+    }
+
     if (tx.type === 'credit' && !tx.cardId) {
       unlinkedCreditTxCount += 1;
     }
@@ -414,11 +440,12 @@ export function computeBankParityAudit(
     creditCardLimits,
   );
 
-  // Simulate removing false-positive recurring flags and excluding any existing anchor
+  // Simulate removing duplicate bill payments & false-positive recurring flags and excluding any existing anchor
   // so the calculated opening-balance anchor hits EXACT R$ 0,00 parity after cleanup.
   const fpIds = new Set(falsePositiveRecurring.map((fp) => fp.id));
+  const dupBillIds = new Set(duplicateBillPayments.map((d) => d.id));
   const simulatedTxs: Transaction[] = activeTxs
-    .filter((tx) => tx.id !== existingAnchorId)
+    .filter((tx) => tx.id !== existingAnchorId && !dupBillIds.has(tx.id))
     .map((tx) =>
       fpIds.has(tx.id)
         ? {
@@ -443,17 +470,19 @@ export function computeBankParityAudit(
     existingAnchorId !== null
       ? toCents(
           computeDailyLedger({
-            transactions: activeTxs.map((tx) =>
-              fpIds.has(tx.id)
-                ? {
-                    ...tx,
-                    isRecurring: false,
-                    recurringFrequency: undefined,
-                    recurringIndefinite: true,
-                    recurringCount: undefined,
-                  }
-                : tx,
-            ),
+            transactions: activeTxs
+              .filter((tx) => !dupBillIds.has(tx.id))
+              .map((tx) =>
+                fpIds.has(tx.id)
+                  ? {
+                      ...tx,
+                      isRecurring: false,
+                      recurringFrequency: undefined,
+                      recurringIndefinite: true,
+                      recurringCount: undefined,
+                    }
+                  : tx,
+              ),
             creditCards: [...activeCards],
             startDate: todayDate,
             endDate: todayDate,
@@ -495,6 +524,7 @@ export function computeBankParityAudit(
   const hasAnyAction =
     descriptionCleanups.length > 0 ||
     falsePositiveRecurring.length > 0 ||
+    duplicateBillPayments.length > 0 ||
     missingCreditCards.length > 0 ||
     needsAnchorUpdate;
 
@@ -509,6 +539,7 @@ export function computeBankParityAudit(
     creditAccounts,
     descriptionCleanups,
     falsePositiveRecurring,
+    duplicateBillPayments,
     missingCreditCards,
     unlinkedCreditTxCount,
     projectedLedgerAfterCleanupCents,

@@ -338,4 +338,104 @@ describe('pluggyPassport transaction mapper', () => {
       expandFutureInstallments: true,
     });
   });
+
+  it('flags bank-side card-issuer corporate bill payments without affecting Drive Itaquaquecetuba, merchants, or CREDIT purchases', () => {
+    const bankMapped = mapPluggyTransactionsToStatementResult(
+      { id: 'acc-bank', type: 'BANK', name: 'Conta', marketingName: 'Nubank' },
+      [
+        {
+          id: 'tx-mp',
+          accountId: 'acc-bank',
+          description: 'Mercado Pago Instituicao de Paga...',
+          amount: -229.2,
+          date: '2027-01-02T12:00:00.000Z',
+          type: 'DEBIT',
+          status: 'POSTED',
+        },
+        {
+          id: 'tx-nu',
+          accountId: 'acc-bank',
+          description: 'Nu Pagamentos Sa Instituicao de...',
+          amount: -72.74,
+          date: '2027-01-02T12:00:00.000Z',
+          type: 'DEBIT',
+          status: 'POSTED',
+        },
+        {
+          id: 'tx-santander',
+          accountId: 'acc-bank',
+          description: 'Banco Santander (Brasil)',
+          amount: -1287.86,
+          date: '2027-01-02T12:00:00.000Z',
+          type: 'DEBIT',
+          status: 'POSTED',
+        },
+        {
+          id: 'tx-drive',
+          accountId: 'acc-bank',
+          description: 'Drive Itaquaquecetuba',
+          amount: -75.5,
+          date: '2027-01-02T12:00:00.000Z',
+          type: 'DEBIT',
+          status: 'POSTED',
+        },
+        {
+          id: 'tx-mp-merchant',
+          accountId: 'acc-bank',
+          description: 'MP *Padaria',
+          amount: -18.0,
+          date: '2027-01-02T12:00:00.000Z',
+          type: 'DEBIT',
+          status: 'POSTED',
+        },
+        {
+          id: 'tx-meli',
+          accountId: 'acc-bank',
+          description: 'Mercado Livre',
+          amount: -120.0,
+          date: '2027-01-02T12:00:00.000Z',
+          type: 'DEBIT',
+          status: 'POSTED',
+        },
+        {
+          id: 'tx-pix-nu-receiver',
+          accountId: 'acc-bank',
+          description: 'Transferência enviada pelo Pix',
+          paymentData: { receiver: { name: 'Nu Pagamentos S.A.' } },
+          amount: -450.0,
+          date: '2027-01-02T12:00:00.000Z',
+          type: 'DEBIT',
+          status: 'POSTED',
+        },
+      ],
+      { defaultOutflowType: 'daily' },
+    );
+
+    expect(bankMapped.result.rows.map((r) => r.isBillPayment)).toEqual([
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+    ]);
+
+    const creditMapped = mapPluggyTransactionsToStatementResult(
+      { id: 'acc-cc', type: 'CREDIT', name: 'Cartão', marketingName: 'Santander' },
+      [
+        {
+          id: 'tx-cc-1',
+          accountId: 'acc-cc',
+          description: 'Banco Santander (Brasil) Seguro',
+          amount: 49.9,
+          date: '2027-01-02T12:00:00.000Z',
+          type: 'DEBIT',
+          status: 'POSTED',
+        },
+      ],
+    );
+    expect(creditMapped.result.rows[0].isBillPayment).toBe(false);
+    expect(creditMapped.result.rows[0].explicitType).toBe('credit');
+  });
 });

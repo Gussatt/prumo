@@ -43,6 +43,7 @@ export interface BuildRemainingInstallmentProjectionsParams {
   perInstallmentAmount: number;
   groupId: string;
   existingTransactions?: readonly Transaction[];
+  preferredDayOfMonth?: number | null;
 }
 
 // Explicit parcel cues only — intentionally rejects bare calendar dates like "COMPRA 02/10" or "PIX 15/03".
@@ -260,7 +261,14 @@ export function findExistingInstallmentMatch(
 export function buildRemainingInstallmentProjections(
   params: BuildRemainingInstallmentProjectionsParams,
 ): ProjectedInstallmentRow[] {
-  const { info, currentDateYmd, perInstallmentAmount, groupId, existingTransactions = [] } = params;
+  const {
+    info,
+    currentDateYmd,
+    perInstallmentAmount,
+    groupId,
+    existingTransactions = [],
+    preferredDayOfMonth = null,
+  } = params;
 
   if (
     !isValidInstallmentPair(info.installmentNumber, info.totalInstallments) ||
@@ -285,11 +293,32 @@ export function buildRemainingInstallmentProjections(
     }
   }
 
+  const validPreferredDay =
+    typeof preferredDayOfMonth === 'number' &&
+    Number.isFinite(preferredDayOfMonth) &&
+    preferredDayOfMonth >= 1
+      ? Math.min(31, Math.floor(preferredDayOfMonth))
+      : null;
+
   const projections: ProjectedInstallmentRow[] = [];
   for (let idx = info.installmentNumber + 1; idx <= info.totalInstallments; idx += 1) {
     if (existingIndices.has(idx)) continue;
     const offset = idx - info.installmentNumber;
-    const occDate = addMonths(baseDate, offset);
+    let occDate = addMonths(baseDate, offset);
+    if (validPreferredDay !== null) {
+      const targetYear = occDate.getFullYear();
+      const targetMonth = occDate.getMonth();
+      const lastDayOfMonth = new Date(targetYear, targetMonth + 1, 0).getDate();
+      occDate = new Date(
+        targetYear,
+        targetMonth,
+        Math.min(validPreferredDay, lastDayOfMonth),
+        12,
+        0,
+        0,
+        0,
+      );
+    }
     const dateYmd = toDateKey(occDate);
     if (!dateYmd) continue;
 

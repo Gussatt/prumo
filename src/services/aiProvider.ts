@@ -223,15 +223,91 @@ function sanitizeConfig(raw: Partial<AiProviderConfig> | null | undefined): AiPr
   };
 }
 
-export async function loadAiProviderConfig(): Promise<AiProviderConfig> {
+interface StoredAiProviderConfigState {
+  config: AiProviderConfig;
+  hasStoredConfig: boolean;
+}
+
+async function loadStoredAiProviderConfigState(): Promise<StoredAiProviderConfigState> {
   try {
     const raw = await AsyncStorage.getItem(AI_PROVIDER_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_AI_PROVIDER_CONFIG };
+    if (!raw) {
+      return { config: { ...DEFAULT_AI_PROVIDER_CONFIG }, hasStoredConfig: false };
+    }
     const parsed = JSON.parse(raw) as Partial<AiProviderConfig>;
-    return sanitizeConfig(parsed);
+    return { config: sanitizeConfig(parsed), hasStoredConfig: true };
   } catch {
-    return { ...DEFAULT_AI_PROVIDER_CONFIG };
+    return { config: { ...DEFAULT_AI_PROVIDER_CONFIG }, hasStoredConfig: false };
   }
+}
+
+export interface EffectiveAiConfigOptions {
+  hasStoredConfig: boolean;
+  isAuthenticated: boolean;
+  cloudProxyAvailable?: boolean;
+}
+
+/**
+ * Pure session-aware policy for AI connection mode:
+ * - Logged out: never expose or use `cloud_proxy` (coerces to `direct` without erasing saved prefs).
+ * - Logged in (with cloud proxy available): auto-select `cloud_proxy` (Google Gemini) when no
+ *   config is saved yet OR when saved `direct` mode has no API key (e.g., an old unkeyed default).
+ *   Explicit `offline`, `custom`, or keyed `direct` configs are always preserved.
+ */
+export function resolveEffectiveAiProviderConfig(
+  stored: AiProviderConfig,
+  options: EffectiveAiConfigOptions,
+): AiProviderConfig {
+  const cloudProxyAvailable =
+    options.cloudProxyAvailable ??
+    isValidSupabaseProxyUrl((process.env.EXPO_PUBLIC_SUPABASE_URL ?? '').trim());
+
+  if (!options.isAuthenticated) {
+    if (stored.mode === 'cloud_proxy') {
+      return { ...stored, mode: 'direct' };
+    }
+    return { ...stored };
+  }
+
+  if (!cloudProxyAvailable) {
+    return { ...stored };
+  }
+
+  if (!options.hasStoredConfig) {
+    return {
+      mode: 'cloud_proxy',
+      provider: 'google',
+      model: getDefaultModelForProvider('google'),
+      apiKey: '',
+      customEndpoint: '',
+    };
+  }
+
+  if (stored.mode === 'direct' && stored.provider !== 'custom' && !stored.apiKey.trim()) {
+    return {
+      ...stored,
+      mode: 'cloud_proxy',
+    };
+  }
+
+  return { ...stored };
+}
+
+export async function loadAiProviderConfig(): Promise<AiProviderConfig> {
+  const { config } = await loadStoredAiProviderConfigState();
+  return config;
+}
+
+export async function loadAiProviderConfigForSession(options: {
+  isAuthenticated: boolean;
+  cloudProxyAvailable?: boolean;
+}): Promise<AiProviderConfig> {
+  const { config, hasStoredConfig } = await loadStoredAiProviderConfigState();
+  return resolveEffectiveAiProviderConfig(config, {
+    hasStoredConfig,
+    isAuthenticated: options.isAuthenticated,
+    cloudProxyAvailable: options.cloudProxyAvailable,
+  });
 }
 
 export async function saveAiProviderConfig(
@@ -641,10 +717,10 @@ export type RawAiJsonTurnResult =
  * Low-level JSON turn runner reusing the exact transport, auth-refresh, retry,
  * timeout, and secret-redaction pipeline for both single-turn chat and the ReAct agent loop.
  */
-export async function requestRawAiJsonTurn(
-  params: RawAiJsonTurnParams,
-): Promise<RawAiJsonTurnResult> {
-  const storedConfig = await loadAiProviderConfig();
+async function resolveEffectiveRequestConfig(
+  params: Pick<RawAiJsonTurnParams, 'config' | 'accessToken' | 'supabaseUrl'>,
+): Promise<AiProviderConfig> {
+  const { config: storedConfig, hasStoredConfig } = await loadStoredAiProviderConfigState();
   const effectiveProvider =
     params.config?.provider && VALID_PROVIDERS.has(params.config.provider)
       ? params.config.provider
@@ -670,6 +746,41 @@ export async function requestRawAiJsonTurn(
               : storedConfig.model,
       })
     : storedConfig;
+
+  if (params.config?.mode !== undefined || providerOverridden) {
+    return baseConfig;
+  }
+
+  const supabaseUrl = (
+    params.supabaseUrl ??
+    process.env.EXPO_PUBLIC_SUPABASE_URL ??
+    ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  const cloudProxyAvailable = isValidSupabaseProxyUrl(supabaseUrl);
+
+  let isAuthenticated = Boolean(params.accessToken?.trim());
+  if (!isAuthenticated && cloudProxyAvailable && supabase) {
+    try {
+      const sessionRes = await supabase.auth.getSession();
+      isAuthenticated = Boolean(sessionRes.data?.session?.access_token?.trim());
+    } catch {
+      isAuthenticated = false;
+    }
+  }
+
+  return resolveEffectiveAiProviderConfig(baseConfig, {
+    hasStoredConfig,
+    isAuthenticated,
+    cloudProxyAvailable,
+  });
+}
+
+export async function requestRawAiJsonTurn(
+  params: RawAiJsonTurnParams,
+): Promise<RawAiJsonTurnResult> {
+  const baseConfig = await resolveEffectiveRequestConfig(params);
 
   const lang: AiLanguage = params.language === 'en' ? 'en' : 'pt';
   const fetchImpl = params.fetchImpl ?? fetch;
@@ -979,32 +1090,7 @@ export async function requestRawAiJsonTurn(
 export async function sendAiChatMessage(
   params: SendAiChatMessageParams,
 ): Promise<AiChatSendResult> {
-  const storedConfig = await loadAiProviderConfig();
-  const effectiveProvider =
-    params.config?.provider && VALID_PROVIDERS.has(params.config.provider)
-      ? params.config.provider
-      : storedConfig.provider;
-  const providerOverridden =
-    params.config?.provider !== undefined && params.config.provider !== storedConfig.provider;
-
-  const baseConfig = params.config
-    ? sanitizeConfig({
-        ...storedConfig,
-        ...params.config,
-        apiKey:
-          params.config.apiKey !== undefined
-            ? params.config.apiKey
-            : providerOverridden
-              ? ''
-              : storedConfig.apiKey,
-        model:
-          params.config.model !== undefined
-            ? params.config.model
-            : providerOverridden
-              ? getDefaultModelForProvider(effectiveProvider)
-              : storedConfig.model,
-      })
-    : storedConfig;
+  const baseConfig = await resolveEffectiveRequestConfig(params);
 
   const fetchImpl = params.fetchImpl ?? fetch;
   const timeoutMs =

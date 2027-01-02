@@ -29,7 +29,9 @@ export type AgentToolName =
   | 'pluggy_get_overview'
   | 'pluggy_sync_and_import'
   | 'pluggy_align_parity'
-  // Settings, Cloud Sync & Navigation
+  // Settings, Onboarding, Cloud Sync & Navigation
+  | 'get_onboarding_status'
+  | 'complete_initial_setup'
   | 'change_settings'
   | 'sync_cloud_now'
   | 'navigate_to_screen';
@@ -53,6 +55,8 @@ export const ALL_AGENT_TOOLS: readonly AgentToolName[] = [
   'pluggy_get_overview',
   'pluggy_sync_and_import',
   'pluggy_align_parity',
+  'get_onboarding_status',
+  'complete_initial_setup',
   'change_settings',
   'sync_cloud_now',
   'navigate_to_screen',
@@ -364,6 +368,8 @@ function getToolCatalogLines(isOwner: boolean): string[] {
     );
   }
   lines.push(
+    '- get_onboarding_status(): check if initial setup is pending, tx/budget counts, current settings',
+    '- complete_initial_setup({openingBalance?,includeOpeningBalance?,openingDescription?,recurringItems?:[{description,amount,type:"income"|"expense",dayOfMonth,forceToday?}],budgetCategories?:[{name,monthlyAmount}],creditCards?:[{name,closingDay,dueDay,creditLimit?}],dailyDivisor?,userName?,theme?,colorScheme?,language?,markCompleted?}): configure initial setup atomically',
     '- change_settings({theme?,colorScheme?,language?,privacy?,compactDays?,dailyDivisor?,userName?' +
       (isOwner ? ',pluggyAutoSyncEnabled?,pluggyAutoSyncIntervalHours?' : '') +
       '})',
@@ -694,6 +700,15 @@ export function matchOfflineAgenticCalls(
     return [{ tool: 'sync_cloud_now', args: {} }];
   }
 
+  // 6b. Onboarding / initial setup status
+  if (
+    /\b(?:configuracao inicial|setup inicial|initial setup|onboarding|comecar do zero|configurar o app|configurar prumo|primeiros passos)\b/.test(
+      norm,
+    )
+  ) {
+    return [{ tool: 'get_onboarding_status', args: {} }];
+  }
+
   // 7. Navigate commands
   if (/^(?:abrir|abre|ir para|vai para|mostrar|mostra|open|go to|show)\s+/.test(norm)) {
     const routeRules: Array<[RegExp, AgentNavRoute]> = [
@@ -743,6 +758,8 @@ export function getAgentToolStepLabel(tool: AgentToolName, language: 'pt' | 'en'
     pluggy_get_overview: 'Consultando bancos na Pluggy…',
     pluggy_sync_and_import: 'Sincronizando Pluggy e importando…',
     pluggy_align_parity: 'Alinhando paridade bancária…',
+    get_onboarding_status: 'Verificando configuração inicial…',
+    complete_initial_setup: 'Aplicando configuração inicial…',
     change_settings: 'Alterando configurações…',
     sync_cloud_now: 'Sincronizando com a nuvem…',
     navigate_to_screen: 'Preparando atalho de tela…',
@@ -766,6 +783,8 @@ export function getAgentToolStepLabel(tool: AgentToolName, language: 'pt' | 'en'
     pluggy_get_overview: 'Reading Pluggy balances…',
     pluggy_sync_and_import: 'Syncing Pluggy and importing…',
     pluggy_align_parity: 'Aligning bank parity…',
+    get_onboarding_status: 'Checking initial setup status…',
+    complete_initial_setup: 'Applying initial setup…',
     change_settings: 'Updating settings…',
     sync_cloud_now: 'Syncing with cloud…',
     navigate_to_screen: 'Preparing screen shortcut…',

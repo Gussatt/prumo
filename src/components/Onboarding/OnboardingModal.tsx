@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -327,6 +328,40 @@ export function OnboardingModal({
               <X size={20} color={colors.textSecondary} />
             </Pressable>
           </View>
+        </View>
+
+        <View
+          style={{
+            paddingHorizontal: 20,
+            paddingTop: 10,
+            paddingBottom: 4,
+            alignItems: 'flex-start',
+          }}
+        >
+          <Pressable
+            onPress={() => {
+              onClose();
+              if (Platform.OS === 'web') {
+                router.push('/ai-chat');
+              } else {
+                setTimeout(() => router.push('/ai-chat'), 220);
+              }
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={t('onboarding.ask_prumo')}
+            style={({ pressed }) => ({
+              minHeight: 44,
+              paddingHorizontal: 12,
+              borderRadius: 10,
+              backgroundColor: colors.brandSoft,
+              justifyContent: 'center',
+              opacity: pressed ? 0.75 : 1,
+            })}
+          >
+            <Text style={{ fontSize: 13, fontWeight: '600', color: colors.brandText }}>
+              {t('onboarding.ask_prumo')}
+            </Text>
+          </Pressable>
         </View>
 
         <ScrollView

@@ -683,6 +683,7 @@ export function classifyPluggyTransaction(
     accountId: '',
     description: tx.description,
     descriptionRaw: tx.descriptionRaw,
+    category: tx.category,
     amount: 0,
     date: '',
     operationType: tx.operationType,

@@ -9,6 +9,7 @@ import {
 import {
   mapPluggyTransactionsToStatementResult,
   type PluggyAccountSummary,
+  type PluggyCreditData,
   type PluggyRawTransaction,
 } from './pluggyPassport';
 import {
@@ -17,8 +18,8 @@ import {
   resolvePluggyCategoryHintToTagName,
   type PluggyTxClassification,
 } from './pluggySmart';
-
-import { getDateKey } from './dateKey';
+import { resolveCreditCardDueDate } from './creditCardCycle';
+import { getDateKey, toDateKey } from './dateKey';
 import { cleanTransactionDescription } from './transactionDescription';
 import {
   buildExistingRecurringMap,
@@ -49,14 +50,23 @@ export interface PluggySmartPreviewItem extends BankImportPreviewItem {
   autoMarkRecurring: boolean;
   rolloverSourceId: string | null;
   rolloverCapCount: number | null;
+  /** Display-only statement payment due date (YYYY-MM-DD). `dateYmd` stays the purchase date so `applyCreditCardCycles` shifts it exactly once. */
+  dueDateYmd?: string;
+  /** Resolved credit card due day used to keep projected installments pinned (e.g. 31 across Feb). */
+  cardDueDay?: number | null;
 }
+
+export type PluggyCreditCardInput = Pick<CreditCard, 'id' | 'name' | 'color'> & {
+  closingDay?: number | null;
+  dueDay?: number | null;
+};
 
 export interface BuildPluggyBatchPreviewParams {
   bundles: readonly PluggyFetchedAccountBundle[];
   existingTransactions: Transaction[];
   tags: Pick<Tag, 'id' | 'name' | 'color'>[];
   tagKeywords: KeywordEntry[];
-  creditCards: Pick<CreditCard, 'id' | 'name' | 'color'>[];
+  creditCards: PluggyCreditCardInput[];
   knownRefs: Record<string, string>;
   includePending: boolean;
   defaultOutflowType: 'daily' | 'expense';
@@ -67,6 +77,44 @@ export interface BuildPluggyBatchPreviewParams {
   expandFutureOverrides?: Record<string, boolean>;
   recurringOverrides?: Record<string, boolean>;
   dismissedRecurringKeys?: Iterable<string>;
+}
+
+function parsePluggyIsoDayOfMonth(raw: string | null | undefined): number | null {
+  if (typeof raw !== 'string') return null;
+  const match = raw.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return null;
+  const day = Number(match[3]);
+  return Number.isInteger(day) && day >= 1 && day <= 31 ? day : null;
+}
+
+function isValidDayOfMonth(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 1 && value <= 31;
+}
+
+/**
+ * Resolve effective closing & due days for a Pluggy credit card purchase,
+ * preferring the local Prumo card config and falling back to Pluggy `creditData`.
+ */
+export function resolvePluggyCardCycleDays(
+  card: Pick<PluggyCreditCardInput, 'closingDay' | 'dueDay'> | undefined,
+  creditData: PluggyCreditData | null | undefined,
+): { closingDay: number; dueDay: number } | null {
+  const cardClosing = isValidDayOfMonth(card?.closingDay) ? Math.floor(card.closingDay) : null;
+  const cardDue = isValidDayOfMonth(card?.dueDay) ? Math.floor(card.dueDay) : null;
+  if (cardClosing !== null && cardDue !== null) {
+    return { closingDay: cardClosing, dueDay: cardDue };
+  }
+
+  const fallbackDue = cardDue ?? parsePluggyIsoDayOfMonth(creditData?.balanceDueDate);
+  const fallbackClosing =
+    cardClosing ??
+    parsePluggyIsoDayOfMonth(creditData?.balanceCloseDate) ??
+    (fallbackDue !== null ? (((fallbackDue - 7 + 27) % 28) + 1) : null);
+
+  if (fallbackClosing !== null && fallbackDue !== null) {
+    return { closingDay: fallbackClosing, dueDay: fallbackDue };
+  }
+  return null;
 }
 
 export interface PluggyBatchPreviewResult {
@@ -117,6 +165,11 @@ export function buildPluggyBatchPreview(
       shieldedCount: 0,
       feeAlertCount: 0,
     };
+  }
+
+  const cardById = new Map<string, PluggyCreditCardInput>();
+  for (const card of creditCards) {
+    cardById.set(card.id, card);
   }
 
   let skippedCount = 0;
@@ -210,16 +263,18 @@ export function buildPluggyBatchPreview(
           ? classifyRecurringBill(item.description, sourceRow?.categoryHint)
           : null;
 
-      // Auto-promote bank utility/recurring bills from 'daily' to 'expense'
-      // and reserve/RDB applications from 'daily' to 'savings' unless user overrode.
+      // Auto-promote credit card outflows to 'credit' (never 'daily'), bank utility/recurring
+      // bills from 'daily' to 'expense', and reserve/RDB applications from 'daily' to 'savings'.
       const smartDefaultType =
-        item.direction === 'outflow' && bundle.account.type !== 'CREDIT' && item.type === 'daily'
-          ? classification.isYieldOrRedemption && !billMatch
-            ? 'savings'
-            : billMatch !== null
-              ? 'expense'
-              : item.type
-          : item.type;
+        bundle.account.type === 'CREDIT' && item.direction === 'outflow' && !item.isBillPayment
+          ? 'credit'
+          : item.direction === 'outflow' && bundle.account.type !== 'CREDIT' && item.type === 'daily'
+            ? classification.isYieldOrRedemption && !billMatch
+              ? 'savings'
+              : billMatch !== null
+                ? 'expense'
+                : item.type
+            : item.type;
 
       const overriddenType =
         item.direction === 'outflow'
@@ -234,6 +289,26 @@ export function buildPluggyBatchPreview(
               selectedCardId ??
               (creditCards.length === 1 ? creditCards[0].id : null))
           : null;
+
+      // Compute display-only statement due date while keeping `dateYmd` as the purchase date.
+      // Prumo's ledger engine (`applyCreditCardCycles`) shifts `type === 'credit'` rows with a
+      // valid `cardId` to this exact payment due date ONCE — pre-shifting here would double-shift.
+      let dueDateYmd: string | undefined;
+      let cardDueDay: number | null = null;
+      if (overriddenType === 'credit' && !item.isBillPayment) {
+        const cycle = resolvePluggyCardCycleDays(
+          cardId ? cardById.get(cardId) : undefined,
+          bundle.account.creditData,
+        );
+        if (cycle) {
+          const dueDate = resolveCreditCardDueDate(item.dateYmd, cycle);
+          const computedDueYmd = toDateKey(dueDate);
+          if (computedDueYmd) {
+            cardDueDay = cycle.dueDay;
+            dueDateYmd = computedDueYmd;
+          }
+        }
+      }
 
       const defaultExpandFuture = Boolean(
         item.expandFutureInstallments ??
@@ -254,6 +329,9 @@ export function buildPluggyBatchPreview(
       draftItems.push({
         ...item,
         key: uniqueKey,
+        dateYmd: item.dateYmd,
+        dueDateYmd,
+        cardDueDay,
         type: overriddenType,
         isDuplicate,
         duplicateReason,

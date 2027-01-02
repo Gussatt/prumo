@@ -260,4 +260,129 @@ describe('pluggyParity', () => {
     expect(afterAudit!.isAligned).toBe(true);
     expect(afterAudit!.falsePositiveRecurring).toHaveLength(0);
   });
+
+  it('flags already-imported daily/expense credit card bill payments as duplicateBillPayments and excludes them from parity anchor', () => {
+    const snapshot: PluggyAccountsSnapshotV1 = {
+      version: 1,
+      syncedAt: '2027-01-02T12:00:00.000Z',
+      duplicateItemIds: [],
+      items: [],
+      totalBankBalance: 1000,
+      totalCreditBalance: 0,
+      totalCreditLimit: 0,
+      totalAvailableCreditLimit: 0,
+      accounts: [
+        {
+          id: 'acc-bank',
+          itemId: 'item-nu',
+          inferredBankName: 'Nubank',
+          name: 'Conta Nu',
+          type: 'BANK',
+          balance: 1000,
+          currencyCode: 'BRL',
+        },
+      ],
+    };
+    const txs: Transaction[] = [
+      makeTx({
+        id: 'tx-cc-purchase',
+        type: 'credit',
+        amount: 600,
+        date: '2026-12-05T12:00:00.000Z',
+        description: 'Supermercado',
+        cardId: 'card-nu',
+      }),
+      makeTx({
+        id: 'tx-dup-bill',
+        type: 'daily',
+        amount: 600,
+        date: '2026-12-28T12:00:00.000Z',
+        description: 'Pagamento de fatura Nubank',
+      }),
+    ];
+
+    const audit = computeBankParityAudit({
+      snapshot,
+      transactions: txs,
+      creditCards: [{ id: 'card-nu', name: 'Nubank', closingDay: 10, dueDay: 20, color: '#820AD1' }],
+      todayKey: '2027-01-02',
+    });
+
+    expect(audit!.duplicateBillPayments).toHaveLength(1);
+    expect(audit!.duplicateBillPayments[0]?.id).toBe('tx-dup-bill');
+    // Removing tx-dup-bill leaves only tx-cc-purchase (-600), so anchor needs +1600 (not +2200!) to reach +1000
+    expect(audit!.openingBalanceAnchor?.amountCents).toBe(160000);
+    expect(audit!.hasAnyAction).toBe(true);
+  });
+
+  it('flags corporate card-issuer daily rows as duplicateBillPayments while leaving Drive Itaquaquecetuba alone', () => {
+    const snapshot: PluggyAccountsSnapshotV1 = {
+      version: 1,
+      syncedAt: '2027-01-02T12:00:00.000Z',
+      duplicateItemIds: [],
+      items: [],
+      totalBankBalance: 2000,
+      totalCreditBalance: 0,
+      totalCreditLimit: 0,
+      totalAvailableCreditLimit: 0,
+      accounts: [
+        {
+          id: 'bank-1',
+          itemId: 'item-1',
+          inferredBankName: 'Nubank',
+          name: 'Conta Principal',
+          type: 'BANK',
+          balance: 2000,
+          currencyCode: 'BRL',
+        },
+      ],
+    };
+
+    const txs: Transaction[] = [
+      makeTx({
+        id: 'tx-mp',
+        type: 'daily',
+        amount: 229.2,
+        date: '2027-01-02T12:00:00.000Z',
+        description: 'Mercado Pago Instituicao de Paga...',
+      }),
+      makeTx({
+        id: 'tx-nu',
+        type: 'daily',
+        amount: 72.74,
+        date: '2027-01-02T12:00:00.000Z',
+        description: 'Nu Pagamentos Sa Instituicao de...',
+      }),
+      makeTx({
+        id: 'tx-santander',
+        type: 'daily',
+        amount: 1287.86,
+        date: '2027-01-02T12:00:00.000Z',
+        description: 'Banco Santander (Brasil)',
+      }),
+      makeTx({
+        id: 'tx-drive',
+        type: 'daily',
+        amount: 75.5,
+        date: '2027-01-02T12:00:00.000Z',
+        description: 'Drive Itaquaquecetuba',
+      }),
+    ];
+
+    const audit = computeBankParityAudit({
+      snapshot,
+      transactions: txs,
+      creditCards: [],
+      todayKey: '2027-01-02',
+    });
+
+    expect(audit!.duplicateBillPayments.map((d) => d.id)).toEqual([
+      'tx-mp',
+      'tx-nu',
+      'tx-santander',
+    ]);
+    // Only Drive Itaquaquecetuba (-75.50) remains, so anchor needs +2075.50 to reach +2000.00
+    expect(audit!.openingBalanceAnchor?.amountCents).toBe(207550);
+    expect(audit!.hasAnyAction).toBe(true);
+  });
 });

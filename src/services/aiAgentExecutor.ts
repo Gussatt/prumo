@@ -99,6 +99,7 @@ import {
   detectSmartRecurringBills,
   isLikelyFalsePositiveRecurring,
 } from '../utils/recurringBillClassifier';
+import { resolveNextOccurrenceDate } from '../utils/onboardingSchedule';
 import {
   SAVINGS_GOALS_CONFIG_KEY,
   parseSavingsGoals,
@@ -2527,9 +2528,17 @@ export async function executeAgentToolCall(
         const ts = nowIso();
         const descMap = new Map(audit.descriptionCleanups.map((d) => [d.id, d.after]));
         const fpSet = new Set(audit.falsePositiveRecurring.map((f) => f.id));
+        const dupBillSet = new Set(audit.duplicateBillPayments.map((d) => d.id));
         const createdCardObjects = [...snap.creditCards];
 
         await db.withTransactionAsync(async () => {
+          for (const dup of audit.duplicateBillPayments) {
+            await captureTxSnapshot(deps, undo, dup.id);
+            await db.exec(
+              'UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
+              [ts, ts, dup.id],
+            );
+          }
           for (const d of audit.descriptionCleanups) {
             await captureTxSnapshot(deps, undo, d.id);
             await db.exec('UPDATE transactions SET description = ?, updated_at = ? WHERE id = ?', [
@@ -2576,18 +2585,20 @@ export async function executeAgentToolCall(
             );
           }
 
-          const updatedTxs = snap.transactions.map((tx) => ({
-            ...tx,
-            description: descMap.get(tx.id) ?? tx.description,
-            ...(fpSet.has(tx.id)
-              ? {
-                  isRecurring: false,
-                  recurringFrequency: undefined,
-                  recurringIndefinite: true,
-                  recurringCount: undefined,
-                }
-              : {}),
-          }));
+          const updatedTxs = snap.transactions
+            .filter((tx) => !dupBillSet.has(tx.id))
+            .map((tx) => ({
+              ...tx,
+              description: descMap.get(tx.id) ?? tx.description,
+              ...(fpSet.has(tx.id)
+                ? {
+                    isRecurring: false,
+                    recurringFrequency: undefined,
+                    recurringIndefinite: true,
+                    recurringCount: undefined,
+                  }
+                : {}),
+            }));
           const finalAudit = computeBankParityAudit({
             snapshot: acctSnap,
             transactions: updatedTxs,
@@ -2641,6 +2652,7 @@ export async function executeAgentToolCall(
         });
 
         const totalChanges =
+          audit.duplicateBillPayments.length +
           audit.descriptionCleanups.length +
           audit.falsePositiveRecurring.length +
           audit.missingCreditCards.length +
@@ -2650,6 +2662,7 @@ export async function executeAgentToolCall(
           ok: true,
           mutated: totalChanges > 0,
           output: {
+            removedBillPayments: audit.duplicateBillPayments.length,
             cleanedDescriptions: audit.descriptionCleanups.length,
             unflaggedRecurring: audit.falsePositiveRecurring.length,
             createdCards: audit.missingCreditCards.length,
@@ -2660,9 +2673,316 @@ export async function executeAgentToolCall(
             'pluggy_align_parity',
             'ok',
             pt
-              ? `Paridade alinhada (${audit.descriptionCleanups.length} nomes, ${audit.falsePositiveRecurring.length} recorrentes, ${audit.missingCreditCards.length} cartões)`
-              : `Parity aligned (${audit.descriptionCleanups.length} names, ${audit.falsePositiveRecurring.length} recurring, ${audit.missingCreditCards.length} cards)`,
+              ? `Paridade alinhada (${audit.duplicateBillPayments.length} faturas, ${audit.descriptionCleanups.length} nomes, ${audit.falsePositiveRecurring.length} recorrentes, ${audit.missingCreditCards.length} cartões)`
+              : `Parity aligned (${audit.duplicateBillPayments.length} bill payments, ${audit.descriptionCleanups.length} names, ${audit.falsePositiveRecurring.length} recurring, ${audit.missingCreditCards.length} cards)`,
             { count: totalChanges, mutated: totalChanges > 0 },
+          ),
+        };
+      }
+
+      case 'get_onboarding_status': {
+        const snap = await loadFreshLedgerSnapshot(deps);
+        const cfgRows = await db.query<{ key: string; value: string }>(
+          `SELECT key, value FROM config
+           WHERE key IN ('onboarding_seen', 'onboarding_nudge_dismissed', 'user_name', 'daily_divisor')
+             AND deleted_at IS NULL`,
+        );
+        const cfg = new Map(cfgRows.map((r) => [r.key, r.value]));
+        const onboardingSeen = cfg.get('onboarding_seen') === '1';
+        const nudgeDismissed = cfg.get('onboarding_nudge_dismissed') === '1';
+        const userName = cfg.get('user_name') ?? null;
+        const txCount = snap.transactions.length;
+        const budgetCount = snap.budgetCategories.length;
+        const cardCount = snap.creditCards.length;
+        const needsInitialSetup = !onboardingSeen && txCount === 0 && budgetCount === 0;
+        return {
+          ok: true,
+          output: {
+            needsInitialSetup,
+            onboardingSeen,
+            nudgeDismissed,
+            txCount,
+            budgetCount,
+            cardCount,
+            tagCount: snap.tags.length,
+            dailyDivisor: snap.dailyDivisor,
+            userName,
+            theme: deps.getSettings().theme,
+            colorScheme: deps.getSettings().colorScheme,
+            language: deps.getSettings().language,
+          },
+          mutated: false,
+          receipt: makeReceipt(
+            'get_onboarding_status',
+            'ok',
+            needsInitialSetup
+              ? pt
+                ? 'Configuração inicial pendente'
+                : 'Initial setup is pending'
+              : pt
+                ? 'Configuração inicial já concluída'
+                : 'Initial setup already configured',
+            { count: txCount },
+          ),
+        };
+      }
+
+      case 'complete_initial_setup': {
+        const snap = await loadFreshLedgerSnapshot(deps);
+        const ts = nowIso();
+        const todayDate = parseDateKey(snap.todayYmd);
+        const rawOpening = Number(args.openingBalance);
+        const hasValidOpening = Number.isFinite(rawOpening) && rawOpening !== 0;
+        const includeOpening = args.includeOpeningBalance !== false && hasValidOpening;
+        const openingDesc =
+          typeof args.openingDescription === 'string' && args.openingDescription.trim()
+            ? args.openingDescription.trim().slice(0, 80)
+            : 'Saldo inicial';
+
+        const rawRecurring = Array.isArray(args.recurringItems) ? args.recurringItems : [];
+        const rawBudgets = Array.isArray(args.budgetCategories) ? args.budgetCategories : [];
+        const rawCards = Array.isArray(args.creditCards) ? args.creditCards : [];
+        const markCompleted = args.markCompleted !== false;
+
+        let anchorCreated = 0;
+        let anchorUpdated = 0;
+        let recurringCreated = 0;
+        let budgetsCreated = 0;
+        let budgetsUpdated = 0;
+        let cardsCreated = 0;
+
+        const existingBudgetByName = new Map(
+          snap.budgetCategories.map((b) => [norm(b.name), b]),
+        );
+        const existingCardByName = new Map(
+          snap.creditCards.map((c) => [norm(c.name), c]),
+        );
+        const existingAnchor = snap.transactions.find(
+          (tx) =>
+            !tx.deletedAt &&
+            !tx.isRecurring &&
+            (norm(tx.description) === 'saldo inicial' ||
+              norm(tx.description) === 'initial balance' ||
+              norm(tx.description) === norm(openingDesc)),
+        );
+
+        await captureConfigSnapshot(deps, undo, 'onboarding_seen');
+        await captureConfigSnapshot(deps, undo, 'onboarding_nudge_dismissed');
+        if (typeof args.dailyDivisor === 'number' && VALID_DIVISORS.has(args.dailyDivisor as 28 | 30 | 31)) {
+          await captureConfigSnapshot(deps, undo, 'daily_divisor');
+        }
+        if (typeof args.userName === 'string' && args.userName.trim()) {
+          await captureConfigSnapshot(deps, undo, 'user_name');
+        }
+        if (rawCards.length > 0) {
+          await captureConfigSnapshot(deps, undo, CREDIT_CARD_LIMITS_CONFIG_KEY);
+        }
+
+        const pendingLimits: Record<string, number> = { ...snap.creditCardLimits };
+        let limitsDirty = false;
+        const settingChanges: AiSettingChange[] = [];
+
+        await db.withTransactionAsync(async () => {
+          if (includeOpening) {
+            const absAmount = roundMoney(Math.abs(rawOpening));
+            const anchorType = rawOpening > 0 ? 'income' : 'expense';
+            if (existingAnchor) {
+              await captureTxSnapshot(deps, undo, existingAnchor.id);
+              await db.exec(
+                `UPDATE transactions
+                 SET amount = ?, type = ?, date = ?, description = ?, updated_at = ?
+                 WHERE id = ?`,
+                [absAmount, anchorType, toLocalNoonIso(todayDate), openingDesc, ts, existingAnchor.id],
+              );
+              anchorUpdated += 1;
+            } else {
+              const anchorId = Crypto.randomUUID();
+              undo.createdTxIds.push(anchorId);
+              await db.exec(
+                `INSERT INTO transactions (
+                   id, user_id, amount, type, date, description, tag_id, card_id, is_recurring,
+                   recurring_frequency, recurring_indefinite, recurring_count,
+                   installment_group_id, installment_index, installment_total,
+                   updated_at, deleted_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, 0, NULL, 1, NULL, NULL, NULL, NULL, ?, NULL)`,
+                [anchorId, deps.userId, absAmount, anchorType, toLocalNoonIso(todayDate), openingDesc, ts],
+              );
+              anchorCreated += 1;
+            }
+          }
+
+          for (const rawItem of rawRecurring.slice(0, 20)) {
+            if (!rawItem || typeof rawItem !== 'object') continue;
+            const item = rawItem as Record<string, unknown>;
+            const desc = typeof item.description === 'string' ? item.description.trim().slice(0, 100) : '';
+            const amt = roundMoney(Number(item.amount));
+            const itemType = item.type === 'income' ? 'income' : 'expense';
+            const day = Number(item.dayOfMonth);
+            if (!desc || !Number.isFinite(amt) || amt <= 0) continue;
+            const clampedDay = Number.isFinite(day) ? Math.max(1, Math.min(31, Math.floor(day))) : 1;
+            const startDate = resolveNextOccurrenceDate(clampedDay, todayDate, {
+              hasOpeningBalanceAnchor: includeOpening || Boolean(existingAnchor),
+              forceToday: Boolean(item.forceToday),
+            });
+            const recId = Crypto.randomUUID();
+            undo.createdTxIds.push(recId);
+            await db.exec(
+              `INSERT INTO transactions (
+                 id, user_id, amount, type, date, description, tag_id, card_id, is_recurring,
+                 recurring_frequency, recurring_indefinite, recurring_count,
+                 installment_group_id, installment_index, installment_total,
+                 updated_at, deleted_at
+               ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, 1, 'monthly', 1, NULL, NULL, NULL, NULL, ?, NULL)`,
+              [recId, deps.userId, amt, itemType, toLocalNoonIso(startDate), desc, ts],
+            );
+            recurringCreated += 1;
+          }
+
+          for (const rawBudget of rawBudgets.slice(0, 20)) {
+            if (!rawBudget || typeof rawBudget !== 'object') continue;
+            const b = rawBudget as Record<string, unknown>;
+            const name = typeof b.name === 'string' ? b.name.trim().slice(0, 60) : '';
+            const monthly = roundMoney(Number(b.monthlyAmount));
+            if (!name || !Number.isFinite(monthly) || monthly <= 0) continue;
+            const existing = existingBudgetByName.get(norm(name));
+            if (existing) {
+              await captureCategorySnapshot(deps, undo, existing.id);
+              await db.exec(
+                'UPDATE budget_categories SET name = ?, monthly_amount = ?, updated_at = ? WHERE id = ?',
+                [name, monthly, ts, existing.id],
+              );
+              budgetsUpdated += 1;
+            } else {
+              const catId = Crypto.randomUUID();
+              undo.createdCategoryIds.push(catId);
+              await db.exec(
+                'INSERT INTO budget_categories (id, user_id, name, monthly_amount, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, NULL)',
+                [catId, deps.userId, name, monthly, ts],
+              );
+              budgetsCreated += 1;
+            }
+          }
+
+          for (const rawCard of rawCards.slice(0, 10)) {
+            if (!rawCard || typeof rawCard !== 'object') continue;
+            const c = rawCard as Record<string, unknown>;
+            const name = typeof c.name === 'string' ? c.name.trim().slice(0, 50) : '';
+            if (!name) continue;
+            const existing = existingCardByName.get(norm(name));
+            const rawClosing = Number(c.closingDay);
+            const rawDue = Number(c.dueDay);
+            const closingDay = Number.isFinite(rawClosing) ? Math.max(1, Math.min(31, Math.floor(rawClosing))) : 10;
+            const dueDay = Number.isFinite(rawDue) ? Math.max(1, Math.min(31, Math.floor(rawDue))) : 20;
+            const color = typeof c.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(c.color.trim())
+              ? c.color.trim()
+              : '#475569';
+            const rawLimit = Number(c.creditLimit);
+            let cardId: string;
+            if (existing) {
+              await captureCardSnapshot(deps, undo, existing.id);
+              cardId = existing.id;
+              await db.exec(
+                'UPDATE credit_cards SET closing_day = ?, due_day = ?, updated_at = ? WHERE id = ?',
+                [closingDay, dueDay, ts, cardId],
+              );
+            } else {
+              cardId = Crypto.randomUUID();
+              undo.createdCardIds.push(cardId);
+              await db.exec(
+                'INSERT INTO credit_cards (id, user_id, name, closing_day, due_day, color, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)',
+                [cardId, deps.userId, name, closingDay, dueDay, color, ts],
+              );
+              cardsCreated += 1;
+            }
+            if (Number.isFinite(rawLimit) && rawLimit > 0) {
+              pendingLimits[cardId] = roundMoney(rawLimit);
+              limitsDirty = true;
+            }
+          }
+
+          if (limitsDirty) {
+            await setConfig(
+              CREDIT_CARD_LIMITS_CONFIG_KEY,
+              serializeCardLimitsConfig(pendingLimits),
+              deps.userId,
+            );
+          }
+
+          if (typeof args.dailyDivisor === 'number' && VALID_DIVISORS.has(args.dailyDivisor as 28 | 30 | 31)) {
+            await setConfig('daily_divisor', String(args.dailyDivisor), deps.userId);
+            settingChanges.push({ key: 'dailyDivisor', value: args.dailyDivisor as 28 | 30 | 31 });
+          }
+          if (typeof args.userName === 'string' && args.userName.trim()) {
+            const cleanName = args.userName.trim().slice(0, 60);
+            await setConfig('user_name', cleanName, deps.userId);
+            settingChanges.push({ key: 'userName', value: cleanName });
+          }
+          if (markCompleted) {
+            await setConfig('onboarding_seen', '1', null);
+            await setConfig('onboarding_nudge_dismissed', '0', null);
+          }
+        });
+
+        const currentUi = deps.getSettings();
+        const prevUi: AgentUiSettingSnapshot = undo.uiSettings ? { ...undo.uiSettings } : {};
+        const nextUiPatch: Partial<AgentSettingsSnapshot> = {};
+        if (typeof args.theme === 'string' && VALID_THEMES.has(args.theme as 'light' | 'dark')) {
+          if (prevUi.theme === undefined) prevUi.theme = currentUi.theme;
+          nextUiPatch.theme = args.theme as 'light' | 'dark';
+          settingChanges.push({ key: 'theme', value: nextUiPatch.theme });
+        }
+        if (
+          typeof args.colorScheme === 'string' &&
+          VALID_SCHEMES.has(args.colorScheme as AgentSettingsSnapshot['colorScheme'])
+        ) {
+          if (prevUi.colorScheme === undefined) prevUi.colorScheme = currentUi.colorScheme;
+          nextUiPatch.colorScheme = args.colorScheme as AgentSettingsSnapshot['colorScheme'];
+          settingChanges.push({ key: 'colorScheme', value: nextUiPatch.colorScheme });
+        }
+        if (typeof args.language === 'string' && VALID_LANGS.has(args.language as 'pt' | 'en')) {
+          if (prevUi.language === undefined) prevUi.language = currentUi.language;
+          nextUiPatch.language = args.language as 'pt' | 'en';
+          settingChanges.push({ key: 'language', value: nextUiPatch.language });
+        }
+        if (Object.keys(nextUiPatch).length > 0) {
+          undo.uiSettings = prevUi;
+          await deps.applySettings(nextUiPatch);
+        }
+
+        const totalApplied =
+          anchorCreated +
+          anchorUpdated +
+          recurringCreated +
+          budgetsCreated +
+          budgetsUpdated +
+          cardsCreated +
+          (markCompleted ? 1 : 0) +
+          Object.keys(nextUiPatch).length;
+
+        return {
+          ok: true,
+          output: {
+            anchorCreated,
+            anchorUpdated,
+            recurringCreated,
+            budgetsCreated,
+            budgetsUpdated,
+            cardsCreated,
+            dailyDivisor:
+              typeof args.dailyDivisor === 'number' && VALID_DIVISORS.has(args.dailyDivisor as 28 | 30 | 31)
+                ? args.dailyDivisor
+                : snap.dailyDivisor,
+            onboardingCompleted: markCompleted,
+          },
+          mutated: totalApplied > 0,
+          ...(settingChanges.length > 0 ? { settingChanges } : {}),
+          receipt: makeReceipt(
+            'complete_initial_setup',
+            'ok',
+            pt
+              ? `Configuração inicial salva (${recurringCreated} recorrentes, ${budgetsCreated + budgetsUpdated} orçamentos, ${cardsCreated} cartões)`
+              : `Initial setup saved (${recurringCreated} recurring, ${budgetsCreated + budgetsUpdated} budgets, ${cardsCreated} cards)`,
+            { count: totalApplied, mutated: totalApplied > 0 },
           ),
         };
       }

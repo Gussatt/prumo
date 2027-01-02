@@ -171,5 +171,13 @@ describe('aiAgentTools', () => {
     expect(
       matchOfflineAgenticCalls('Abrir recorrentes', { isOwner: false }),
     ).toEqual([{ tool: 'navigate_to_screen', args: { route: '/recurring' } }]);
+
+    expect(
+      matchOfflineAgenticCalls('Fazer configuração inicial', { isOwner: false }),
+    ).toEqual([{ tool: 'get_onboarding_status', args: {} }]);
+
+    expect(
+      matchOfflineAgenticCalls('Run initial setup please', { isOwner: false }),
+    ).toEqual([{ tool: 'get_onboarding_status', args: {} }]);
   });
 });

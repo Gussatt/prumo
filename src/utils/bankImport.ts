@@ -6,6 +6,7 @@ import {
   stripPluggyInstallmentCues,
   type ExistingInstallmentMatch,
 } from './pluggyInstallments';
+import { isCardIssuerBillPaymentText } from './transactionDescription';
 
 export type StatementFormat = 'csv' | 'ofx';
 export type StatementKind = 'bank' | 'credit_card' | 'prumo_csv';
@@ -292,12 +293,18 @@ function isBalanceSummaryDescription(description: string): boolean {
 }
 
 const BILL_PAYMENT_REGEX =
-  /\b(?:pagamento\s+(?:recebido|de\s+fatura|fatura|efetuado)|pagto\s+fatura|payment\s+received|credit\s+card\s+payment)\b/;
+  /\b(?:pagamento\s+(?:recebido|efetuado|(?:de\s+|do\s+)?(?:fatura|cartao(?:\s+de\s+credito)?))|pagto\.?\s*(?:de\s+|do\s+)?(?:fatura|cartao)|pgto\.?\s*(?:de\s+|do\s+)?(?:fatura|cartao)|fatura\s+(?:paga|do\s+cartao|cartao|nubank|santander|itau|inter|bradesco|c6|btg|mercado\s+pago|recargapay|xp|banco\s+do\s+brasil|caixa|picpay)|deb(?:ito)?\.?\s*aut(?:omatico)?\.?\s*(?:de\s+|da\s+)?(?:fatura|cartao)|payment\s+received|credit\s+card\s+payment|card\s+bill\s+payment)\b/;
 
 function isBillPaymentDescription(description: string): boolean {
   const norm = normalizeForMatch(description);
   if (!norm) return false;
   return BILL_PAYMENT_REGEX.test(norm);
+}
+
+function isBillPaymentCategory(categoryHint: string | null | undefined): boolean {
+  const norm = normalizeForMatch(categoryHint ?? '');
+  if (!norm) return false;
+  return /\b(?:credit\s+card\s+payment|pagamento\s+(?:de\s+)?(?:fatura|cartao))\b/.test(norm);
 }
 
 function pad2(num: number): string {
@@ -623,9 +630,12 @@ function parseOfxStatement(rawText: string): BankStatementParseResult {
     const fitid = (fields.get('FITID') || '').trim();
     const externalId = fitid && fitid !== '0' ? fitid : null;
     const isBillPayment =
-      statementKind === 'credit_card' &&
-      direction === 'inflow' &&
-      isBillPaymentDescription(description);
+      (statementKind === 'credit_card' &&
+        direction === 'inflow' &&
+        isBillPaymentDescription(description)) ||
+      (statementKind === 'bank' &&
+        direction === 'outflow' &&
+        (isBillPaymentDescription(description) || isCardIssuerBillPaymentText(description)));
 
     if (rows.length >= MAX_PARSED_STATEMENT_ROWS) {
       if (!warnings.includes('truncated_max_rows')) {
@@ -1256,9 +1266,14 @@ function parseCsvStatement(rawText: string): BankStatementParseResult {
     const explicitCardId = rawCardId || null;
 
     const isBillPayment =
-      statementKind === 'credit_card' &&
-      direction === 'inflow' &&
-      isBillPaymentDescription(description);
+      (statementKind === 'credit_card' &&
+        direction === 'inflow' &&
+        (isBillPaymentDescription(description) || isBillPaymentCategory(categoryHint))) ||
+      (statementKind === 'bank' &&
+        direction === 'outflow' &&
+        (isBillPaymentDescription(description) ||
+          isBillPaymentCategory(categoryHint) ||
+          isCardIssuerBillPaymentText(description)));
 
     if (rows.length >= MAX_PARSED_STATEMENT_ROWS) {
       if (!warnings.includes('truncated_max_rows')) {

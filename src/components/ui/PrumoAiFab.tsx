@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   AccessibilityInfo,
   Animated,
@@ -15,6 +15,10 @@ import { usePathname, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
+import {
+  getAiChatRuntimeSnapshot,
+  subscribeAiChatRuntime,
+} from '../../services/aiChatRuntime';
 import { useAppTheme } from '../../styles/theme';
 import { getPrumoFabPlacement } from '../../utils/prumoFab';
 import { PrumoAiAvatar } from './PrumoAiAvatar';
@@ -75,6 +79,13 @@ export const PrumoAiFab: React.FC = () => {
 
   const placement = getPrumoFabPlacement(pathname, isPasswordRecovery);
   const isDesktop = width >= DESKTOP_BREAKPOINT;
+  const runtimeSnapshot = useSyncExternalStore(
+    subscribeAiChatRuntime,
+    getAiChatRuntimeSnapshot,
+    getAiChatRuntimeSnapshot,
+  );
+  const hasBgRun = runtimeSnapshot.activeRuns.length > 0;
+  const fabA11yLabel = hasBgRun ? t('aiChat.bg_running_a11y') : t('aiChat.open_a11y');
 
   const haloAnim = useRef(new Animated.Value(0)).current;
   const pressScale = useRef(new Animated.Value(1)).current;
@@ -89,16 +100,16 @@ export const PrumoAiFab: React.FC = () => {
       Animated.sequence([
         Animated.timing(haloAnim, {
           toValue: 1,
-          duration: 2400,
+          duration: hasBgRun ? 1100 : 2400,
           easing: Easing.out(Easing.cubic),
           useNativeDriver: USE_NATIVE_DRIVER,
         }),
-        Animated.delay(450),
+        Animated.delay(hasBgRun ? 120 : 450),
       ]),
     );
     pulse.start();
     return () => pulse.stop();
-  }, [placement, reduceMotion, haloAnim]);
+  }, [placement, reduceMotion, haloAnim, hasBgRun]);
 
   if (placement === 'hidden') return null;
 
@@ -176,7 +187,7 @@ export const PrumoAiFab: React.FC = () => {
               onPressIn={onPressIn}
               onPressOut={onPressOut}
               accessibilityRole="button"
-              accessibilityLabel={t('aiChat.open_a11y')}
+              accessibilityLabel={fabA11yLabel}
               style={(state) => {
                 const { hovered } = state as WebPressableState;
                 return [
@@ -191,6 +202,21 @@ export const PrumoAiFab: React.FC = () => {
             >
               <PrumoAiAvatar size={30} animated={!reduceMotion} />
               <Text style={styles.desktopLabel}>Prumo</Text>
+              {hasBgRun ? (
+                <View
+                  style={{
+                    position: 'absolute',
+                    top: -3,
+                    right: -3,
+                    width: 11,
+                    height: 11,
+                    borderRadius: 6,
+                    backgroundColor: colors.brand,
+                    borderWidth: 2,
+                    borderColor: isDark ? '#241E19' : '#1E1916',
+                  }}
+                />
+              ) : null}
             </Pressable>
           </Animated.View>
         </View>
@@ -232,7 +258,7 @@ export const PrumoAiFab: React.FC = () => {
             onPressIn={onPressIn}
             onPressOut={onPressOut}
             accessibilityRole="button"
-            accessibilityLabel={t('aiChat.open_a11y')}
+            accessibilityLabel={fabA11yLabel}
             hitSlop={6}
             style={[
               styles.orbBtn,
@@ -247,6 +273,21 @@ export const PrumoAiFab: React.FC = () => {
             ]}
           >
             <PrumoAiAvatar size={orbSize} animated={!reduceMotion} />
+            {hasBgRun ? (
+              <View
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  right: 0,
+                  width: 11,
+                  height: 11,
+                  borderRadius: 6,
+                  backgroundColor: colors.brand,
+                  borderWidth: 2,
+                  borderColor: colors.bg,
+                }}
+              />
+            ) : null}
           </Pressable>
         </Animated.View>
       </View>

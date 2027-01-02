@@ -507,7 +507,19 @@ export default function PluggyPassportScreen() {
       );
       const fpIdSet = new Set(parityAudit.falsePositiveRecurring.map((item) => item.id));
 
+      const dupBillIdSet = new Set(parityAudit.duplicateBillPayments.map((item) => item.id));
+      const deletedDupBillIds: string[] = [];
+
       await db.withTransactionAsync(async () => {
+        // 0. Soft-delete already-imported bank-side credit card bill payments (they double-subtract with credit purchases)
+        for (const dup of parityAudit.duplicateBillPayments) {
+          await db.exec(
+            'UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
+            [ts, ts, dup.id],
+          );
+          deletedDupBillIds.push(dup.id);
+        }
+
         // 1. Clean noisy Pix/bank descriptions
         for (const cleanup of parityAudit.descriptionCleanups) {
           const rows = await db.query<{ description: string; updatedAt: string | null }>(
@@ -594,18 +606,20 @@ export default function PluggyPassportScreen() {
         }
 
         // 4. Recompute exact opening balance anchor against the cleaned state and insert/update
-        const updatedTxs = existingTransactions.map((tx) => ({
-          ...tx,
-          description: descCleanupMap.get(tx.id) ?? tx.description,
-          ...(fpIdSet.has(tx.id)
-            ? {
-                isRecurring: false,
-                recurringFrequency: undefined,
-                recurringIndefinite: true,
-                recurringCount: undefined,
-              }
-            : {}),
-        }));
+        const updatedTxs = existingTransactions
+          .filter((tx) => !dupBillIdSet.has(tx.id))
+          .map((tx) => ({
+            ...tx,
+            description: descCleanupMap.get(tx.id) ?? tx.description,
+            ...(fpIdSet.has(tx.id)
+              ? {
+                  isRecurring: false,
+                  recurringFrequency: undefined,
+                  recurringIndefinite: true,
+                  recurringCount: undefined,
+                }
+              : {}),
+          }));
         const finalAudit = computeBankParityAudit({
           snapshot: activeTotals,
           transactions: updatedTxs,
@@ -680,6 +694,7 @@ export default function PluggyPassportScreen() {
 
       showToast({
         message: interpolate(t('pluggy_parity.toast_aligned'), {
+          bills: deletedDupBillIds.length,
           cleaned: cleanedCount,
           fp: fpCount,
           cards: cardsCount,
@@ -691,6 +706,12 @@ export default function PluggyPassportScreen() {
             try {
               const undoTs = nowIso();
               await db.withTransactionAsync(async () => {
+                for (const dupId of deletedDupBillIds) {
+                  await db.exec(
+                    'UPDATE transactions SET deleted_at = NULL, updated_at = ? WHERE id = ?',
+                    [undoTs, dupId],
+                  );
+                }
                 for (const d of descSnapshots) {
                   await db.exec(
                     'UPDATE transactions SET description = ?, updated_at = ? WHERE id = ?',
@@ -1974,9 +1995,25 @@ export default function PluggyPassportScreen() {
 
             {(parityAudit.descriptionCleanups.length > 0 ||
               parityAudit.falsePositiveRecurring.length > 0 ||
+              parityAudit.duplicateBillPayments.length > 0 ||
               parityAudit.missingCreditCards.length > 0 ||
               (!parityAudit.isAligned && parityAudit.openingBalanceAnchor)) ? (
               <View style={styles.parityChipList}>
+                {parityAudit.duplicateBillPayments.length > 0 ? (
+                  <View
+                    style={[
+                      styles.parityChip,
+                      { backgroundColor: colors.surface, borderColor: colors.border },
+                    ]}
+                  >
+                    <AlertTriangle size={13} color={warnColor} />
+                    <Text style={[styles.parityChipText, { color: colors.textPrimary }]}>
+                      {interpolate(t('pluggy_parity.chip_dup_bills'), {
+                        count: parityAudit.duplicateBillPayments.length,
+                      })}
+                    </Text>
+                  </View>
+                ) : null}
                 {parityAudit.descriptionCleanups.length > 0 ? (
                   <View
                     style={[
@@ -3012,6 +3049,9 @@ export default function PluggyPassportScreen() {
                           </Text>
                           <Text style={[styles.metaText, { color: colors.textSecondary }]}>
                             {item.dateYmd}
+                            {item.dueDateYmd && item.dueDateYmd !== item.dateYmd
+                              ? ` → ${item.dueDateYmd}`
+                              : ''}
                             {previewMode === 'batch' ? ` · ${item.inferredBankName}` : ''}
                             {item.tagName ? ' · ' : ''}
                             {item.tagName ? (

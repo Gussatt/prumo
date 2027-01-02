@@ -9,6 +9,7 @@ import { formatInstallmentDescription } from './installments';
 import { extractPluggyInstallmentInfo } from './pluggyInstallments';
 import {
   cleanTransactionDescription,
+  isCardIssuerBillPaymentText,
   type PluggyMerchantData,
   type PluggyPaymentData,
 } from './transactionDescription';
@@ -114,8 +115,16 @@ const UUID_REGEX =
 const DATE_ONLY_REGEX = /^(\d{4}-\d{2}-\d{2})$/;
 const MIDNIGHT_UTC_REGEX = /^(\d{4}-\d{2}-\d{2})T00:00:00(?:\.000)?(?:Z|\+00:00)$/i;
 const INSTALLMENT_SUFFIX_REGEX = /\(\s*\d{1,3}\s*\/\s*\d{1,3}\s*\)|\b\d{1,3}\s*\/\s*\d{1,3}\b/;
+const BILL_PAYMENT_OP_TYPES = new Set([
+  'PAGAMENTO_FATURA',
+  'PAGAMENTO_CARTAO',
+  'PAGAMENTO_CARTAO_CREDITO',
+  'CREDIT_CARD_PAYMENT',
+]);
+const BILL_PAYMENT_CATEGORY_REGEX =
+  /\b(?:credit\s+card\s+payment|pagamento\s+(?:de\s+)?(?:fatura|cartao))\b/;
 const BILL_PAYMENT_REGEX =
-  /\b(?:pagamento\s+(?:de\s+)?fatura|pagto\.?\s*fatura|fatura\s+paga|payment\s+received|pagamento\s+recebido)\b/i;
+  /\b(?:pagamento\s+(?:de\s+|do\s+)?(?:fatura|cartao(?:\s+de\s+credito)?)|pagto\.?\s*(?:de\s+|do\s+)?(?:fatura|cartao)|pgto\.?\s*(?:de\s+|do\s+)?(?:fatura|cartao)|pag\.?\s*(?:de\s+)?fatura|fatura\s+(?:paga|do\s+cartao|cartao|nubank|santander|itau|inter|bradesco|c6|btg|mercado\s+pago|recargapay|xp|bb|banco\s+do\s+brasil|caixa|sicoob|sicredi|picpay|pan|neon|original|next|will|digio)|deb(?:ito)?\.?\s*aut(?:omatico)?\.?\s*(?:de\s+|da\s+)?(?:fatura|cartao)|pagamento\s+efetuado.*(?:fatura|cartao|nu\s+pagamentos|nubank)|payment\s+received|credit\s+card\s+payment|card\s+bill\s+payment|pagamento\s+recebido)\b/;
 
 const SAO_PAULO_DATE_FMT = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/Sao_Paulo',
@@ -253,12 +262,27 @@ export function buildPluggyExternalIds(tx: Pick<PluggyRawTransaction, 'id' | 'pr
   return { primaryExternalId, fallbackExternalId };
 }
 
-export function isPluggyBillPayment(tx: PluggyRawTransaction): boolean {
-  if (typeof tx.operationType === 'string' && tx.operationType.toUpperCase() === 'PAGAMENTO_FATURA') {
+export function isPluggyBillPayment(
+  tx: Pick<PluggyRawTransaction, 'description' | 'descriptionRaw' | 'operationType' | 'category'> &
+    Partial<PluggyRawTransaction>,
+): boolean {
+  const op = typeof tx.operationType === 'string' ? tx.operationType.trim().toUpperCase() : '';
+  if (op && BILL_PAYMENT_OP_TYPES.has(op)) {
     return true;
   }
-  const text = `${tx.description ?? ''} ${tx.descriptionRaw ?? ''}`;
-  return BILL_PAYMENT_REGEX.test(text);
+  const normCategory = (tx.category ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+  if (normCategory && BILL_PAYMENT_CATEGORY_REGEX.test(normCategory)) {
+    return true;
+  }
+  const normText = `${tx.description ?? ''} ${tx.descriptionRaw ?? ''}`
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  return BILL_PAYMENT_REGEX.test(normText);
 }
 
 function roundToCents(raw: number): number {
@@ -373,7 +397,12 @@ export function mapPluggyTransactionsToStatementResult(
       fallbackExternalIds[primaryExternalId] = fallbackExternalId;
     }
 
-    const isBillPayment = isPluggyBillPayment(tx);
+    const issuerCandidate = `${tx.description ?? ''} ${tx.descriptionRaw ?? ''} ${tx.paymentData?.receiver?.name ?? ''}`;
+    const isBillPayment =
+      isPluggyBillPayment(tx) ||
+      (account.type === 'BANK' &&
+        direction === 'outflow' &&
+        isCardIssuerBillPaymentText(issuerCandidate));
     const explicitType =
       account.type === 'CREDIT'
         ? direction === 'outflow'

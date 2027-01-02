@@ -819,4 +819,26 @@ describe('formatBankImportSourceLabel', () => {
       'OFX · Conta',
     );
   });
+
+  it('flags bank-side OFX and CSV outflows to card-issuer corporate names as bill payments', () => {
+    const csv = [
+      'Data;Descrição;Valor',
+      '02/01/2027;Mercado Pago Instituicao de Paga...;-229,20',
+      '02/01/2027;Nu Pagamentos Sa Instituicao de...;-72,74',
+      '02/01/2027;Banco Santander (Brasil);-1287,86',
+      '02/01/2027;Drive Itaquaquecetuba;-75,50',
+    ].join('\n');
+    const parsedCsv = parseBankStatement(csv);
+    expect(parsedCsv.statementKind).toBe('bank');
+    expect(parsedCsv.rows.map((r) => r.isBillPayment)).toEqual([true, true, true, false]);
+
+    const ofx = [
+      '<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><BANKTRANLIST>',
+      '<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20270102<TRNAMT>-1287.86<FITID>1<MEMO>Banco Santander (Brasil)</STMTTRN>',
+      '<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20270102<TRNAMT>-75.50<FITID>2<MEMO>Drive Itaquaquecetuba</STMTTRN>',
+      '</BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>',
+    ].join('\n');
+    const parsedOfx = parseBankStatement(ofx);
+    expect(parsedOfx.rows.map((r) => r.isBillPayment)).toEqual([true, false]);
+  });
 });
