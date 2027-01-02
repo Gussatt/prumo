@@ -1907,6 +1907,13 @@ export const translations = {
     'bills_smart.activated_all_toast': '{count} contas marcadas como recorrentes mensais.',
     'bills_smart.dismissed_toast': 'Sugestão "{name}" ignorada.',
     'bills_smart.undone_toast': 'Alteração desfeita para "{name}".',
+
+    // Recurring Calm Timeline
+    'recCalm.strip_title': 'Ritmo do mês',
+    'recCalm.today_label': 'Hoje · dia {day}',
+    'recCalm.days_with_bills': 'Dias com contas: {count}',
+    'recCalm.day_marker_a11y': 'Dia {day} · ativas: {active}, detectadas: {detected}{today}',
+    'recCalm.no_bills': 'Nenhuma conta neste mês',
   },
   en: {
     // Tabs
@@ -3812,6 +3819,13 @@ export const translations = {
     'bills_smart.activated_all_toast': '{count} bills marked as monthly recurring.',
     'bills_smart.dismissed_toast': 'Ignored suggestion "{name}".',
     'bills_smart.undone_toast': 'Undid change for "{name}".',
+
+    // Recurring Calm Timeline
+    'recCalm.strip_title': 'Month rhythm',
+    'recCalm.today_label': 'Today · day {day}',
+    'recCalm.days_with_bills': 'Days with bills: {count}',
+    'recCalm.day_marker_a11y': 'Day {day} · active: {active}, detected: {detected}{today}',
+    'recCalm.no_bills': 'No bills this month',
   },
 } as const;
 

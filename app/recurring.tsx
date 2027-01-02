@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 import { format } from 'date-fns';
 import { useRouter } from 'expo-router';
-import { ArrowLeft, ChevronRight, Repeat } from 'lucide-react-native';
+import { ArrowLeft, ChevronRight, Info, Repeat } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { showToast } from '../src/components/ui/ToastHost';
 import { useAuth } from '../src/context/AuthContext';
@@ -36,6 +36,7 @@ import {
   type RecurringFrequency,
   type RecurringHubItem,
 } from '../src/utils/recurringHub';
+import { buildRecurringMonthRhythm } from '../src/utils/recurringRhythm';
 import {
   DISMISSED_SUBSCRIPTIONS_CONFIG_KEY,
   parseDismissedSubscriptionsConfig,
@@ -130,6 +131,7 @@ export default function RecurringBillsScreen() {
 
   const isOwner = useMemo(() => isPluggyPassportOwner(user), [user]);
   const busyIdRef = useRef<string | null>(null);
+  const [showDetectedInfo, setShowDetectedInfo] = useState(false);
   const todayKey = toDateKey(new Date());
 
   const dismissedKeys = useMemo(
@@ -154,6 +156,16 @@ export default function RecurringBillsScreen() {
         today: todayKey,
       }),
     [transactions, tags, creditCards, todayKey],
+  );
+
+  const rhythm = useMemo(
+    () =>
+      buildRecurringMonthRhythm({
+        rules: hub.outflows,
+        detectedBills,
+        referenceDateKey: todayKey,
+      }),
+    [hub.outflows, detectedBills, todayKey],
   );
 
   const isWide = windowWidth >= 560;
@@ -567,6 +579,108 @@ export default function RecurringBillsScreen() {
               </Text>
             </View>
           </View>
+
+          <View style={[styles.rhythmWrap, { backgroundColor: colors.surface }]}>
+            <View style={styles.rhythmHeader}>
+              <Text style={[styles.rhythmTitle, { color: colors.textSecondary }]}>
+                {t('recCalm.strip_title')}
+              </Text>
+              <Text style={[styles.rhythmStatus, { color: colors.textMuted }]}>
+                {rhythm.activeDaysCount === 0
+                  ? t('recCalm.no_bills')
+                  : interpolate(t('recCalm.days_with_bills'), { count: rhythm.activeDaysCount })}
+              </Text>
+            </View>
+
+            <View style={styles.rhythmDotRow}>
+              {rhythm.days.map((entry) => {
+                const isToday = entry.day === rhythm.todayDay;
+                const activeDotColor = isDark ? colors.brand : colors.brandText;
+                const isDetectedOnly = entry.activeCount === 0 && entry.detectedCount > 0;
+                const dotSize =
+                  entry.totalCount >= 3
+                    ? 7
+                    : entry.totalCount === 2
+                      ? 6
+                      : entry.totalCount === 1
+                        ? 5
+                        : 3;
+                const dotColor =
+                  entry.activeCount > 0 || isToday
+                    ? activeDotColor
+                    : colors.textGhost;
+                const dotOpacity =
+                  entry.activeCount > 0 || isDetectedOnly || isToday ? 1 : 0.45;
+                const todaySuffix = isToday ? ` · ${t('bills_cal.due_today')}` : '';
+
+                return (
+                  <View
+                    key={entry.day}
+                    style={styles.rhythmDaySlot}
+                    accessible
+                    accessibilityLabel={interpolate(t('recCalm.day_marker_a11y'), {
+                      day: entry.day,
+                      active: entry.activeCount,
+                      detected: entry.detectedCount,
+                      today: todaySuffix,
+                    })}
+                  >
+                    <View
+                      style={
+                        isDetectedOnly
+                          ? {
+                              width: dotSize,
+                              height: dotSize,
+                              borderRadius: dotSize / 2,
+                              backgroundColor: 'transparent',
+                              borderWidth: 1.5,
+                              borderColor: colors.brandText,
+                              opacity: 1,
+                            }
+                          : {
+                              width: dotSize,
+                              height: dotSize,
+                              borderRadius: dotSize / 2,
+                              backgroundColor: dotColor,
+                              opacity: dotOpacity,
+                            }
+                      }
+                    />
+                    <View
+                      style={[
+                        styles.rhythmTodayBar,
+                        { backgroundColor: isToday ? activeDotColor : 'transparent' },
+                      ]}
+                    />
+                  </View>
+                );
+              })}
+            </View>
+
+            <View
+              style={styles.rhythmTickRow}
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+            >
+              <Text style={[styles.rhythmTick, { color: colors.textMuted }]}>1</Text>
+              <Text style={[styles.rhythmTick, { color: colors.textMuted }]}>15</Text>
+              <Text style={[styles.rhythmTick, { color: colors.textMuted }]}>
+                {rhythm.daysInMonth}
+              </Text>
+            </View>
+
+            <View style={styles.rhythmTodayRow}>
+              <View
+                style={[
+                  styles.rhythmLegendDot,
+                  { backgroundColor: isDark ? colors.brand : colors.brandText },
+                ]}
+              />
+              <Text style={[styles.rhythmTodayText, { color: colors.brandText }]}>
+                {interpolate(t('recCalm.today_label'), { day: rhythm.todayDay })}
+              </Text>
+            </View>
+          </View>
         </View>
 
         {/* Owner Open Finance auto-sync shortcut */}
@@ -597,10 +711,30 @@ export default function RecurringBillsScreen() {
         {/* Smart Detected Bills & Utilities (works offline for all users) */}
         {detectedBills.length > 0 ? (
           <View style={styles.groupSection}>
-            <View style={styles.groupHeader}>
-              <Text style={[styles.groupTitle, { color: colors.textSecondary }]} numberOfLines={1}>
-                {t('bills_smart.section_title')}
-              </Text>
+            <View style={styles.detectedHeaderRow}>
+              <View style={styles.detectedTitleWrap}>
+                <Text style={[styles.groupTitle, { color: colors.textSecondary }]} numberOfLines={1}>
+                  {t('bills_smart.section_title')}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('bills_smart.section_sub')}
+                  accessibilityState={{ expanded: showDetectedInfo }}
+                  onPress={() => setShowDetectedInfo((prev) => !prev)}
+                  style={({ pressed, hovered }: WebPressableState) => [
+                    styles.infoToggleBtn,
+                    {
+                      opacity: pressed ? 0.65 : hovered ? 0.85 : 1,
+                      transform: [{ scale: pressed ? 0.94 : 1 }],
+                    },
+                  ]}
+                >
+                  <Info
+                    size={15}
+                    color={showDetectedInfo ? colors.brandText : colors.textMuted}
+                  />
+                </Pressable>
+              </View>
               {detectedBills.length >= 2 ? (
                 <Pressable
                   accessibilityRole="button"
@@ -624,9 +758,11 @@ export default function RecurringBillsScreen() {
                 </Pressable>
               ) : null}
             </View>
-            <Text style={[styles.detectedSub, { color: colors.textMuted }]}>
-              {t('bills_smart.section_sub')}
-            </Text>
+            {showDetectedInfo ? (
+              <Text style={[styles.detectedSub, { color: colors.textMuted }]}>
+                {t('bills_smart.section_sub')}
+              </Text>
+            ) : null}
 
             <View style={[styles.groupCard, { backgroundColor: colors.cardBg }]}>
               {detectedBills.map((bill, idx) => {
@@ -697,11 +833,12 @@ export default function RecurringBillsScreen() {
                         accessibilityRole="button"
                         accessibilityLabel={`${t('bills_smart.activate_cta')}: ${bill.label}`}
                         onPress={() => void handleActivateBill(bill)}
-                        style={({ pressed }: WebPressableState) => [
+                        style={({ pressed, hovered }: WebPressableState) => [
                           styles.detectedPrimaryBtn,
                           {
                             backgroundColor: colors.brandSoft,
-                            opacity: pressed ? 0.72 : 1,
+                            opacity: pressed ? 0.76 : hovered ? 0.9 : 1,
+                            transform: [{ scale: pressed ? 0.97 : 1 }],
                           },
                         ]}
                       >
@@ -716,11 +853,12 @@ export default function RecurringBillsScreen() {
                           name: bill.label,
                         })}
                         onPress={() => void handleDismissBill(bill)}
-                        style={({ pressed }: WebPressableState) => [
+                        style={({ pressed, hovered }: WebPressableState) => [
                           styles.detectedSecondaryBtn,
                           {
                             backgroundColor: colors.surface,
-                            opacity: pressed ? 0.65 : 1,
+                            opacity: pressed ? 0.68 : hovered ? 0.86 : 1,
+                            transform: [{ scale: pressed ? 0.97 : 1 }],
                           },
                         ]}
                       >
@@ -1222,6 +1360,97 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 12,
     paddingVertical: 8,
+    borderRadius: 10,
+  },
+  rhythmWrap: {
+    marginTop: 14,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    gap: 8,
+  },
+  rhythmHeader: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    columnGap: 8,
+    rowGap: 2,
+  },
+  rhythmTitle: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  rhythmStatus: {
+    fontSize: 12,
+    fontWeight: '500',
+    fontVariant: ['tabular-nums'],
+  },
+  rhythmDotRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    width: '100%',
+    minHeight: 16,
+  },
+  rhythmDaySlot: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 3,
+    minWidth: 0,
+  },
+  rhythmTodayBar: {
+    width: 6,
+    height: 2,
+    borderRadius: 1,
+  },
+  rhythmTickRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: -2,
+  },
+  rhythmTick: {
+    fontSize: 11,
+    fontWeight: '500',
+    fontVariant: ['tabular-nums'],
+  },
+  rhythmTodayRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginTop: -2,
+  },
+  rhythmLegendDot: {
+    width: 6,
+    height: 2,
+    borderRadius: 1,
+  },
+  rhythmTodayText: {
+    fontSize: 11,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  detectedHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingLeft: 4,
+    gap: 8,
+    minHeight: 44,
+  },
+  detectedTitleWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+    minWidth: 0,
+  },
+  infoToggleBtn: {
+    minWidth: 44,
+    minHeight: 44,
+    flexShrink: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
     borderRadius: 10,
   },
 });
